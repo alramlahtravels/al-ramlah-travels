@@ -38,7 +38,10 @@ import {
   ORGANIZATION_JSONLD_ID,
 } from "@/lib/seo/json-ld"
 import { CANONICAL_ORIGIN } from "@/lib/seo/metadata"
-import type { UmrahFacetPageData } from "@/lib/seo/umrah-facets"
+import {
+  isNationalUmrahDurationSlug,
+  type UmrahFacetPageData,
+} from "@/lib/seo/umrah-facets"
 
 export interface UmrahFacetSpokeViewProps {
   data: UmrahFacetPageData
@@ -171,6 +174,15 @@ export function UmrahFacetSpokeView({
               <Compass className="size-4 text-gold-text" aria-hidden="true" />
               <span>Custom {facet.plannerNights}N Quote</span>
             </Link>
+            {facet.kind === "duration" &&
+            isNationalUmrahDurationSlug(facet.slug) ? (
+              <Link
+                href={`/umrah-packages/${facet.slug}`}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-border bg-card px-4 py-2.5 text-xs font-semibold whitespace-nowrap text-primary transition-colors hover:border-primary hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 motion-reduce:transition-none sm:text-sm"
+              >
+                <span>All Pakistan {facet.label}</span>
+              </Link>
+            ) : null}
           </>
         }
         aside={

@@ -19,6 +19,7 @@ import type {
   HotelMatchedPackageItem,
   HotelNearbyPricedAlternative,
 } from "@/lib/seo/hotel-spokes"
+import type { PublicFlightGroupCardDto } from "@/lib/umrah/flight-matrix-engine"
 import { formatHotelDisplayName } from "@/lib/umrah/display-formatters"
 
 const WEB_ROOT = process.cwd()
@@ -81,8 +82,7 @@ function buildHotelSpokeFixture(
     ],
     faqs: [
       {
-        question:
-          "How far is Shuttle Sanctuary Makkah from Masjid al-Haram?",
+        question: "How far is Shuttle Sanctuary Makkah from Masjid al-Haram?",
         answer:
           "Operates a dedicated 24/7 shuttle service directly to Masjid al-Haram.",
       },
@@ -129,7 +129,9 @@ describe("Slice 74 (Spec 0054 · Feature #78): Hotels & Quick Room Quote Drawer"
       "/hotels/fairmont-local.webp"
     )
     expect(
-      sanitizeSafeHotelPhotoUrl("https://r2.alramlahtravels.com/hotels/real.webp")
+      sanitizeSafeHotelPhotoUrl(
+        "https://r2.alramlahtravels.com/hotels/real.webp"
+      )
     ).toBe("https://r2.alramlahtravels.com/hotels/real.webp")
 
     expect(
@@ -174,11 +176,15 @@ describe("Slice 74 (Spec 0054 · Feature #78): Hotels & Quick Room Quote Drawer"
     expect(hotelJsonLd?.hasMap).toBe("https://maps.app.goo.gl/test")
 
     expect(html).toContain("Request Room Rate")
+    expect(html).toContain("min-h-11")
     expect(html).toContain("Customize in full builder")
+    expect(html).toContain(
+      `href="/umrah-packages?q=${encodeURIComponent(spokeData.displayName)}"`
+    )
     expect(html).not.toContain("WhatsApp Makkah Hotel Desk")
   })
 
-  it("HotelDetailSpokeView renders Active Umrah Packages table before FAQs and preserves rel=nofollow on ephemeral slugs (covers: AC-4)", () => {
+  it("HotelDetailSpokeView renders Active Umrah Packages flight cards before FAQs and preserves rel=nofollow on ephemeral slugs (covers: AC-4)", () => {
     const ephemeralSlug = "15-day-umrah-lahore-sv-733-2026-12-25-2a0f91"
     const canonicalPkgSlug = "15-days-gold-umrah-lahore"
     const matchingPackages: HotelMatchedPackageItem[] = [
@@ -223,27 +229,153 @@ describe("Slice 74 (Spec 0054 · Feature #78): Hotels & Quick Room Quote Drawer"
       React.createElement(HotelDetailSpokeView, { data: spokeData })
     )
 
-    const packagesTableIdx = html.indexOf("<table")
+    const flightCardsIdx = html.indexOf('data-slot="hotel-spoke-flight-cards"')
+    const articleCardIdx = html.indexOf("<article")
     const packagesHeadingIdx = html.indexOf("Active Umrah Packages Featuring")
     const faqsHeadingIdx = html.indexOf("Frequently Asked Questions:")
 
     expect(packagesHeadingIdx).toBeGreaterThan(-1)
-    expect(packagesTableIdx).toBeGreaterThan(-1)
+    expect(flightCardsIdx).toBeGreaterThan(-1)
+    expect(articleCardIdx).toBeGreaterThan(flightCardsIdx)
     expect(faqsHeadingIdx).toBeGreaterThan(-1)
-    expect(packagesTableIdx).toBeLessThan(faqsHeadingIdx)
+    expect(flightCardsIdx).toBeLessThan(faqsHeadingIdx)
     expect(packagesHeadingIdx).toBeLessThan(faqsHeadingIdx)
 
     const ephemeralLinkMatch = html.match(
-      new RegExp(
-        `<a[^>]*href="/umrah-packages/${ephemeralSlug}"[^>]*>`,
-        "g"
-      )
+      new RegExp(`<a[^>]*href="/umrah-packages/${ephemeralSlug}"[^>]*>`, "g")
     )
     expect(ephemeralLinkMatch).not.toBeNull()
     expect(ephemeralLinkMatch?.length).toBeGreaterThanOrEqual(1)
     for (const anchorTag of ephemeralLinkMatch ?? []) {
       expect(anchorTag).toContain('rel="nofollow"')
     }
+  })
+
+  it("HotelDetailSpokeView renders Umrah Flight Cards with city quick-filters, 6-card cap, and Show More Departures when matchingFlightCards are provided", () => {
+    const ephemeralSlug = "15-day-umrah-lahore-sv-733-2026-12-25-2a0f91"
+    const curatedSlug = "15-days-gold-umrah-karachi"
+    const makeFlightCard = (
+      idx: number,
+      gatewayCode: string,
+      gatewayCityName: string,
+      slug: string
+    ): PublicFlightGroupCardDto => ({
+      packageId: `54000000-0000-4000-8000-00000000030${idx}`,
+      departureId: `54000000-0000-4000-8000-00000000040${idx}`,
+      slug,
+      batchCode: `ART-${idx}`,
+      title: `15 Days Umrah from ${gatewayCityName}`,
+      tier: "gold",
+      packageMode: "with_flight",
+      durationDays: 15,
+      makkahNights: 8,
+      madinahNights: 6,
+      gatewayCode,
+      gatewayCityName,
+      arrivalAirportCode: "JED",
+      returnAirportCode: "JED",
+      sectorSummary: `${gatewayCode}-JED-${gatewayCode}`,
+      airlineName: "Saudia",
+      airlineIataCode: "SV",
+      airlineLogoUrl: null,
+      outboundFlightNumber: `SV 73${idx}`,
+      outboundDate: "2026-12-25",
+      outboundDepartureTime: "08:30",
+      outboundArrivalTime: "12:45",
+      outboundTimeWindow: "morning",
+      returnFlightNumber: `SV 73${idx + 1}`,
+      returnDate: "2027-01-09",
+      returnDepartureTime: "14:20",
+      returnArrivalTime: "21:40",
+      baggageAllowance: "23kg + 23kg",
+      mealIncluded: true,
+      isDirect: true,
+      seatsRemaining: 8,
+      totalSeats: 20,
+      departureStatus: "open",
+      includesVisa: true,
+      includesTransport: true,
+      includesZiyarat: false,
+      giftedInclusions: [],
+      totalOptionsCount: 4,
+      matchingOptionsCount: 2,
+      lowestMatchingPkr: 245_000 + idx * 5_000,
+      lowestMatchingRoomType: "quad",
+      previewOption: {
+        optionCode: `OPT-${idx}`,
+        title: "Shuttle Sanctuary Makkah",
+        makkahNights: 8,
+        madinahNights: 6,
+        makkahHotelName: "Shuttle Sanctuary Makkah",
+        makkahStars: 4,
+        makkahDistanceMeters: null,
+        makkahDistanceLabel: "Shuttle Service",
+        makkahDistanceBand: "shuttle",
+        makkahRoad: null,
+        makkahIsShuttle: true,
+        madinahHotelName: "Saja Al Madinah",
+        madinahStars: 4,
+        madinahDistanceMeters: 150,
+        madinahDistanceLabel: "150 m",
+        madinahDistanceBand: "up_to_300m",
+        madinahRoad: null,
+        madinahIsShuttle: false,
+        sharingPricePkr: 0,
+        quintPricePkr: 0,
+        quadPricePkr: 245_000 + idx * 5_000,
+        triplePricePkr: 275_000,
+        doublePricePkr: 315_000,
+        childWithoutBedPricePkr: 195_000,
+        infantPricePkr: 55_000,
+        lowestPositivePricePkr: 245_000 + idx * 5_000,
+        lowestPositiveRoomType: "quad",
+      },
+      closestMakkahMeters: null,
+      infantPricePkr: 55_000,
+      isFeatured: false,
+    })
+
+    const matchingFlightCards: PublicFlightGroupCardDto[] = [
+      makeFlightCard(1, "LHE", "Lahore", ephemeralSlug),
+      makeFlightCard(2, "KHI", "Karachi", curatedSlug),
+      makeFlightCard(3, "ISB", "Islamabad", "15-days-umrah-isb-3"),
+      makeFlightCard(4, "LHE", "Lahore", "15-days-umrah-lhe-4"),
+      makeFlightCard(5, "KHI", "Karachi", "15-days-umrah-khi-5"),
+      makeFlightCard(6, "ISB", "Islamabad", "15-days-umrah-isb-6"),
+      makeFlightCard(7, "LHE", "Lahore", "15-days-umrah-lhe-7"),
+      makeFlightCard(8, "KHI", "Karachi", "15-days-umrah-khi-8"),
+    ]
+
+    const spokeData = buildHotelSpokeFixture({
+      matchingFlightCards,
+      totalMatchingFlightsCount: 18,
+    })
+    const html = renderToStaticMarkup(
+      React.createElement(HotelDetailSpokeView, { data: spokeData })
+    )
+
+    expect(html).toContain('data-slot="hotel-spoke-flight-cards"')
+    expect(html).toContain("All Cities")
+    expect(html).toContain("Lahore LHE")
+    expect(html).toContain("Karachi KHI")
+    expect(html).toContain("Islamabad ISB")
+    expect(html).toContain("Showing 6 of 18 departures")
+    expect(html).toContain("View Hotel Options")
+    expect(html).toContain("Show More Departures")
+    expect(html).toContain(
+      `href="/umrah-packages?q=${encodeURIComponent(spokeData.displayName)}"`
+    )
+    expect((html.match(/View Hotel Options/g) ?? []).length).toBe(6)
+
+    const ephLinkMatch = html.match(
+      new RegExp(`<a[^>]*href="/umrah-packages/${ephemeralSlug}"[^>]*>`)
+    )
+    expect(ephLinkMatch?.[0]).toContain('rel="nofollow"')
+    const curLinkMatch = html.match(
+      new RegExp(`<a[^>]*href="/umrah-packages/${curatedSlug}"[^>]*>`)
+    )
+    expect(curLinkMatch?.[0]).toBeTruthy()
+    expect(curLinkMatch?.[0]).not.toContain('rel="nofollow"')
   })
 
   it("HotelDetailSpokeView renders Nearby Priced Makkah Alternatives when matchingPackages is empty and hotel-spokes.ts strips wholesale SAR keys (covers: AC-5)", () => {
@@ -320,7 +452,9 @@ describe("Slice 74 (Spec 0054 · Feature #78): Hotels & Quick Room Quote Drawer"
     expect(drawerSource).toContain("LIVE_RATE_CONFIRMATION_LABEL")
     expect(drawerSource).toContain("hotel_quote_drawer_opened")
     expect(drawerSource).toContain("hotel_quote_submitted")
-    expect(drawerSource).toContain('data-wa-surface="quick_hotel_quote_success"')
+    expect(drawerSource).toContain(
+      'data-wa-surface="quick_hotel_quote_success"'
+    )
     expect(drawerSource).toContain("readStoredAttribution()")
   })
 

@@ -1,11 +1,13 @@
 import type { Metadata } from "next"
-import { notFound } from "next/navigation"
+import { notFound, permanentRedirect } from "next/navigation"
 import { UmrahFacetSpokeView } from "@/components/seo/umrah-facet-spoke-view"
+import { buildPublicMetadata } from "@/lib/seo/metadata"
 import { getCachedCompanyInfo } from "@/lib/seo/public-queries"
 import type { UmrahGatewayCitySlug } from "@/lib/seo/slugs"
 import {
   buildUmrahFacetSeoMetadata,
   getUmrahFacetPageData,
+  resolveLegacyUmrahFacetRedirectPath,
   UMRAH_DURATION_FACETS,
   UMRAH_TIER_FACETS,
 } from "@/lib/seo/umrah-facets"
@@ -14,12 +16,14 @@ export const revalidate = 3600
 export const dynamicParams = true
 
 function extractFromCitySlug(rawSlug: string | undefined): string | null {
-  const normalized = (rawSlug ?? "").trim().toLowerCase()
+  const normalized = (rawSlug ?? "").trim()
   if (!normalized.startsWith("from-")) {
     return null
   }
   const citySlug = normalized.slice("from-".length).trim()
-  return citySlug.length > 0 ? citySlug : null
+  return citySlug.length > 0 && citySlug === citySlug.toLowerCase()
+    ? citySlug
+    : null
 }
 
 const TIER_1_GATEWAY_SLUGS: readonly UmrahGatewayCitySlug[] = [
@@ -54,12 +58,26 @@ export async function generateMetadata({
   params,
 }: UmrahSlugFacetPageProps): Promise<Metadata> {
   const resolved = await params
+  const legacyRedirectPath = resolveLegacyUmrahFacetRedirectPath(
+    resolved?.slug,
+    resolved?.facet
+  )
+  if (legacyRedirectPath) {
+    return buildPublicMetadata({
+      path: legacyRedirectPath,
+      title: "Umrah Packages from Pakistan | Al Ramlah Travels",
+      description:
+        "Compare confirmed PKR Umrah packages from Lahore, Karachi, and Islamabad with verified Haramain hotels, Saudi e-visa processing, and live flight blocks.",
+    })
+  }
+
+  const rawFacet = (resolved?.facet ?? "").trim()
   const citySlug = extractFromCitySlug(resolved?.slug)
-  if (!citySlug) {
+  if (!citySlug || !rawFacet || rawFacet !== rawFacet.toLowerCase()) {
     notFound()
   }
 
-  const data = await getUmrahFacetPageData(citySlug, resolved?.facet ?? "")
+  const data = await getUmrahFacetPageData(citySlug, rawFacet)
   if (!data) {
     notFound()
   }
@@ -71,13 +89,22 @@ export default async function UmrahPackagesSlugFacetPage({
   params,
 }: UmrahSlugFacetPageProps) {
   const resolved = await params
+  const legacyRedirectPath = resolveLegacyUmrahFacetRedirectPath(
+    resolved?.slug,
+    resolved?.facet
+  )
+  if (legacyRedirectPath) {
+    permanentRedirect(legacyRedirectPath)
+  }
+
+  const rawFacet = (resolved?.facet ?? "").trim()
   const citySlug = extractFromCitySlug(resolved?.slug)
-  if (!citySlug) {
+  if (!citySlug || !rawFacet || rawFacet !== rawFacet.toLowerCase()) {
     notFound()
   }
 
   const [data, company] = await Promise.all([
-    getUmrahFacetPageData(citySlug, resolved?.facet ?? ""),
+    getUmrahFacetPageData(citySlug, rawFacet),
     getCachedCompanyInfo(),
   ])
 

@@ -382,3 +382,26 @@ export function parseSentryDsn(
     return null
   }
 }
+
+/**
+ * Returns `true` only when Sentry runtime capture should actively transmit envelopes:
+ * enabled in production / Vercel Preview+Production deployments, and muted during local
+ * `development` / `test` runs unless explicitly opted in via `forceDevFlag === "1"`.
+ */
+export function isSentryCaptureEnabled(options?: {
+  nodeEnv?: string | undefined
+  vercelEnv?: string | undefined
+  forceDevFlag?: string | undefined
+}): boolean {
+  if (options?.forceDevFlag?.trim() === "1") {
+    return true
+  }
+  const vercelEnv = options?.vercelEnv?.trim().toLowerCase()
+  if (vercelEnv === "production" || vercelEnv === "preview") {
+    return true
+  }
+  if (vercelEnv === "development") {
+    return false
+  }
+  return options?.nodeEnv?.trim().toLowerCase() === "production"
+}

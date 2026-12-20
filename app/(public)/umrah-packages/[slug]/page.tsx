@@ -7,6 +7,7 @@ import { UmrahFlightOptionsMatrix } from "@/components/public/umrah/umrah-flight
 import { UmrahPackageDetailShowcase } from "@/components/public/umrah/umrah-package-detail-showcase"
 import { UmrahCityGatewayView } from "@/components/seo/umrah-city-gateway-view"
 import { UmrahDeparturesSchedule } from "@/components/seo/umrah-departures-schedule"
+import { UmrahNationalDurationSpokeView } from "@/components/seo/umrah-national-duration-spoke-view"
 import {
   buildUmrahCitySpokeMetadata,
   buildUmrahPackageSlugMetadata,
@@ -36,6 +37,13 @@ import {
   type PakistanGatewayCityInfo,
 } from "@/lib/seo/slugs"
 import {
+  buildNationalUmrahDurationSeoMetadata,
+  getNationalUmrahDurationPageData,
+  isNationalUmrahDurationSlug,
+  NATIONAL_UMRAH_DURATION_SLUGS,
+  resolveLegacyNationalUmrahDurationRedirectPath,
+} from "@/lib/seo/umrah-facets"
+import {
   buildOptionCode,
   classifyUmrahDistanceBand,
   parseUmrahBoardSearchParams,
@@ -57,9 +65,15 @@ export async function generateStaticParams(): Promise<Array<{ slug: string }>> {
   const citySegments = ALL_PAKISTAN_GATEWAY_CITY_SLUGS.map((city) => ({
     slug: `from-${city}`,
   }))
+  const nationalDurationSegments = NATIONAL_UMRAH_DURATION_SLUGS.map(
+    (durationSlug) => ({
+      slug: durationSlug,
+    })
+  )
   try {
     const packages = await getPublicGroupPackageSlugs(12)
     return [
+      ...nationalDurationSegments,
       ...citySegments,
       ...packages
         .filter(
@@ -70,7 +84,7 @@ export async function generateStaticParams(): Promise<Array<{ slug: string }>> {
         .map((pkg) => ({ slug: pkg.slug })),
     ]
   } catch {
-    return citySegments
+    return [...nationalDurationSegments, ...citySegments]
   }
 }
 
@@ -109,7 +123,27 @@ export async function generateMetadata({
   params,
 }: UmrahPackageDetailPageProps): Promise<Metadata> {
   const { slug } = await params
-  const normalizedSlug = (slug ?? "").trim().toLowerCase()
+  const rawSlug = (slug ?? "").trim()
+  const normalizedSlug = rawSlug.toLowerCase()
+
+  const legacyDurationRedirect =
+    resolveLegacyNationalUmrahDurationRedirectPath(rawSlug)
+  if (legacyDurationRedirect) {
+    return buildPublicMetadata({
+      path: legacyDurationRedirect,
+      title: "Umrah Packages from Pakistan Price | Al Ramlah Travels",
+      description:
+        "Compare confirmed 7, 10, 15 & 21 days Umrah packages from Pakistan across Lahore, Karachi & Islamabad with verified Haramain hotels and Saudi e-visa.",
+    })
+  }
+
+  if (isNationalUmrahDurationSlug(rawSlug)) {
+    const nationalData = await getNationalUmrahDurationPageData(rawSlug)
+    if (!nationalData) {
+      notFound()
+    }
+    return buildNationalUmrahDurationSeoMetadata(nationalData)
+  }
 
   if (normalizedSlug.startsWith("from-")) {
     const gateway = resolveAnyPakistanGatewayCity(normalizedSlug)
@@ -340,7 +374,27 @@ export default async function UmrahPackageDetailPage({
   params,
 }: UmrahPackageDetailPageProps) {
   const { slug } = await params
-  const normalizedSlug = (slug ?? "").trim().toLowerCase()
+  const rawSlug = (slug ?? "").trim()
+  const normalizedSlug = rawSlug.toLowerCase()
+
+  const legacyDurationRedirect =
+    resolveLegacyNationalUmrahDurationRedirectPath(rawSlug)
+  if (legacyDurationRedirect) {
+    permanentRedirect(legacyDurationRedirect)
+  }
+
+  if (isNationalUmrahDurationSlug(rawSlug)) {
+    const [nationalData, company] = await Promise.all([
+      getNationalUmrahDurationPageData(rawSlug),
+      getCachedCompanyInfo(),
+    ])
+    if (!nationalData) {
+      notFound()
+    }
+    return (
+      <UmrahNationalDurationSpokeView data={nationalData} company={company} />
+    )
+  }
 
   // Route `/umrah-packages/from-*` across all 8 gateways identically to `from-[city]/page.tsx`
   // Keep server render free of request query params so Vercel serves Edge ISR `HIT`; client

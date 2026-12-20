@@ -992,7 +992,7 @@ interface FlightOptionsApiResponse {
   error?: string
 }
 
-interface ExpandedFlightMatrixPanelProps {
+export interface ExpandedFlightMatrixPanelProps {
   flight: PublicFlightGroupCardDto
   filters: UmrahBoardFilterInput
   agencyWhatsapp: string
@@ -1003,7 +1003,7 @@ interface ExpandedFlightMatrixPanelProps {
   ) => void
 }
 
-function ExpandedFlightMatrixPanel({
+export function ExpandedFlightMatrixPanel({
   flight,
   filters,
   agencyWhatsapp,
@@ -2382,6 +2382,509 @@ function UmrahBoardUrlHydrator({
   ])
 
   return null
+}
+
+export function createDefaultUmrahBoardFilters(
+  hotelSearch = ""
+): UmrahBoardFilterInput {
+  return {
+    departureCities: [],
+    dateWindow: null,
+    departureDateFrom: null,
+    departureDateTo: null,
+    roomType: "any",
+    makkahDistanceBands: [],
+    makkahRoads: [],
+    makkahHotels: [],
+    madinahDistanceBands: [],
+    madinahRoads: [],
+    madinahHotels: [],
+    airlines: [],
+    arrivalAirports: [],
+    departureTimes: [],
+    durations: [],
+    packageMode: "all",
+    hotelSearch,
+    maxPricePkr: null,
+    sort: "price_asc",
+    page: 1,
+    pageSize: 20,
+  }
+}
+
+export interface UmrahFlightBoardCardProps {
+  flight: PublicFlightGroupCardDto
+  isExpanded: boolean
+  onToggleExpand: (flight: PublicFlightGroupCardDto) => void
+  filters: UmrahBoardFilterInput
+  agencyWhatsapp: string
+  onOpenBookingDrawer: (
+    flight: PublicFlightGroupCardDto,
+    option: PublicFlightHotelOptionDto,
+    room?: UmrahRoomOccupancyKey
+  ) => void
+}
+
+export function UmrahFlightBoardCard({
+  flight,
+  isExpanded,
+  onToggleExpand,
+  filters,
+  agencyWhatsapp,
+  onOpenBookingDrawer,
+}: UmrahFlightBoardCardProps): React.ReactElement {
+  const flightKey = flight.departureId ?? flight.packageId
+  const isLandOnly = flight.packageMode === "land_only"
+  const isSoldOut =
+    !isLandOnly &&
+    (flight.departureStatus === "sold_out" || flight.seatsRemaining <= 0)
+  const carrierDisplayName = isLandOnly
+    ? "Land-Only Arrangement"
+    : formatAirlineShortName(flight.airlineName, flight.airlineIataCode)
+  const safeAirlineIata = sanitizeAirlineIataBadge(
+    flight.airlineIataCode,
+    carrierDisplayName
+  )
+  const outboundArrival = formatArrivalTimeDisplay(
+    flight.outboundArrivalTime,
+    flight.outboundArrivesNextDay
+  )
+  const returnArrival = formatArrivalTimeDisplay(
+    flight.returnArrivalTime,
+    flight.returnArrivesNextDay
+  )
+  const serviceInclusions = [
+    flight.includesVisa ? "Saudi E-Visa" : null,
+    flight.includesTransport ? "Ground Transfers" : null,
+    flight.includesZiyarat ? "Ziyarat" : null,
+  ].filter((item): item is string => Boolean(item))
+  const giftedInclusions = (flight.giftedInclusions ?? [])
+    .map((item) => item.trim())
+    .filter(Boolean)
+  const combinedInclusions = [
+    ...serviceInclusions.map((label) => ({
+      key: `svc:${label}`,
+      label,
+      isGift: false,
+    })),
+    ...giftedInclusions.map((label) => ({
+      key: `gift:${label}`,
+      label,
+      isGift: true,
+    })),
+  ]
+  const visibleInclusions = combinedInclusions.slice(0, 3)
+  const extraInclusionCount = Math.max(0, combinedInclusions.length - 3)
+  const outboundDepTrimmed = (flight.outboundDepartureTime ?? "").trim()
+  const hasOutboundDepTime = Boolean(
+    outboundDepTrimmed && !/^tba$/i.test(outboundDepTrimmed)
+  )
+  const returnDepTrimmed = (flight.returnDepartureTime ?? "").trim()
+  const hasReturnDepTime = Boolean(
+    returnDepTrimmed && !/^tba$/i.test(returnDepTrimmed)
+  )
+  const previewOption = flight.previewOption
+  const previewMakkahStars =
+    previewOption &&
+    typeof previewOption.makkahStars === "number" &&
+    previewOption.makkahStars >= 1
+      ? previewOption.makkahStars
+      : null
+  const previewMakkahDistance = previewOption
+    ? formatPublicHotelDistanceLabel(previewOption.makkahDistanceLabel)
+    : null
+
+  return (
+    <article className="overflow-hidden rounded-2xl border border-border bg-card transition-colors hover:border-primary/40 motion-reduce:transition-none">
+      {/* 3-Column Flight Card (Horizontal from md/tablet upward) */}
+      <div className="grid grid-cols-1 items-center gap-4 p-4 sm:p-5 md:grid-cols-12">
+        {/* Col 1: Airline & Seats */}
+        <div className="flex items-start gap-3 md:col-span-3">
+          {isLandOnly ? (
+            <div className="flex h-10 w-16 shrink-0 items-center justify-center rounded-xl border border-border bg-secondary text-primary">
+              <Building2 className="size-4" aria-hidden="true" />
+            </div>
+          ) : (
+            <AirlineLogo
+              iataCode={safeAirlineIata}
+              airlineName={carrierDisplayName}
+              logoUrl={flight.airlineLogoUrl}
+              size="md"
+            />
+          )}
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="truncate text-sm font-semibold text-foreground">
+              {carrierDisplayName}
+            </span>
+            <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">
+              {isLandOnly
+                ? `${flight.durationDays} Days Ground Stay`
+                : [flight.outboundFlightNumber, flight.returnFlightNumber]
+                    .filter(Boolean)
+                    .join(" / ") || flight.sectorSummary}
+            </span>
+            {isLandOnly ? (
+              <span className="text-xs font-semibold text-primary">
+                Flexible Land-Only
+              </span>
+            ) : isSoldOut ? (
+              <span className="text-xs font-semibold text-status-danger">
+                Sold out
+              </span>
+            ) : (
+              <span
+                className={cn(
+                  "text-xs font-semibold tabular-nums",
+                  flight.seatsRemaining <= 5
+                    ? "text-status-danger"
+                    : "text-status-success"
+                )}
+              >
+                {flight.seatsRemaining}{" "}
+                {flight.seatsRemaining === 1 ? "seat" : "seats"} left
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Col 2: Outbound + Return Timeline OR Land-Only Stay Summary */}
+        <div className="flex min-w-0 flex-col gap-2.5 md:col-span-6">
+          {!isLandOnly ? (
+            <>
+              {/* Outbound Row */}
+              <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2 sm:gap-3">
+                <div className="flex min-w-[72px] flex-col sm:min-w-[90px]">
+                  {hasOutboundDepTime ? (
+                    <span className="font-mono text-base font-bold text-foreground tabular-nums">
+                      {outboundDepTrimmed}
+                    </span>
+                  ) : (
+                    <span className="max-w-[105px] text-xs leading-snug font-medium text-muted-foreground sm:max-w-[140px]">
+                      {TIME_PENDING_LABEL}
+                    </span>
+                  )}
+                  <span className="text-xs font-medium text-foreground">
+                    {flight.gatewayCityName} (
+                    <span className="font-mono">{flight.gatewayCode}</span>)
+                  </span>
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                    {formatDisplayDate(flight.outboundDate, "Flexible")}
+                  </span>
+                </div>
+
+                <div className="flex min-w-0 flex-col items-center gap-1 px-1 text-center">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {flight.isDirect ? "Non-stop" : "Connecting"}
+                  </span>
+                  <div className="flex w-full items-center gap-1">
+                    <span className="h-px flex-1 bg-border" />
+                    <Plane
+                      className="size-3 shrink-0 text-primary"
+                      aria-hidden="true"
+                    />
+                    <span className="h-px flex-1 bg-border" />
+                  </div>
+                  {flight.baggageAllowance ? (
+                    <span className="inline-flex max-w-full items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
+                      <Luggage className="size-3 shrink-0" aria-hidden="true" />
+                      <span className="truncate">
+                        {flight.baggageAllowance}
+                      </span>
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="flex min-w-[72px] flex-col items-end text-right sm:min-w-[90px]">
+                  {outboundArrival.isPending ? (
+                    <span className="max-w-[105px] text-xs leading-snug font-medium text-muted-foreground sm:max-w-[140px]">
+                      {outboundArrival.timeText}
+                    </span>
+                  ) : (
+                    <span className="font-mono text-base font-bold text-foreground tabular-nums">
+                      {outboundArrival.timeText}
+                      {outboundArrival.isNextDay ? (
+                        <span className="ml-1 rounded bg-accent px-1 py-0.5 font-mono text-xs font-bold text-gold-text tabular-nums">
+                          (+1)
+                        </span>
+                      ) : null}
+                    </span>
+                  )}
+                  <span className="text-xs font-medium text-foreground">
+                    {formatAirportLabel(flight.arrivalAirportCode)}
+                  </span>
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                    {formatDisplayDate(flight.outboundDate, "Flexible")}
+                  </span>
+                </div>
+              </div>
+
+              {/* Return Row */}
+              {flight.returnDate ? (
+                <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2 border-t border-dashed border-border pt-2.5 sm:gap-3">
+                  <div className="flex min-w-[72px] flex-col sm:min-w-[90px]">
+                    {hasReturnDepTime ? (
+                      <span className="font-mono text-base font-bold text-foreground tabular-nums">
+                        {returnDepTrimmed}
+                      </span>
+                    ) : (
+                      <span className="max-w-[105px] text-xs leading-snug font-medium text-muted-foreground sm:max-w-[140px]">
+                        {TIME_PENDING_LABEL}
+                      </span>
+                    )}
+                    <span className="text-xs font-medium text-foreground">
+                      {formatAirportLabel(
+                        flight.returnAirportCode ?? flight.arrivalAirportCode
+                      )}
+                    </span>
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                      {formatDisplayDate(flight.returnDate, "Flexible")}
+                    </span>
+                  </div>
+
+                  <div className="flex min-w-0 flex-col items-center gap-1 px-1 text-center">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      Return
+                    </span>
+                    <div className="flex w-full items-center gap-1">
+                      <span className="h-px flex-1 bg-border" />
+                      <Plane
+                        className="size-3 shrink-0 rotate-180 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <span className="h-px flex-1 bg-border" />
+                    </div>
+                  </div>
+
+                  <div className="flex min-w-[72px] flex-col items-end text-right sm:min-w-[90px]">
+                    {returnArrival.isPending ? (
+                      <span className="max-w-[105px] text-xs leading-snug font-medium text-muted-foreground sm:max-w-[140px]">
+                        {returnArrival.timeText}
+                      </span>
+                    ) : (
+                      <span className="font-mono text-base font-bold text-foreground tabular-nums">
+                        {returnArrival.timeText}
+                        {returnArrival.isNextDay ? (
+                          <span className="ml-1 rounded bg-accent px-1 py-0.5 font-mono text-xs font-bold text-gold-text tabular-nums">
+                            (+1)
+                          </span>
+                        ) : null}
+                      </span>
+                    )}
+                    <span className="text-xs font-medium text-foreground">
+                      {flight.gatewayCityName} (
+                      <span className="font-mono">{flight.gatewayCode}</span>)
+                    </span>
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                      {formatDisplayDate(flight.returnDate, "Flexible")}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
+
+              {previewOption ? (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-dashed border-border pt-2 text-xs text-muted-foreground">
+                  <span className="min-w-0 truncate">
+                    <span className="font-medium text-foreground">
+                      {formatHotelDisplayName(previewOption.makkahHotelName)}
+                    </span>
+                    {previewOption.madinahHotelName
+                      ? ` & ${formatHotelDisplayName(
+                          previewOption.madinahHotelName
+                        )}`
+                      : ""}
+                  </span>
+                  {previewMakkahStars !== null ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-xs font-semibold text-gold-text tabular-nums">
+                      <Star
+                        className="size-3 fill-current"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        <span className="font-mono">{previewMakkahStars}</span>
+                        -Star
+                      </span>
+                    </span>
+                  ) : null}
+                  {previewMakkahDistance ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded bg-secondary/75 px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums">
+                      <MapPin
+                        className="size-3 shrink-0 text-gold-text"
+                        aria-hidden="true"
+                      />
+                      <span>{previewMakkahDistance}</span>
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <div className="flex flex-col gap-1.5 rounded-xl bg-secondary/55 p-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2 font-semibold text-foreground">
+                <span className="text-primary tabular-nums">
+                  {flight.makkahNights}N Makkah
+                </span>
+                {flight.madinahNights > 0 ? (
+                  <span className="text-primary tabular-nums">
+                    {flight.madinahNights}N Madinah
+                  </span>
+                ) : null}
+                <span className="text-muted-foreground">
+                  {serviceInclusions.length > 0
+                    ? serviceInclusions.join(" & ")
+                    : "Hotels Only (Flexible Arrival)"}
+                </span>
+              </div>
+              {previewOption ? (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
+                  <span className="min-w-0 truncate">
+                    From{" "}
+                    <span className="font-medium text-foreground">
+                      {formatHotelDisplayName(previewOption.makkahHotelName)}
+                    </span>
+                    {previewOption.madinahHotelName
+                      ? ` & ${formatHotelDisplayName(
+                          previewOption.madinahHotelName
+                        )}`
+                      : ""}
+                  </span>
+                  {previewMakkahStars !== null ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded bg-background px-1.5 py-0.5 text-xs font-semibold text-gold-text tabular-nums">
+                      <Star
+                        className="size-3 fill-current"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        <span className="font-mono">{previewMakkahStars}</span>
+                        -Star
+                      </span>
+                    </span>
+                  ) : null}
+                  {previewMakkahDistance ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded bg-background px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums">
+                      <MapPin
+                        className="size-3 shrink-0 text-gold-text"
+                        aria-hidden="true"
+                      />
+                      <span>{previewMakkahDistance}</span>
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          )}
+
+          {visibleInclusions.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {visibleInclusions.map((item) =>
+                item.isGift ? (
+                  <span
+                    key={item.key}
+                    className="inline-flex items-center gap-1 rounded-md border border-gold-border/60 bg-accent/65 px-2 py-0.5 text-xs font-semibold text-primary"
+                  >
+                    <Gift
+                      className="size-3 shrink-0 text-gold-text"
+                      aria-hidden="true"
+                    />
+                    <span>{item.label}</span>
+                  </span>
+                ) : (
+                  <span
+                    key={item.key}
+                    className="rounded-md bg-secondary px-2 py-0.5 text-xs font-medium text-foreground"
+                  >
+                    {item.label}
+                  </span>
+                )
+              )}
+              {extraInclusionCount > 0 ? (
+                <span className="rounded-md bg-secondary/75 px-2 py-0.5 text-xs font-semibold text-muted-foreground tabular-nums">
+                  +{extraInclusionCount} more
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        {/* Col 3: Lowest PKR Fare + View Hotel Options */}
+        <div className="flex flex-col justify-between gap-2 border-t border-border pt-3 md:col-span-3 md:items-end md:border-t-0 md:border-l md:pt-0 md:pl-4 md:text-right">
+          <div className="flex flex-col md:items-end">
+            {flight.lowestMatchingPkr !== null &&
+            flight.lowestMatchingPkr > 0 ? (
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-xs text-muted-foreground">from</span>
+                <span className="text-xl font-bold text-primary tabular-nums">
+                  {formatPkr(flight.lowestMatchingPkr)}
+                </span>
+              </div>
+            ) : (
+              <span className="text-base font-bold text-gold-text">
+                On Request
+              </span>
+            )}
+            <span className="text-xs text-muted-foreground tabular-nums">
+              per adult, {flight.durationDays} days
+              {flight.lowestMatchingRoomType
+                ? ` (${flight.lowestMatchingRoomType})`
+                : ""}
+            </span>
+            <span className="text-xs font-medium text-gold-text tabular-nums">
+              {flight.infantPricePkr > 0
+                ? `Infant ${formatPkr(flight.infantPricePkr)}`
+                : "Infant on request"}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 md:justify-end">
+            <Button
+              type="button"
+              variant={isExpanded ? "outline" : "default"}
+              aria-expanded={isExpanded}
+              onClick={() => onToggleExpand(flight)}
+              className={cn(
+                "min-h-10 rounded-xl px-3.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none",
+                isExpanded
+                  ? "border-primary/30 bg-secondary text-primary hover:bg-secondary/80"
+                  : "bg-primary text-primary-foreground hover:bg-primary/90"
+              )}
+            >
+              <span>
+                {isExpanded ? "Hide Hotel Options" : "View Hotel Options"}
+              </span>
+              {isExpanded ? (
+                <ChevronUp data-icon="inline-end" aria-hidden="true" />
+              ) : (
+                <ChevronDown data-icon="inline-end" aria-hidden="true" />
+              )}
+            </Button>
+
+            <Link
+              href={`/umrah-packages/${flight.slug}`}
+              rel={
+                isEphemeralDateHashPackageSlug(flight.slug)
+                  ? "nofollow"
+                  : undefined
+              }
+              className="inline-flex min-h-8 items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-primary transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-80 motion-reduce:transition-none"
+            >
+              <span>Details</span>
+              <ArrowUpRight className="size-3.5" aria-hidden="true" />
+            </Link>
+          </div>
+        </div>
+      </div>
+
+      {/* Inline Expandable Hotel-Combination Matrix (`@tanstack/react-query` cached) */}
+      {isExpanded ? (
+        <ExpandedFlightMatrixPanel
+          key={flightKey}
+          flight={flight}
+          filters={filters}
+          agencyWhatsapp={agencyWhatsapp}
+          onOpenBookingDrawer={onOpenBookingDrawer}
+        />
+      ) : null}
+    </article>
+  )
 }
 
 export interface UmrahFlightBoardProps {
@@ -4768,522 +5271,16 @@ export function UmrahFlightBoard({
             >
               {displayedBoard.flights.map((flight) => {
                 const flightKey = flight.departureId ?? flight.packageId
-                const isExpanded = expandedFlightKey === flightKey
-                const isLandOnly = flight.packageMode === "land_only"
-                const isSoldOut =
-                  !isLandOnly &&
-                  (flight.departureStatus === "sold_out" ||
-                    flight.seatsRemaining <= 0)
-                const carrierDisplayName = isLandOnly
-                  ? "Land-Only Arrangement"
-                  : formatAirlineShortName(
-                      flight.airlineName,
-                      flight.airlineIataCode
-                    )
-                const safeAirlineIata = sanitizeAirlineIataBadge(
-                  flight.airlineIataCode,
-                  carrierDisplayName
-                )
-                const outboundArrival = formatArrivalTimeDisplay(
-                  flight.outboundArrivalTime,
-                  flight.outboundArrivesNextDay
-                )
-                const returnArrival = formatArrivalTimeDisplay(
-                  flight.returnArrivalTime,
-                  flight.returnArrivesNextDay
-                )
-                const serviceInclusions = [
-                  flight.includesVisa ? "Saudi E-Visa" : null,
-                  flight.includesTransport ? "Ground Transfers" : null,
-                  flight.includesZiyarat ? "Ziyarat" : null,
-                ].filter((item): item is string => Boolean(item))
-                const giftedInclusions = (flight.giftedInclusions ?? [])
-                  .map((item) => item.trim())
-                  .filter(Boolean)
-                const combinedInclusions = [
-                  ...serviceInclusions.map((label) => ({
-                    key: `svc:${label}`,
-                    label,
-                    isGift: false,
-                  })),
-                  ...giftedInclusions.map((label) => ({
-                    key: `gift:${label}`,
-                    label,
-                    isGift: true,
-                  })),
-                ]
-                const visibleInclusions = combinedInclusions.slice(0, 3)
-                const extraInclusionCount = Math.max(
-                  0,
-                  combinedInclusions.length - 3
-                )
-                const outboundDepTrimmed = (
-                  flight.outboundDepartureTime ?? ""
-                ).trim()
-                const hasOutboundDepTime = Boolean(
-                  outboundDepTrimmed && !/^tba$/i.test(outboundDepTrimmed)
-                )
-                const returnDepTrimmed = (
-                  flight.returnDepartureTime ?? ""
-                ).trim()
-                const hasReturnDepTime = Boolean(
-                  returnDepTrimmed && !/^tba$/i.test(returnDepTrimmed)
-                )
-                const previewOption = flight.previewOption
-                const previewMakkahStars =
-                  previewOption &&
-                  typeof previewOption.makkahStars === "number" &&
-                  previewOption.makkahStars >= 1
-                    ? previewOption.makkahStars
-                    : null
-                const previewMakkahDistance = previewOption
-                  ? formatPublicHotelDistanceLabel(
-                      previewOption.makkahDistanceLabel
-                    )
-                  : null
-
                 return (
-                  <article
+                  <UmrahFlightBoardCard
                     key={flightKey}
-                    className="overflow-hidden rounded-2xl border border-border bg-card transition-colors hover:border-primary/40 motion-reduce:transition-none"
-                  >
-                    {/* 3-Column Flight Card (Horizontal from md/tablet upward) */}
-                    <div className="grid grid-cols-1 items-center gap-4 p-4 sm:p-5 md:grid-cols-12">
-                      {/* Col 1: Airline & Seats */}
-                      <div className="flex items-start gap-3 md:col-span-3">
-                        {isLandOnly ? (
-                          <div className="flex h-10 w-16 shrink-0 items-center justify-center rounded-xl border border-border bg-secondary text-primary">
-                            <Building2 className="size-4" aria-hidden="true" />
-                          </div>
-                        ) : (
-                          <AirlineLogo
-                            iataCode={safeAirlineIata}
-                            airlineName={carrierDisplayName}
-                            logoUrl={flight.airlineLogoUrl}
-                            size="md"
-                          />
-                        )}
-                        <div className="flex min-w-0 flex-col gap-0.5">
-                          <span className="truncate text-sm font-semibold text-foreground">
-                            {carrierDisplayName}
-                          </span>
-                          <span className="truncate font-mono text-xs text-muted-foreground tabular-nums">
-                            {isLandOnly
-                              ? `${flight.durationDays} Days Ground Stay`
-                              : [
-                                  flight.outboundFlightNumber,
-                                  flight.returnFlightNumber,
-                                ]
-                                  .filter(Boolean)
-                                  .join(" / ") || flight.sectorSummary}
-                          </span>
-                          {isLandOnly ? (
-                            <span className="text-xs font-semibold text-primary">
-                              Flexible Land-Only
-                            </span>
-                          ) : isSoldOut ? (
-                            <span className="text-xs font-semibold text-status-danger">
-                              Sold out
-                            </span>
-                          ) : (
-                            <span
-                              className={cn(
-                                "text-xs font-semibold tabular-nums",
-                                flight.seatsRemaining <= 5
-                                  ? "text-status-danger"
-                                  : "text-status-success"
-                              )}
-                            >
-                              {flight.seatsRemaining}{" "}
-                              {flight.seatsRemaining === 1 ? "seat" : "seats"}{" "}
-                              left
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Col 2: Outbound + Return Timeline OR Land-Only Stay Summary */}
-                      <div className="flex min-w-0 flex-col gap-2.5 md:col-span-6">
-                        {!isLandOnly ? (
-                          <>
-                            {/* Outbound Row */}
-                            <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2 sm:gap-3">
-                              <div className="flex min-w-[72px] flex-col sm:min-w-[90px]">
-                                {hasOutboundDepTime ? (
-                                  <span className="font-mono text-base font-bold text-foreground tabular-nums">
-                                    {outboundDepTrimmed}
-                                  </span>
-                                ) : (
-                                  <span className="max-w-[105px] text-xs leading-snug font-medium text-muted-foreground sm:max-w-[140px]">
-                                    {TIME_PENDING_LABEL}
-                                  </span>
-                                )}
-                                <span className="text-xs font-medium text-foreground">
-                                  {flight.gatewayCityName} (
-                                  <span className="font-mono">
-                                    {flight.gatewayCode}
-                                  </span>
-                                  )
-                                </span>
-                                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                                  {formatDisplayDate(
-                                    flight.outboundDate,
-                                    "Flexible"
-                                  )}
-                                </span>
-                              </div>
-
-                              <div className="flex min-w-0 flex-col items-center gap-1 px-1 text-center">
-                                <span className="text-xs font-medium text-muted-foreground">
-                                  {flight.isDirect ? "Non-stop" : "Connecting"}
-                                </span>
-                                <div className="flex w-full items-center gap-1">
-                                  <span className="h-px flex-1 bg-border" />
-                                  <Plane
-                                    className="size-3 shrink-0 text-primary"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="h-px flex-1 bg-border" />
-                                </div>
-                                {flight.baggageAllowance ? (
-                                  <span className="inline-flex max-w-full items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
-                                    <Luggage
-                                      className="size-3 shrink-0"
-                                      aria-hidden="true"
-                                    />
-                                    <span className="truncate">
-                                      {flight.baggageAllowance}
-                                    </span>
-                                  </span>
-                                ) : null}
-                              </div>
-
-                              <div className="flex min-w-[72px] flex-col items-end text-right sm:min-w-[90px]">
-                                {outboundArrival.isPending ? (
-                                  <span className="max-w-[105px] text-xs leading-snug font-medium text-muted-foreground sm:max-w-[140px]">
-                                    {outboundArrival.timeText}
-                                  </span>
-                                ) : (
-                                  <span className="font-mono text-base font-bold text-foreground tabular-nums">
-                                    {outboundArrival.timeText}
-                                    {outboundArrival.isNextDay ? (
-                                      <span className="ml-1 rounded bg-accent px-1 py-0.5 font-mono text-xs font-bold text-gold-text tabular-nums">
-                                        (+1)
-                                      </span>
-                                    ) : null}
-                                  </span>
-                                )}
-                                <span className="text-xs font-medium text-foreground">
-                                  {formatAirportLabel(
-                                    flight.arrivalAirportCode
-                                  )}
-                                </span>
-                                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                                  {formatDisplayDate(
-                                    flight.outboundDate,
-                                    "Flexible"
-                                  )}
-                                </span>
-                              </div>
-                            </div>
-
-                            {/* Return Row */}
-                            {flight.returnDate ? (
-                              <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2 border-t border-dashed border-border pt-2.5 sm:gap-3">
-                                <div className="flex min-w-[72px] flex-col sm:min-w-[90px]">
-                                  {hasReturnDepTime ? (
-                                    <span className="font-mono text-base font-bold text-foreground tabular-nums">
-                                      {returnDepTrimmed}
-                                    </span>
-                                  ) : (
-                                    <span className="max-w-[105px] text-xs leading-snug font-medium text-muted-foreground sm:max-w-[140px]">
-                                      {TIME_PENDING_LABEL}
-                                    </span>
-                                  )}
-                                  <span className="text-xs font-medium text-foreground">
-                                    {formatAirportLabel(
-                                      flight.returnAirportCode ??
-                                        flight.arrivalAirportCode
-                                    )}
-                                  </span>
-                                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                                    {formatDisplayDate(
-                                      flight.returnDate,
-                                      "Flexible"
-                                    )}
-                                  </span>
-                                </div>
-
-                                <div className="flex min-w-0 flex-col items-center gap-1 px-1 text-center">
-                                  <span className="text-xs font-medium text-muted-foreground">
-                                    Return
-                                  </span>
-                                  <div className="flex w-full items-center gap-1">
-                                    <span className="h-px flex-1 bg-border" />
-                                    <Plane
-                                      className="size-3 shrink-0 rotate-180 text-muted-foreground"
-                                      aria-hidden="true"
-                                    />
-                                    <span className="h-px flex-1 bg-border" />
-                                  </div>
-                                </div>
-
-                                <div className="flex min-w-[72px] flex-col items-end text-right sm:min-w-[90px]">
-                                  {returnArrival.isPending ? (
-                                    <span className="max-w-[105px] text-xs leading-snug font-medium text-muted-foreground sm:max-w-[140px]">
-                                      {returnArrival.timeText}
-                                    </span>
-                                  ) : (
-                                    <span className="font-mono text-base font-bold text-foreground tabular-nums">
-                                      {returnArrival.timeText}
-                                      {returnArrival.isNextDay ? (
-                                        <span className="ml-1 rounded bg-accent px-1 py-0.5 font-mono text-xs font-bold text-gold-text tabular-nums">
-                                          (+1)
-                                        </span>
-                                      ) : null}
-                                    </span>
-                                  )}
-                                  <span className="text-xs font-medium text-foreground">
-                                    {flight.gatewayCityName} (
-                                    <span className="font-mono">
-                                      {flight.gatewayCode}
-                                    </span>
-                                    )
-                                  </span>
-                                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                                    {formatDisplayDate(
-                                      flight.returnDate,
-                                      "Flexible"
-                                    )}
-                                  </span>
-                                </div>
-                              </div>
-                            ) : null}
-
-                            {previewOption ? (
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-dashed border-border pt-2 text-xs text-muted-foreground">
-                                <span className="min-w-0 truncate">
-                                  <span className="font-medium text-foreground">
-                                    {formatHotelDisplayName(
-                                      previewOption.makkahHotelName
-                                    )}
-                                  </span>
-                                  {previewOption.madinahHotelName
-                                    ? ` & ${formatHotelDisplayName(
-                                        previewOption.madinahHotelName
-                                      )}`
-                                    : ""}
-                                </span>
-                                {previewMakkahStars !== null ? (
-                                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-xs font-semibold text-gold-text tabular-nums">
-                                    <Star
-                                      className="size-3 fill-current"
-                                      aria-hidden="true"
-                                    />
-                                    <span>
-                                      <span className="font-mono">
-                                        {previewMakkahStars}
-                                      </span>
-                                      -Star
-                                    </span>
-                                  </span>
-                                ) : null}
-                                {previewMakkahDistance ? (
-                                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-secondary/75 px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums">
-                                    <MapPin
-                                      className="size-3 shrink-0 text-gold-text"
-                                      aria-hidden="true"
-                                    />
-                                    <span>{previewMakkahDistance}</span>
-                                  </span>
-                                ) : null}
-                              </div>
-                            ) : null}
-                          </>
-                        ) : (
-                          <div className="flex flex-col gap-1.5 rounded-xl bg-secondary/55 p-3 text-xs">
-                            <div className="flex flex-wrap items-center gap-2 font-semibold text-foreground">
-                              <span className="text-primary tabular-nums">
-                                {flight.makkahNights}N Makkah
-                              </span>
-                              {flight.madinahNights > 0 ? (
-                                <span className="text-primary tabular-nums">
-                                  {flight.madinahNights}N Madinah
-                                </span>
-                              ) : null}
-                              <span className="text-muted-foreground">
-                                {serviceInclusions.length > 0
-                                  ? serviceInclusions.join(" & ")
-                                  : "Hotels Only (Flexible Arrival)"}
-                              </span>
-                            </div>
-                            {previewOption ? (
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
-                                <span className="min-w-0 truncate">
-                                  From{" "}
-                                  <span className="font-medium text-foreground">
-                                    {formatHotelDisplayName(
-                                      previewOption.makkahHotelName
-                                    )}
-                                  </span>
-                                  {previewOption.madinahHotelName
-                                    ? ` & ${formatHotelDisplayName(
-                                        previewOption.madinahHotelName
-                                      )}`
-                                    : ""}
-                                </span>
-                                {previewMakkahStars !== null ? (
-                                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-background px-1.5 py-0.5 text-xs font-semibold text-gold-text tabular-nums">
-                                    <Star
-                                      className="size-3 fill-current"
-                                      aria-hidden="true"
-                                    />
-                                    <span>
-                                      <span className="font-mono">
-                                        {previewMakkahStars}
-                                      </span>
-                                      -Star
-                                    </span>
-                                  </span>
-                                ) : null}
-                                {previewMakkahDistance ? (
-                                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-background px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums">
-                                    <MapPin
-                                      className="size-3 shrink-0 text-gold-text"
-                                      aria-hidden="true"
-                                    />
-                                    <span>{previewMakkahDistance}</span>
-                                  </span>
-                                ) : null}
-                              </div>
-                            ) : null}
-                          </div>
-                        )}
-
-                        {visibleInclusions.length > 0 ? (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {visibleInclusions.map((item) =>
-                              item.isGift ? (
-                                <span
-                                  key={item.key}
-                                  className="inline-flex items-center gap-1 rounded-md border border-gold-border/60 bg-accent/65 px-2 py-0.5 text-xs font-semibold text-primary"
-                                >
-                                  <Gift
-                                    className="size-3 shrink-0 text-gold-text"
-                                    aria-hidden="true"
-                                  />
-                                  <span>{item.label}</span>
-                                </span>
-                              ) : (
-                                <span
-                                  key={item.key}
-                                  className="rounded-md bg-secondary px-2 py-0.5 text-xs font-medium text-foreground"
-                                >
-                                  {item.label}
-                                </span>
-                              )
-                            )}
-                            {extraInclusionCount > 0 ? (
-                              <span className="rounded-md bg-secondary/75 px-2 py-0.5 text-xs font-semibold text-muted-foreground tabular-nums">
-                                +{extraInclusionCount} more
-                              </span>
-                            ) : null}
-                          </div>
-                        ) : null}
-                      </div>
-
-                      {/* Col 3: Lowest PKR Fare + View Hotel Options */}
-                      <div className="flex flex-col justify-between gap-2 border-t border-border pt-3 md:col-span-3 md:items-end md:border-t-0 md:border-l md:pt-0 md:pl-4 md:text-right">
-                        <div className="flex flex-col md:items-end">
-                          {flight.lowestMatchingPkr !== null &&
-                          flight.lowestMatchingPkr > 0 ? (
-                            <div className="flex items-baseline gap-1.5">
-                              <span className="text-xs text-muted-foreground">
-                                from
-                              </span>
-                              <span className="text-xl font-bold text-primary tabular-nums">
-                                {formatPkr(flight.lowestMatchingPkr)}
-                              </span>
-                            </div>
-                          ) : (
-                            <span className="text-base font-bold text-gold-text">
-                              On Request
-                            </span>
-                          )}
-                          <span className="text-xs text-muted-foreground tabular-nums">
-                            per adult, {flight.durationDays} days
-                            {flight.lowestMatchingRoomType
-                              ? ` (${flight.lowestMatchingRoomType})`
-                              : ""}
-                          </span>
-                          <span className="text-xs font-medium text-gold-text tabular-nums">
-                            {flight.infantPricePkr > 0
-                              ? `Infant ${formatPkr(flight.infantPricePkr)}`
-                              : "Infant on request"}
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2 md:justify-end">
-                          <Button
-                            type="button"
-                            variant={isExpanded ? "outline" : "default"}
-                            aria-expanded={isExpanded}
-                            onClick={() => handleToggleExpandFlight(flight)}
-                            className={cn(
-                              "min-h-10 rounded-xl px-3.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none",
-                              isExpanded
-                                ? "border-primary/30 bg-secondary text-primary hover:bg-secondary/80"
-                                : "bg-primary text-primary-foreground hover:bg-primary/90"
-                            )}
-                          >
-                            <span>
-                              {isExpanded
-                                ? "Hide Hotel Options"
-                                : "View Hotel Options"}
-                            </span>
-                            {isExpanded ? (
-                              <ChevronUp
-                                data-icon="inline-end"
-                                aria-hidden="true"
-                              />
-                            ) : (
-                              <ChevronDown
-                                data-icon="inline-end"
-                                aria-hidden="true"
-                              />
-                            )}
-                          </Button>
-
-                          <Link
-                            href={`/umrah-packages/${flight.slug}`}
-                            rel={
-                              isEphemeralDateHashPackageSlug(flight.slug)
-                                ? "nofollow"
-                                : undefined
-                            }
-                            className="inline-flex min-h-8 items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-primary transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-80 motion-reduce:transition-none"
-                          >
-                            <span>Details</span>
-                            <ArrowUpRight
-                              className="size-3.5"
-                              aria-hidden="true"
-                            />
-                          </Link>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Inline Expandable Hotel-Combination Matrix (`@tanstack/react-query` cached) */}
-                    {isExpanded ? (
-                      <ExpandedFlightMatrixPanel
-                        key={flightKey}
-                        flight={flight}
-                        filters={filters}
-                        agencyWhatsapp={agencyWhatsapp}
-                        onOpenBookingDrawer={openBookingDrawer}
-                      />
-                    ) : null}
-                  </article>
+                    flight={flight}
+                    isExpanded={expandedFlightKey === flightKey}
+                    onToggleExpand={handleToggleExpandFlight}
+                    filters={filters}
+                    agencyWhatsapp={agencyWhatsapp}
+                    onOpenBookingDrawer={openBookingDrawer}
+                  />
                 )
               })}
             </div>

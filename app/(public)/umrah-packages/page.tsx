@@ -17,6 +17,7 @@ import {
 } from "@/lib/seo/slugs"
 import {
   getRollingMonthFacets,
+  NATIONAL_UMRAH_DURATION_SLUGS,
   UMRAH_DURATION_FACETS,
   UMRAH_TIER_FACETS,
 } from "@/lib/seo/umrah-facets"
@@ -163,6 +164,21 @@ export default async function UmrahPackagesHubPage() {
                     By Duration &amp; Gateway
                   </h4>
                   <ul className="flex flex-col gap-1.5">
+                    {NATIONAL_UMRAH_DURATION_SLUGS.map((durSlug) => {
+                      const dur = UMRAH_DURATION_FACETS.find(
+                        (d) => d.slug === durSlug
+                      )!
+                      return (
+                        <li key={`national-${dur.slug}`}>
+                          <Link
+                            href={`/umrah-packages/${dur.slug}`}
+                            className="inline-flex min-h-7 items-center text-xs font-bold text-primary underline-offset-4 transition-colors hover:text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
+                          >
+                            {dur.label} Umrah Packages from Pakistan
+                          </Link>
+                        </li>
+                      )
+                    })}
                     {UMRAH_DURATION_FACETS.flatMap((dur) =>
                       featuredFacetCities.map((citySlug) => {
                         const cityInfo = ALL_PAKISTAN_GATEWAY_CITIES[citySlug]

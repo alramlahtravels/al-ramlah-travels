@@ -63,9 +63,21 @@ export function clampSeoTitle(raw: string, maxLen = 60): string {
 }
 
 const DESCRIPTION_PAD_CLAUSES = [
-  "Verified Lahore Umrah & Hajj desk on WhatsApp.",
-  "Transparent PKR pricing from Askari 10, Lahore Cantt, Pakistan.",
   "Trusted Haramain concierge serving Lahore, Karachi & Islamabad.",
+  "Transparent PKR pricing from Askari 10, Lahore Cantt, Pakistan.",
+  "Verified Lahore Cantt Umrah & Hajj desk on WhatsApp & call.",
+  "Verified Askari 10 Lahore Cantt Umrah desk on WhatsApp.",
+  "Verified Askari 10 Lahore Umrah desk on WhatsApp.",
+  "Verified Lahore Umrah & Hajj desk on WhatsApp.",
+  "Verified Lahore Umrah desk on WhatsApp now.",
+  "Instant WhatsApp quotes from Lahore Cantt.",
+  "Instant WhatsApp quotes from Lahore.",
+  "Live WhatsApp support in Lahore.",
+  "Verified Lahore Umrah desk.",
+  "Askari 10 Lahore desk.",
+  "Lahore Umrah desk.",
+  "WhatsApp desk.",
+  "Book now.",
 ]
 
 function clampToMaxWordBoundary(input: string, maxLen: number): string {

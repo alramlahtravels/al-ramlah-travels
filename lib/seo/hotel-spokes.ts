@@ -16,6 +16,7 @@ import { LIVE_RATE_CONFIRMATION_LABEL } from "@/lib/constants/brand"
 import {
   buildHotelDetailPath,
   canonicalizeHotelName,
+  formatCuratedSpokeHotelName,
   formatHotelDistanceFromMosque,
   slugifyHotelName,
 } from "@/lib/domain/hotel-canonical"
@@ -33,10 +34,7 @@ import {
   type PublicHotelDto,
 } from "@/lib/seo/public-queries"
 import { HARAMAIN_CITIES, normalizeRouteSlug } from "@/lib/seo/slugs"
-import {
-  formatAirlineShortName,
-  formatHotelDisplayName,
-} from "@/lib/umrah/display-formatters"
+import { formatAirlineShortName } from "@/lib/umrah/display-formatters"
 import {
   findMatrixFlightsForHotel,
   getCityMatrixHotelPricingIndex,
@@ -99,6 +97,8 @@ export interface HotelDetailSpokeData {
   accessSummary: string
   hotel: PublicHotelDto
   matchingPackages: HotelMatchedPackageItem[]
+  matchingFlightCards?: ReadonlyArray<PublicFlightGroupCardDto>
+  totalMatchingFlightsCount?: number
   nearbyPricedAlternatives?: ReadonlyArray<HotelNearbyPricedAlternative>
   siblingHotels: HotelSiblingLink[]
   faqs: FaqJsonLdItem[]
@@ -436,6 +436,86 @@ async function resolveHotelMatrixLookupIdentifiers(
   }
 }
 
+function selectDiversifiedHotelFlightCards(
+  flights: ReadonlyArray<PublicFlightGroupCardDto>,
+  limit = 36
+): PublicFlightGroupCardDto[] {
+  if (flights.length === 0) return []
+
+  const sorted = [...flights].sort((a, b) => {
+    const aPrice =
+      a.lowestMatchingPkr !== null && a.lowestMatchingPkr > 0
+        ? a.lowestMatchingPkr
+        : Number.MAX_SAFE_INTEGER
+    const bPrice =
+      b.lowestMatchingPkr !== null && b.lowestMatchingPkr > 0
+        ? b.lowestMatchingPkr
+        : Number.MAX_SAFE_INTEGER
+    if (aPrice !== bPrice) return aPrice - bPrice
+    const dateCmp = (a.outboundDate ?? "9999-12-31").localeCompare(
+      b.outboundDate ?? "9999-12-31"
+    )
+    if (dateCmp !== 0) return dateCmp
+    return (a.departureId ?? a.packageId).localeCompare(
+      b.departureId ?? b.packageId
+    )
+  })
+
+  if (sorted.length <= limit) {
+    return sorted
+  }
+
+  const buckets = new Map<string, PublicFlightGroupCardDto[]>()
+  for (const flight of sorted) {
+    const gatewayKey =
+      flight.packageMode === "land_only"
+        ? "LAND"
+        : (flight.gatewayCode || "KSA").trim().toUpperCase()
+    const bucket = buckets.get(gatewayKey)
+    if (bucket) {
+      bucket.push(flight)
+    } else {
+      buckets.set(gatewayKey, [flight])
+    }
+  }
+
+  const picked: PublicFlightGroupCardDto[] = []
+  const cursors = new Map<string, number>()
+  const gatewayKeys = Array.from(buckets.keys())
+
+  while (picked.length < limit) {
+    let addedInRound = false
+    for (const key of gatewayKeys) {
+      const bucket = buckets.get(key)!
+      const idx = cursors.get(key) ?? 0
+      if (idx < bucket.length) {
+        picked.push(bucket[idx]!)
+        cursors.set(key, idx + 1)
+        addedInRound = true
+        if (picked.length >= limit) break
+      }
+    }
+    if (!addedInRound) break
+  }
+
+  picked.sort((a, b) => {
+    const aPrice =
+      a.lowestMatchingPkr !== null && a.lowestMatchingPkr > 0
+        ? a.lowestMatchingPkr
+        : Number.MAX_SAFE_INTEGER
+    const bPrice =
+      b.lowestMatchingPkr !== null && b.lowestMatchingPkr > 0
+        ? b.lowestMatchingPkr
+        : Number.MAX_SAFE_INTEGER
+    if (aPrice !== bPrice) return aPrice - bPrice
+    return (a.outboundDate ?? "9999-12-31").localeCompare(
+      b.outboundDate ?? "9999-12-31"
+    )
+  })
+
+  return picked
+}
+
 export const getHotelDetailSpokeData = cache(
   async (
     rawCity: string,
@@ -470,7 +550,7 @@ export const getHotelDetailSpokeData = cache(
     }
 
     const hotelSlug = slugifyHotelName(matchedHotel.name)
-    const displayName = formatHotelDisplayName(matchedHotel.name)
+    const displayName = formatCuratedSpokeHotelName(matchedHotel.name)
     const cityInfo = HARAMAIN_CITIES[cleanedCity]
     const canonicalPath = `/hotels/${cleanedCity}/${hotelSlug}`
     const canonicalUrl = `${CANONICAL_ORIGIN}${canonicalPath}`
@@ -515,8 +595,7 @@ export const getHotelDetailSpokeData = cache(
       const candidate = buildMatchedItemFromMatrixFlight(card)
       const slugKey = card.slug.toLowerCase()
       const contributorIds = card.contributingPackageIds ?? [card.packageId]
-      let existing =
-        itemByPkgId.get(card.packageId) ?? itemBySlug.get(slugKey)
+      let existing = itemByPkgId.get(card.packageId) ?? itemBySlug.get(slugKey)
       if (!existing) {
         for (const cid of contributorIds) {
           const hit = itemByPkgId.get(cid)
@@ -554,8 +633,7 @@ export const getHotelDetailSpokeData = cache(
       if (!directItem) continue
 
       const slugKey = directItem.slug.toLowerCase()
-      const existing =
-        itemByPkgId.get(directItem.id) ?? itemBySlug.get(slugKey)
+      const existing = itemByPkgId.get(directItem.id) ?? itemBySlug.get(slugKey)
       if (existing) {
         mergeHotelMatchedPackageItem(existing, directItem)
       } else {
@@ -576,10 +654,12 @@ export const getHotelDetailSpokeData = cache(
     )
 
     const siblingHotels: HotelSiblingLink[] = effectiveHotels
-      .filter((h) => h.isVerified === true && slugifyHotelName(h.name) !== hotelSlug)
+      .filter(
+        (h) => h.isVerified === true && slugifyHotelName(h.name) !== hotelSlug
+      )
       .slice(0, 8)
       .map((h) => ({
-        name: formatHotelDisplayName(h.name),
+        name: formatCuratedSpokeHotelName(h.name),
         slug: slugifyHotelName(h.name),
         href: buildHotelDetailPath(cleanedCity, h.name),
         starRating: h.starRating,
@@ -600,8 +680,7 @@ export const getHotelDetailSpokeData = cache(
       let matrixPricingIndex: MatrixCityHotelPricingIndex | null = null
       if (typeof getCityMatrixHotelPricingIndex === "function") {
         try {
-          matrixPricingIndex =
-            await getCityMatrixHotelPricingIndex(cleanedCity)
+          matrixPricingIndex = await getCityMatrixHotelPricingIndex(cleanedCity)
         } catch {
           matrixPricingIndex = null
         }
@@ -616,6 +695,13 @@ export const getHotelDetailSpokeData = cache(
         matrixPricingIndex
       )
     }
+
+    const matchingFlightCards = selectDiversifiedHotelFlightCards(
+      matrixFlights,
+      36
+    )
+    const totalMatchingFlightsCount =
+      matrixFlights.length > 0 ? matrixFlights.length : matchingPackages.length
 
     return {
       city: cleanedCity,
@@ -632,6 +718,8 @@ export const getHotelDetailSpokeData = cache(
       accessSummary,
       hotel: matchedHotel,
       matchingPackages,
+      matchingFlightCards,
+      totalMatchingFlightsCount,
       nearbyPricedAlternatives,
       siblingHotels,
       faqs,
@@ -660,7 +748,7 @@ function deriveNearbyPricedAlternatives(
       continue
     }
 
-    const displayName = formatHotelDisplayName(candidate.name)
+    const displayName = formatCuratedSpokeHotelName(candidate.name)
     const canonical = canonicalizeHotelName(city, candidate.name)
     const matchedKeys = new Set<string>()
     let lowestPricePkr: number | null = null
@@ -676,7 +764,9 @@ function deriveNearbyPricedAlternatives(
 
     if (matrixPricingIndex) {
       const buckets = [
-        candidate.id ? matrixPricingIndex.byHotelId.get(candidate.id) : undefined,
+        candidate.id
+          ? matrixPricingIndex.byHotelId.get(candidate.id)
+          : undefined,
         canonical.canonicalKey
           ? matrixPricingIndex.byCanonicalKey.get(canonical.canonicalKey)
           : undefined,
@@ -714,10 +804,17 @@ function deriveNearbyPricedAlternatives(
       ) {
         continue
       }
-      mergePrice(directItem.lowestPricePkr, `p:${directItem.slug.toLowerCase()}`)
+      mergePrice(
+        directItem.lowestPricePkr,
+        `p:${directItem.slug.toLowerCase()}`
+      )
     }
 
-    if (lowestPricePkr === null || !(lowestPricePkr > 0) || matchedKeys.size === 0) {
+    if (
+      lowestPricePkr === null ||
+      !(lowestPricePkr > 0) ||
+      matchedKeys.size === 0
+    ) {
       continue
     }
 
@@ -824,6 +921,14 @@ const EXPLICIT_CITY_TOKEN_RE: Record<HotelSpokeCity, RegExp> = {
   madinah: /(?:^|[\s-])(?:madinah|medina|madina|medinah)(?:$|[\s-])/i,
 }
 
+function foldRedirectCanonicalKey(key: string): string {
+  return key
+    .replace(/\b(?:taibah|taiba|taybah|tayba|tabah|taba)\b/g, "tabah")
+    .replace(/\b(?:zahabi|zahbi|zehbi|dhahabi)\b/g, "zahbi")
+    .replace(/\b(?:fiddi|fidi|fidhi)\b/g, "fiddi")
+    .replace(/\b(?:alkiram|alkeram)\b/g, "alkeram")
+}
+
 /**
  * Resolves a legacy, alias, compound, or shuttle/noise-suffixed hotel spoke URL to its
  * canonical verified `/hotels/{city}/{canonicalSlug}` path for a clean `308 Permanent Redirect`.
@@ -865,14 +970,32 @@ export const resolveHotelSpokeRedirectPath = cache(
     }
 
     const verifiedHotels = effectiveHotels.filter((h) => h.isVerified === true)
+    const legacyRawSlugMatch = verifiedHotels.find(
+      (h) => normalizeRouteSlug(h.name, 120) === normalizedSlug
+    )
+    if (legacyRawSlugMatch) {
+      const targetPath = buildHotelDetailPath(
+        cleanedCity,
+        legacyRawSlugMatch.name
+      )
+      return targetPath !== selfPath ? targetPath : null
+    }
+
     const verifiedById = new Map<string, PublicHotelDto>(
       verifiedHotels.map((h) => [h.id, h])
     )
     const hotelByCanonicalKey = new Map<string, PublicHotelDto>()
+    const hotelByFoldedCanonicalKey = new Map<string, PublicHotelDto>()
     for (const hotel of verifiedHotels) {
       const key = canonicalizeHotelName(cleanedCity, hotel.name).canonicalKey
       if (key && !hotelByCanonicalKey.has(key)) {
         hotelByCanonicalKey.set(key, hotel)
+      }
+      if (key) {
+        const folded = foldRedirectCanonicalKey(key)
+        if (folded && !hotelByFoldedCanonicalKey.has(folded)) {
+          hotelByFoldedCanonicalKey.set(folded, hotel)
+        }
       }
     }
 
@@ -991,7 +1114,13 @@ export const resolveHotelSpokeRedirectPath = cache(
 
     // Tier 2: Canonical key match across verified hotels in the same city
     if (parsedSlug.canonicalKey) {
-      const matchedHotel = hotelByCanonicalKey.get(parsedSlug.canonicalKey)
+      const matchedHotel =
+        hotelByCanonicalKey.get(parsedSlug.canonicalKey) ??
+        (parsedSlug.tokens.length >= 2
+          ? hotelByFoldedCanonicalKey.get(
+              foldRedirectCanonicalKey(parsedSlug.canonicalKey)
+            )
+          : undefined)
       if (matchedHotel) {
         const targetPath = buildHotelDetailPath(cleanedCity, matchedHotel.name)
         return targetPath !== selfPath ? targetPath : null
@@ -1041,7 +1170,13 @@ export const resolveHotelSpokeRedirectPath = cache(
       }
 
       if (segCanonical.canonicalKey) {
-        const matched = hotelByCanonicalKey.get(segCanonical.canonicalKey)
+        const matched =
+          hotelByCanonicalKey.get(segCanonical.canonicalKey) ??
+          (segCanonical.tokens.length >= 2
+            ? hotelByFoldedCanonicalKey.get(
+                foldRedirectCanonicalKey(segCanonical.canonicalKey)
+              )
+            : undefined)
         if (matched) {
           const targetPath = buildHotelDetailPath(cleanedCity, matched.name)
           if (targetPath !== selfPath) return targetPath
@@ -1070,7 +1205,10 @@ export const resolveHotelSpokeRedirectPath = cache(
     const seenMatchers = new Set<string>()
     const addMatcher = (slug: string, hotel: PublicHotelDto) => {
       if (slug.length < 6) return
-      if (canonicalizeHotelName(cleanedCity, slug.replace(/-/g, " ")).isPlaceholder) {
+      if (
+        canonicalizeHotelName(cleanedCity, slug.replace(/-/g, " "))
+          .isPlaceholder
+      ) {
         return
       }
       const dedupKey = `${hotel.id}:${slug}`
@@ -1130,10 +1268,7 @@ export const resolveHotelSpokeRedirectPath = cache(
         if (prefixCanonical.isPlaceholder || !prefixCanonical.canonicalKey) {
           continue
         }
-        if (
-          prefixCanonical.tokens.length < 2 &&
-          prefixTokens.length < 3
-        ) {
+        if (prefixCanonical.tokens.length < 2 && prefixTokens.length < 3) {
           continue
         }
 
@@ -1141,7 +1276,10 @@ export const resolveHotelSpokeRedirectPath = cache(
           hotelByCanonicalKey.get(prefixCanonical.canonicalKey) ??
           aliasByCanonicalKey.get(prefixCanonical.canonicalKey)
         if (matchedHotel) {
-          const targetPath = buildHotelDetailPath(cleanedCity, matchedHotel.name)
+          const targetPath = buildHotelDetailPath(
+            cleanedCity,
+            matchedHotel.name
+          )
           if (targetPath !== selfPath) return targetPath
         }
       }
@@ -1152,7 +1290,9 @@ export const resolveHotelSpokeRedirectPath = cache(
     try {
       const matchedUnmatchedHotelIds = new Set<string>()
       for (const row of unmatchedAliasRows) {
-        if (doesAliasRowMatchRequest(row.aliasName, row.normalizedAlias).matches) {
+        if (
+          doesAliasRowMatchRequest(row.aliasName, row.normalizedAlias).matches
+        ) {
           matchedUnmatchedHotelIds.add(row.hotelId)
         }
       }

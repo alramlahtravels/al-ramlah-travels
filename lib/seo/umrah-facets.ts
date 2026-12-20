@@ -28,11 +28,48 @@ import {
 } from "@/lib/umrah/flight-matrix-engine"
 
 export type UmrahDurationFacetSlug =
-  | "7-days"
-  | "10-days"
-  | "15-days"
-  | "21-days"
-  | "28-days"
+  "7-days" | "10-days" | "15-days" | "21-days" | "28-days"
+
+export const NATIONAL_UMRAH_DURATION_SLUGS = [
+  "7-days",
+  "10-days",
+  "15-days",
+  "21-days",
+] as const
+
+export type NationalUmrahDurationSlug =
+  (typeof NATIONAL_UMRAH_DURATION_SLUGS)[number]
+
+export interface NationalUmrahGatewayBreakdownRow {
+  citySlug: PakistanGatewayCitySlug
+  cityName: string
+  airportCode: string
+  href: string
+  flightsCount: number
+  lowestPkr: number | null
+}
+
+export interface NationalUmrahDurationPageData {
+  facet: UmrahDurationFacetDefinition
+  canonicalPath: string
+  canonicalUrl: string
+  h1: string
+  heroLead: string
+  nightSplitSummary: string
+  visaGuidance: string
+  editorialSections: UmrahFacetEditorialSection[]
+  faqs: FaqJsonLdItem[]
+  stats: UmrahFacetStats
+  boardData: UmrahBoardResultDto
+  boardFilters: UmrahBoardFilterInput
+  gatewayBreakdown: NationalUmrahGatewayBreakdownRow[]
+  airlineBreakdown: UmrahFacetAirlineRow[]
+  siblingDurations: ReadonlyArray<{
+    slug: NationalUmrahDurationSlug
+    label: string
+    href: string
+  }>
+}
 
 export type UmrahTierFacetSlug = "economy" | "3-star" | "4-star" | "5-star"
 
@@ -355,6 +392,59 @@ export function parseUmrahFacetSlug(
   return rollingMonths.find((m) => m.slug === cleaned) ?? null
 }
 
+const LEGACY_FACET_SLUG_ALIASES: Readonly<Record<string, string>> = {
+  "7-day": "7-days",
+  "10-day": "10-days",
+  "14-day": "15-days",
+  "14-days": "15-days",
+  "15-day": "15-days",
+  "20-day": "21-days",
+  "20-days": "21-days",
+  "21-day": "21-days",
+  "28-day": "28-days",
+  "30-day": "28-days",
+  "30-days": "28-days",
+}
+
+/**
+ * Resolves non-canonical or legacy Umrah facet route combinations (e.g. `economy-Economy`,
+ * `3-star-3-Star`, `14-days`, or uppercase gateway/facet segments) to their canonical
+ * `/umrah-packages/from-{gateway}/{facet}` target for a clean `308 Permanent Redirect`.
+ */
+export function resolveLegacyUmrahFacetRedirectPath(
+  rawGatewaySegment: string | null | undefined,
+  rawFacetSegment: string | null | undefined,
+  now: Date = new Date()
+): string | null {
+  const trimmedGateway = (rawGatewaySegment ?? "").trim()
+  const trimmedFacet = (rawFacetSegment ?? "").trim()
+  if (!trimmedGateway || !trimmedFacet) return null
+  if (!/^from-/i.test(trimmedGateway)) return null
+
+  const gateway = resolveUmrahFacetGatewayCity(trimmedGateway)
+  if (!gateway) return null
+
+  let candidateFacet = trimmedFacet.toLowerCase()
+  const duplicatedHalf = /^([a-z0-9-]+)-\1$/.exec(candidateFacet)
+  if (duplicatedHalf?.[1]) {
+    candidateFacet = duplicatedHalf[1]
+  }
+  candidateFacet = LEGACY_FACET_SLUG_ALIASES[candidateFacet] ?? candidateFacet
+
+  const parsedFacet = parseUmrahFacetSlug(candidateFacet, now)
+  if (!parsedFacet) return null
+
+  const canonicalGatewaySeg = `from-${gateway.slug}`
+  if (
+    trimmedGateway === canonicalGatewaySeg &&
+    trimmedFacet === parsedFacet.slug
+  ) {
+    return null
+  }
+
+  return `/umrah-packages/${canonicalGatewaySeg}/${parsedFacet.slug}`
+}
+
 function getDurationBoundsArray(d: UmrahDurationFacetDefinition): number[] {
   const days: number[] = []
   for (let day = d.minDays; day <= d.maxDays; day += 1) {
@@ -407,8 +497,8 @@ function doesLeadCardMatchTierFacet(
     null
   const isShuttle = Boolean(
     opt?.makkahIsShuttle ||
-      pkg?.makkahIsShuttle ||
-      pkg?.makkahHotel?.accessType === "shuttle"
+    pkg?.makkahIsShuttle ||
+    pkg?.makkahHotel?.accessType === "shuttle"
   )
   const meters = card.closestMakkahMeters ?? opt?.makkahDistanceMeters ?? null
 
@@ -640,7 +730,8 @@ function computeAirlineBreakdown(
   return Array.from(map.values()).sort(
     (a, b) =>
       (a.lowestPkr ?? Number.MAX_SAFE_INTEGER) -
-        (b.lowestPkr ?? Number.MAX_SAFE_INTEGER) || b.flightsCount - a.flightsCount
+        (b.lowestPkr ?? Number.MAX_SAFE_INTEGER) ||
+      b.flightsCount - a.flightsCount
   )
 }
 
@@ -1079,7 +1170,8 @@ const TIER_EDITORIAL_PROFILES: Record<
     mobilityBadge: "Value PKR Saver",
     mobilityBody:
       "Economy Umrah packages lower total PKR costs by utilizing modern high-rise properties along Kudai, Misfalah, or At-Taysir equipped with 24/7 air-conditioned shuttle coaches running every 10 to 15 minutes to official Haram bus terminals. In Madinah, budget properties still sit in walkable Western Markaziyah or Masjid Bilal neighborhoods.",
-    valueTitle: "Maximizing Sharing & Quad Bed Value Without Hidden Compromises",
+    valueTitle:
+      "Maximizing Sharing & Quad Bed Value Without Hidden Compromises",
     valueBadge: "Transparent Inclusions",
     valueBody:
       "Every economy package retains confirmed Saudi Umrah e-visa issuance, mandatory medical insurance, airport-hotel-airport ground transport, and guided Makkah/Madinah Ziyarat where listed. Sharing and Quad occupancy options keep family budgets predictable while children under 2 pay only the fixed infant tariff.",
@@ -1094,11 +1186,13 @@ const TIER_EDITORIAL_PROFILES: Record<
     headlineTerm: "3-Star Walking & Family Umrah",
     zoneSummary:
       "Flat Ibrahim Al Khalil Rd, Lower Ajyad & Western Markaziyah (400m to 850m)",
-    mobilityTitle: "Level Street Walking With Authentic Pakistani Dining Nearby",
+    mobilityTitle:
+      "Level Street Walking With Authentic Pakistani Dining Nearby",
     mobilityBadge: "Balanced Walk Band",
     mobilityBody:
       "Three-star Umrah packages bridge budget affordability and direct walking independence. Rather than waiting on prayer-rush shuttle queues, properties along flat Ibrahim Al Khalil Road in Makkah and Western Markaziyah in Madinah allow families to walk directly to the mosque plaza in 6 to 11 minutes.",
-    valueTitle: "Practical Quad & Triple Rooms Built for Extended Pakistani Families",
+    valueTitle:
+      "Practical Quad & Triple Rooms Built for Extended Pakistani Families",
     valueBadge: "Family Favorite",
     valueBody:
       "Three-star towers along Hijra Road, Ajyad, and Bilal Souq are surrounded by familiar Pakistani restaurants, pharmacies, currency counters, and laundromats, keeping daily out-of-pocket spending modest alongside fixed PKR package fares.",
@@ -1136,7 +1230,8 @@ const TIER_EDITORIAL_PROFILES: Record<
     mobilityBadge: "0m to 150m Courtyard",
     mobilityBody:
       "Five-star Umrah packages place pilgrims directly inside the Abraj Al Bait Clock Tower complex, Jabal Omar Western Piazza (0m to 150m from King Abdulaziz or King Fahad Gate), and Northern Markaziyah opposite Masjid an-Nabawi Ladies Gate 25. Zero-step mall escalators and wheelchair-friendly marble plazas make every prayer effortless for elderly parents.",
-    valueTitle: "Executive Double & Triple Suites, Buffet Dining & Rail Upgrades",
+    valueTitle:
+      "Executive Double & Triple Suites, Buffet Dining & Rail Upgrades",
     valueBadge: "Premier Haramain Stays",
     valueBody:
       "Pair flagship international suites (Fairmont, Swissotel Al Maqam, Hyatt Regency, Dar Al Taqwa, The Biltmore Al Madinah, Hilton) with direct wide-body Saudia flights and optional Haramain High-Speed Rail intercity upgrades.",
@@ -1154,22 +1249,23 @@ function buildFacetTitleAndDescription(
   facet: UmrahFacetDefinition,
   stats: UmrahFacetStats
 ): { title: string; description: string } {
-  const lowestLabel =
-    stats.lowestQuadPkr !== null && stats.lowestQuadPkr > 0
-      ? formatPkrCompact(stats.lowestQuadPkr)
-      : "Live PKR"
+  const hasLivePrice = stats.lowestQuadPkr !== null && stats.lowestQuadPkr > 0
+  const pricePhrase = hasLivePrice
+    ? `from ${formatPkrCompact(stats.lowestQuadPkr!)}`
+    : "at live PKR rates"
 
   let titleCandidates: string[] = []
   let rawDescription = ""
 
   if (facet.kind === "duration") {
     titleCandidates = [
+      `${facet.label} Umrah Package from ${gateway.cityName} Price | Al Ramlah`,
       `${facet.label} Umrah Packages from ${gateway.cityName} (${gateway.airportCode}) | Al Ramlah`,
-      `${facet.label} Umrah from ${gateway.cityName} (${gateway.airportCode}) 2027 | Al Ramlah`,
+      `${facet.label} Umrah from ${gateway.cityName} (${gateway.airportCode}) Price | Al Ramlah`,
       `${facet.label} Umrah from ${gateway.cityName} (${gateway.airportCode}) | Al Ramlah Travels`,
       `${facet.label} Umrah from ${gateway.cityName} (${gateway.airportCode}) | Al Ramlah`,
     ]
-    rawDescription = `Compare ${facet.label.toLowerCase()} Umrah packages from ${gateway.cityName} (${gateway.airportCode}) starting ${lowestLabel} with ${facet.makkahNights}N Makkah, ${facet.madinahNights}N Madinah hotels & Saudi e-visa.`
+    rawDescription = `Compare ${facet.label.toLowerCase()} Umrah packages from ${gateway.cityName} (${gateway.airportCode}) ${pricePhrase} with ${facet.makkahNights}N Makkah, ${facet.madinahNights}N Madinah Haramain hotels & Saudi e-visa.`
   } else if (facet.kind === "month") {
     titleCandidates = [
       `${facet.label} Umrah Packages from ${gateway.cityName} | Al Ramlah`,
@@ -1177,15 +1273,15 @@ function buildFacetTitleAndDescription(
       `${facet.shortLabel} Umrah Packages from ${gateway.cityName} | Al Ramlah Travels`,
       `${facet.shortLabel} Umrah from ${gateway.cityName} (${gateway.airportCode}) | Al Ramlah`,
     ]
-    rawDescription = `Book ${facet.label} Umrah packages from ${gateway.cityName} (${gateway.airportCode}) with confirmed flights, Haramain hotels, Saudi visa & PKR rates from ${lowestLabel}.`
+    rawDescription = `Book ${facet.label} Umrah packages from ${gateway.cityName} (${gateway.airportCode}) ${pricePhrase} with confirmed flights, verified Haramain hotels & Saudi e-visa.`
   } else {
     titleCandidates = [
+      `${facet.label} Umrah Package from ${gateway.cityName} Price | Al Ramlah`,
       `${facet.label} Umrah Packages from ${gateway.cityName} (${gateway.airportCode}) | Al Ramlah`,
       `${facet.label} Umrah Packages from ${gateway.cityName} | Al Ramlah Travels`,
-      `${facet.label} Umrah from ${gateway.cityName} (${gateway.airportCode}) 2027 | Al Ramlah`,
       `${facet.label} Umrah from ${gateway.cityName} (${gateway.airportCode}) | Al Ramlah`,
     ]
-    rawDescription = `Explore ${facet.label.toLowerCase()} Umrah packages from ${gateway.cityName} (${gateway.airportCode}) in PKR from ${lowestLabel} with verified Makkah & Madinah hotels and visa support.`
+    rawDescription = `Explore ${facet.label.toLowerCase()} Umrah packages from ${gateway.cityName} (${gateway.airportCode}) ${pricePhrase} with verified Makkah & Madinah hotels and Saudi e-visa.`
   }
 
   const bestTitle =
@@ -1892,42 +1988,42 @@ export const getUmrahFacetPageData = cache(
       )
     const hasPackageModeOverride = Boolean(
       searchFilterOverrides?.packageMode &&
-        searchFilterOverrides.packageMode !== "all"
+      searchFilterOverrides.packageMode !== "all"
     )
     const hasDepartureDateRangeOverride = Boolean(
       searchFilterOverrides?.departureDateFrom ||
-        searchFilterOverrides?.departureDateTo
+      searchFilterOverrides?.departureDateTo
     )
     const hasPageSizeOverride = Boolean(
       typeof searchFilterOverrides?.pageSize === "number" &&
-        searchFilterOverrides.pageSize > 0 &&
-        searchFilterOverrides.pageSize !== 20
+      searchFilterOverrides.pageSize > 0 &&
+      searchFilterOverrides.pageSize !== 20
     )
 
     const hasInteractiveOverride = Boolean(
       searchFilterOverrides &&
-        ((searchFilterOverrides.roomType &&
-          searchFilterOverrides.roomType !== "any") ||
-          (searchFilterOverrides.makkahDistanceBands?.length ?? 0) > 0 ||
-          (searchFilterOverrides.makkahRoads?.length ?? 0) > 0 ||
-          (searchFilterOverrides.makkahHotels?.length ?? 0) > 0 ||
-          (searchFilterOverrides.madinahDistanceBands?.length ?? 0) > 0 ||
-          (searchFilterOverrides.madinahRoads?.length ?? 0) > 0 ||
-          (searchFilterOverrides.madinahHotels?.length ?? 0) > 0 ||
-          (searchFilterOverrides.airlines?.length ?? 0) > 0 ||
-          (searchFilterOverrides.arrivalAirports?.length ?? 0) > 0 ||
-          (searchFilterOverrides.departureTimes?.length ?? 0) > 0 ||
-          hasDurationOverride ||
-          hasPackageModeOverride ||
-          hasDepartureDateRangeOverride ||
-          searchFilterOverrides.dateWindow ||
-          searchFilterOverrides.hotelSearch ||
-          (searchFilterOverrides.maxPricePkr !== undefined &&
-            searchFilterOverrides.maxPricePkr !== null) ||
-          (searchFilterOverrides.sort &&
-            searchFilterOverrides.sort !== "date_asc") ||
-          (searchFilterOverrides.page && searchFilterOverrides.page > 1) ||
-          hasPageSizeOverride)
+      ((searchFilterOverrides.roomType &&
+        searchFilterOverrides.roomType !== "any") ||
+        (searchFilterOverrides.makkahDistanceBands?.length ?? 0) > 0 ||
+        (searchFilterOverrides.makkahRoads?.length ?? 0) > 0 ||
+        (searchFilterOverrides.makkahHotels?.length ?? 0) > 0 ||
+        (searchFilterOverrides.madinahDistanceBands?.length ?? 0) > 0 ||
+        (searchFilterOverrides.madinahRoads?.length ?? 0) > 0 ||
+        (searchFilterOverrides.madinahHotels?.length ?? 0) > 0 ||
+        (searchFilterOverrides.airlines?.length ?? 0) > 0 ||
+        (searchFilterOverrides.arrivalAirports?.length ?? 0) > 0 ||
+        (searchFilterOverrides.departureTimes?.length ?? 0) > 0 ||
+        hasDurationOverride ||
+        hasPackageModeOverride ||
+        hasDepartureDateRangeOverride ||
+        searchFilterOverrides.dateWindow ||
+        searchFilterOverrides.hotelSearch ||
+        (searchFilterOverrides.maxPricePkr !== undefined &&
+          searchFilterOverrides.maxPricePkr !== null) ||
+        (searchFilterOverrides.sort &&
+          searchFilterOverrides.sort !== "date_asc") ||
+        (searchFilterOverrides.page && searchFilterOverrides.page > 1) ||
+        hasPageSizeOverride)
     )
 
     const effectiveFilter: UmrahBoardFilterInput = {
@@ -1972,15 +2068,15 @@ export const getUmrahFacetPageData = cache(
 
     const hasHotelLevelOverride = Boolean(
       hasInteractiveOverride &&
-        (effectiveFilter.roomType !== "any" ||
-          effectiveFilter.makkahDistanceBands.length > 0 ||
-          effectiveFilter.makkahRoads.length > 0 ||
-          effectiveFilter.makkahHotels.length > 0 ||
-          effectiveFilter.madinahDistanceBands.length > 0 ||
-          effectiveFilter.madinahRoads.length > 0 ||
-          effectiveFilter.madinahHotels.length > 0 ||
-          effectiveFilter.hotelSearch.trim().length > 0 ||
-          effectiveFilter.maxPricePkr !== null)
+      (effectiveFilter.roomType !== "any" ||
+        effectiveFilter.makkahDistanceBands.length > 0 ||
+        effectiveFilter.makkahRoads.length > 0 ||
+        effectiveFilter.makkahHotels.length > 0 ||
+        effectiveFilter.madinahDistanceBands.length > 0 ||
+        effectiveFilter.madinahRoads.length > 0 ||
+        effectiveFilter.madinahHotels.length > 0 ||
+        effectiveFilter.hotelSearch.trim().length > 0 ||
+        effectiveFilter.maxPricePkr !== null)
     )
 
     let matchedInteractiveFlights: PublicFlightGroupCardDto[]
@@ -2001,7 +2097,9 @@ export const getUmrahFacetPageData = cache(
       const rebuiltCards: PublicFlightGroupCardDto[] = []
       for (const entry of indexEntries) {
         if (!doesCardMatchFlightFilters(entry.flight, effectiveFilter)) continue
-        if (!doesFlightMatchFacet(entry.flight, facet, pkgById, entry.options)) {
+        if (
+          !doesFlightMatchFacet(entry.flight, facet, pkgById, entry.options)
+        ) {
           continue
         }
         const criteriaMatched = entry.options.filter((opt) =>
@@ -2119,8 +2217,11 @@ export async function getAllIndexableUmrahFacetSitemapEntries(): Promise<
       flightsByGateway.set(flight.gatewayCode, list)
     }
 
-    const entries: Array<{ url: string; lastModified: Date; priority: number }> =
-      []
+    const entries: Array<{
+      url: string
+      lastModified: Date
+      priority: number
+    }> = []
 
     for (const citySlug of ALL_PAKISTAN_GATEWAY_CITY_SLUGS) {
       const gateway = ALL_PAKISTAN_GATEWAY_CITIES[citySlug]
@@ -2138,7 +2239,10 @@ export async function getAllIndexableUmrahFacetSitemapEntries(): Promise<
                 optionsByPkgId.get(flight.packageId)
             )
           )
-        if (!hasActiveMatch && !isEvergreenCoreUmrahFacet(gateway.slug, facet)) {
+        if (
+          !hasActiveMatch &&
+          !isEvergreenCoreUmrahFacet(gateway.slug, facet)
+        ) {
           continue
         }
 
@@ -2181,3 +2285,261 @@ export async function getAllIndexableUmrahFacetSitemapEntries(): Promise<
     return fallbackEntries
   }
 }
+
+const LEGACY_NATIONAL_DURATION_ALIASES: Readonly<
+  Record<string, NationalUmrahDurationSlug>
+> = {
+  "7-day": "7-days",
+  "10-day": "10-days",
+  "14-day": "15-days",
+  "14-days": "15-days",
+  "15-day": "15-days",
+  "20-day": "21-days",
+  "20-days": "21-days",
+  "21-day": "21-days",
+}
+
+export function isNationalUmrahDurationSlug(
+  rawSlug: string | null | undefined
+): rawSlug is NationalUmrahDurationSlug {
+  const cleaned = (rawSlug ?? "").trim()
+  return (NATIONAL_UMRAH_DURATION_SLUGS as readonly string[]).includes(cleaned)
+}
+
+/**
+ * Resolves singular, near-duration (`14-days` -> `15-days`, `20-days` -> `21-days`),
+ * or mixed-case national duration URLs under `/umrah-packages/{slug}` to their canonical
+ * `/umrah-packages/{7|10|15|21}-days` target for a `308 Permanent Redirect`.
+ */
+export function resolveLegacyNationalUmrahDurationRedirectPath(
+  rawSlug: string | null | undefined
+): string | null {
+  const trimmed = (rawSlug ?? "").trim()
+  if (!trimmed) return null
+  const lower = trimmed.toLowerCase()
+  const mapped =
+    LEGACY_NATIONAL_DURATION_ALIASES[lower] ??
+    ((NATIONAL_UMRAH_DURATION_SLUGS as readonly string[]).includes(lower)
+      ? (lower as NationalUmrahDurationSlug)
+      : null)
+  if (!mapped) return null
+  if (trimmed === mapped) return null
+  return `/umrah-packages/${mapped}`
+}
+
+export function buildNationalUmrahDurationSeoMetadata(
+  data: Pick<NationalUmrahDurationPageData, "facet" | "stats" | "canonicalPath">
+): Metadata {
+  const { facet, stats, canonicalPath } = data
+  const hasLivePrice = stats.lowestQuadPkr !== null && stats.lowestQuadPkr > 0
+  const pricePhrase = hasLivePrice
+    ? `from ${formatPkrCompact(stats.lowestQuadPkr!)}`
+    : "at live PKR rates"
+
+  const titleCandidates = [
+    `${facet.label} Umrah Package from Pakistan Price | Al Ramlah`,
+    `${facet.label} Umrah Packages from Pakistan | Al Ramlah Travels`,
+    `${facet.label} Umrah Packages Pakistan (PKR) | Al Ramlah`,
+  ]
+  const title =
+    titleCandidates.find((c) => c.length >= 50 && c.length <= 60) ??
+    titleCandidates[0]!
+
+  const description = `Compare ${facet.label.toLowerCase()} Umrah packages from Pakistan (Lahore, Karachi & Islamabad) ${pricePhrase} with ${facet.makkahNights}N Makkah, ${facet.madinahNights}N Madinah hotels & Saudi e-visa.`
+
+  return buildPublicMetadata({
+    path: canonicalPath,
+    title,
+    description,
+  })
+}
+
+export const getNationalUmrahDurationPageData = cache(
+  async (rawSlug: string): Promise<NationalUmrahDurationPageData | null> => {
+    const cleaned = (rawSlug ?? "").trim().toLowerCase()
+    if (!isNationalUmrahDurationSlug(cleaned)) {
+      return null
+    }
+    const facet = UMRAH_DURATION_FACETS.find((d) => d.slug === cleaned)
+    if (!facet) {
+      return null
+    }
+
+    const canonicalPath = `/umrah-packages/${facet.slug}`
+    const canonicalUrl = `${CANONICAL_ORIGIN}${canonicalPath}`
+    const durationDaysList = getDurationBoundsArray(facet)
+
+    const snapshot = await getPublicUmrahMatrixSnapshot().catch(() => ({
+      flights: [],
+      totalFlights: 0,
+      generatedAtIso: "1970-01-01T00:00:00.000Z",
+      isSlimFallback: true,
+      isDegradedFallback: true,
+    }))
+
+    const matchedFlights = sortUmrahBoardCards(
+      snapshot.flights.filter(
+        (card) =>
+          card.durationDays >= facet.minDays &&
+          card.durationDays <= facet.maxDays
+      ),
+      "date_asc"
+    )
+
+    const stats = computeFacetStats(matchedFlights)
+    const airlineBreakdown = computeAirlineBreakdown(matchedFlights)
+
+    const gatewayBreakdown: NationalUmrahGatewayBreakdownRow[] =
+      ALL_PAKISTAN_GATEWAY_CITY_SLUGS.map((citySlug) => {
+        const gateway = ALL_PAKISTAN_GATEWAY_CITIES[citySlug]
+        const cityCards = matchedFlights.filter(
+          (c) => c.gatewayCode === gateway.airportCode
+        )
+        let lowestPkr: number | null = null
+        for (const c of cityCards) {
+          if (
+            c.lowestMatchingPkr !== null &&
+            c.lowestMatchingPkr > 0 &&
+            (lowestPkr === null || c.lowestMatchingPkr < lowestPkr)
+          ) {
+            lowestPkr = Math.round(c.lowestMatchingPkr)
+          }
+        }
+        return {
+          citySlug,
+          cityName: gateway.cityName,
+          airportCode: gateway.airportCode,
+          href: `/umrah-packages/from-${citySlug}/${facet.slug}`,
+          flightsCount: cityCards.length,
+          lowestPkr,
+        }
+      }).filter(
+        (row) =>
+          row.flightsCount > 0 ||
+          row.citySlug === "lahore" ||
+          row.citySlug === "karachi" ||
+          row.citySlug === "islamabad"
+      )
+
+    const boardFilters: UmrahBoardFilterInput = {
+      departureCities: [],
+      dateWindow: null,
+      departureDateFrom: null,
+      departureDateTo: null,
+      roomType: "any",
+      makkahDistanceBands: [],
+      makkahRoads: [],
+      makkahHotels: [],
+      madinahDistanceBands: [],
+      madinahRoads: [],
+      madinahHotels: [],
+      airlines: [],
+      arrivalAirports: [],
+      departureTimes: [],
+      durations: durationDaysList,
+      packageMode: "all",
+      hotelSearch: "",
+      maxPricePkr: null,
+      sort: "date_asc",
+      page: 1,
+      pageSize: 20,
+    }
+
+    let resolvedFacets: UmrahBoardResultDto["facets"]
+    try {
+      const facetBoard = await queryPublicUmrahFlightBoard({
+        durations: durationDaysList,
+        page: 1,
+        pageSize: 1,
+      })
+      resolvedFacets = facetBoard.facets
+    } catch {
+      resolvedFacets = buildFallbackFacetsFromFlights(matchedFlights)
+    }
+
+    const boardData = buildFilteredBoardDto(
+      resolvedFacets,
+      matchedFlights,
+      snapshot.totalFlights,
+      snapshot.generatedAtIso,
+      1,
+      20
+    )
+
+    const dur = DURATION_EDITORIAL_PROFILES[facet.slug]
+    const lowFarePhrase =
+      stats.lowestQuadPkr !== null && stats.lowestQuadPkr > 0
+        ? `starting from ${formatPkrCompact(stats.lowestQuadPkr)}`
+        : "with live PKR quotations configured to your dates"
+
+    const h1 = `${facet.label} Umrah Packages from Pakistan`
+    const heroLead = `Compare confirmed ${facet.label.toLowerCase()} Umrah packages departing Lahore (LHE), Karachi (KHI), Islamabad (ISB), and regional Pakistani airports ${lowFarePhrase}, smart-matching ${facet.minDays} to ${facet.maxDays} day schedules (${dur.nightSplitSummary.toLowerCase()}).`
+
+    const editorialSections: UmrahFacetEditorialSection[] = [
+      {
+        heading: dur.pacingTitle,
+        badge: dur.splitBadge,
+        body: `${dur.pacingNarrative} Filter departures across Lahore, Karachi, Islamabad, Multan, Sialkot, and Peshawar in one live PKR flight matrix.`,
+      },
+      {
+        heading: `${facet.label} ${dur.splitHeadingSuffix}`,
+        badge: `${facet.makkahNights}N Makkah + ${facet.madinahNights}N Madinah`,
+        body: `${dur.splitNarrative} ${dur.operationalDetail}`,
+      },
+      {
+        heading: `Pakistan ${dur.visaHeadingSuffix}`,
+        badge: "Saudi E-Visa & Askari 10 Desk",
+        body: `${dur.visaRule} Every adult and child receives a dedicated room bed and coach seat, while infants under 2 travel on fixed infant visa and airfare rules.`,
+      },
+    ]
+
+    const faqs: FaqJsonLdItem[] = [
+      {
+        question: `What is the ${facet.label.toLowerCase()} Umrah package price in Pakistan?`,
+        answer:
+          stats.lowestQuadPkr !== null && stats.lowestQuadPkr > 0
+            ? `Confirmed ${facet.label.toLowerCase()} Umrah group packages from Pakistan currently start from ${formatPkrCompact(stats.lowestQuadPkr)} per adult in shared/quad occupancy across ${stats.matchingFlightsCount} live airline departures, varying by departure city and Makkah/Madinah hotel distance.`
+            : `${facet.label} Umrah package tariffs from Pakistan depend on airline seat inventory and Hijri hotel season; request a tailored ${facet.plannerNights}-night PKR quote from our Askari 10 Lahore desk.`,
+      },
+      {
+        question: `How are Makkah and Madinah nights split on a ${facet.label.toLowerCase()} Umrah trip?`,
+        answer: `${dur.splitNarrative} Recommended structure: ${dur.nightSplitSummary}.`,
+      },
+      {
+        question: `Which Pakistani cities offer ${facet.label.toLowerCase()} Umrah departures?`,
+        answer: `Al Ramlah Travels coordinates ${facet.label.toLowerCase()} Umrah flights from Lahore (LHE), Karachi (KHI), and Islamabad (ISB), plus regional blocks from Multan (MUX), Sialkot (SKT), Faisalabad (LYP), and Peshawar (PEW) with digital WhatsApp e-visa processing nationwide.`,
+      },
+      {
+        question: `Which Haramain hotels suit ${facet.label.toLowerCase()} Pakistani families best?`,
+        answer: `${dur.faqAngleHotel} ${dur.faqAngleRefundAndSwap}`,
+      },
+    ]
+
+    const siblingDurations = NATIONAL_UMRAH_DURATION_SLUGS.map((slug) => {
+      const def = UMRAH_DURATION_FACETS.find((d) => d.slug === slug)!
+      return {
+        slug,
+        label: def.label,
+        href: `/umrah-packages/${slug}`,
+      }
+    })
+
+    return {
+      facet,
+      canonicalPath,
+      canonicalUrl,
+      h1,
+      heroLead,
+      nightSplitSummary: dur.nightSplitSummary,
+      visaGuidance: dur.visaRule,
+      editorialSections,
+      faqs,
+      stats,
+      boardData,
+      boardFilters,
+      gatewayBreakdown,
+      airlineBreakdown,
+      siblingDurations,
+    }
+  }
+)

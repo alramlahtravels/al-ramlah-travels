@@ -670,8 +670,7 @@ export function sanitizeSafeHotelPhotoUrl(
       return null
     }
     if (
-      (host === "alramlahtravels.com" ||
-        host === "www.alramlahtravels.com") &&
+      (host === "alramlahtravels.com" || host === "www.alramlahtravels.com") &&
       NON_PROPERTY_BRAND_PATH_RE.test(parsed.pathname)
     ) {
       return null
@@ -708,17 +707,49 @@ export function formatHotelDistanceFromMosque(
   return `${clean} from ${mosque}`
 }
 
+const CURATED_SPOKE_HOTEL_OVERRIDES: Readonly<
+  Record<string, { readonly displayName: string; readonly slug: string }>
+> = {
+  "rawafed-al-asmiah-shuttle-hotel": {
+    displayName: "Rawafed Al Asimah Hotel",
+    slug: "rawafed-al-asimah-hotel",
+  },
+  "hotel-number-one-3": {
+    displayName: "Number One Hotel 3",
+    slug: "number-one-hotel-3",
+  },
+  "fundaq-haris-mohad-ba-haris": {
+    displayName: "Haris Mohammed Baharith Hotel",
+    slug: "haris-mohammed-baharith-hotel",
+  },
+}
+
+/**
+ * Formats a hotel name for public spoke cards, titles, and JSON-LD, applying
+ * curated real-world Google Maps names for noisy B2B vendor strings while keeping
+ * `formatDisplayHotelName` pure for low-level string formatting callers.
+ */
+export function formatCuratedSpokeHotelName(name: string): string {
+  const rawSlug = normalizeRouteSlug(name, 100)
+  const curated = CURATED_SPOKE_HOTEL_OVERRIDES[rawSlug]
+  if (curated) {
+    return curated.displayName
+  }
+  return formatDisplayHotelName(name)
+}
+
 /**
  * Normalizes a hotel display name into its canonical URL spoke slug.
  * Isomorphic helper safe for both React Server Components and Client Components.
  */
 export function slugifyHotelName(name: string): string {
+  const rawSlug = normalizeRouteSlug(name, 100)
+  const curated = CURATED_SPOKE_HOTEL_OVERRIDES[rawSlug]
+  if (curated) {
+    return curated.slug
+  }
   const formatted = formatDisplayHotelName(name)
-  return (
-    normalizeRouteSlug(formatted, 100) ||
-    normalizeRouteSlug(name, 100) ||
-    "haramain-hotel"
-  )
+  return normalizeRouteSlug(formatted, 100) || rawSlug || "haramain-hotel"
 }
 
 /**

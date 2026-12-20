@@ -37,9 +37,13 @@ const mockControls = vi.hoisted(() => ({
     amenities: string[]
     allowsSharedRooms: boolean
     allowsPrivateRooms: boolean
-    availableRoomTypes: Array<"double" | "triple" | "quad" | "quint" | "sharing">
+    availableRoomTypes: Array<
+      "double" | "triple" | "quad" | "quint" | "sharing"
+    >
     offersDining: boolean
-    availableMealPlans: Array<"room_only" | "breakfast" | "half_board" | "full_board">
+    availableMealPlans: Array<
+      "room_only" | "breakfast" | "half_board" | "full_board"
+    >
     mealsAvailable: boolean
     validFrom: string | null
     validUntil: string | null
@@ -96,11 +100,9 @@ vi.mock("@/db", () => {
       limit: () => chain,
       then: <TResult1 = unknown[], TResult2 = never>(
         onfulfilled?:
-          | ((value: unknown[]) => TResult1 | PromiseLike<TResult1>)
-          | null,
+          ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
         onrejected?:
-          | ((reason: unknown) => TResult2 | PromiseLike<TResult2>)
-          | null
+          ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
       ) => {
         try {
           return Promise.resolve(resolveRows()).then(onfulfilled, onrejected)
@@ -264,7 +266,8 @@ function makeSampleFacetData(overrides: {
     h1: `${facet.label} Umrah Packages From ${gateway.cityName} (${gateway.airportCode})`,
     heroLead: `Verified ${facet.label} Umrah departures and custom quotes from ${gateway.cityName} (${gateway.airportCode}).`,
     nightSplitSummary: "5 Nights Makkah · 5 Nights Madinah",
-    visaGuidance: "Saudi Umrah e-visa tier computed automatically from KSA dates.",
+    visaGuidance:
+      "Saudi Umrah e-visa tier computed automatically from KSA dates.",
     gatewayBriefing: `${gateway.cityName} (${gateway.airportCode}) Umrah corridor overview.`,
     editorialSections: [
       {
@@ -276,7 +279,8 @@ function makeSampleFacetData(overrides: {
     faqs: [
       {
         question: `How much does a ${facet.label} Umrah from ${gateway.cityName} cost?`,
-        answer: "Packages quote transparently in PKR across Quad, Triple, and Double rooms.",
+        answer:
+          "Packages quote transparently in PKR across Quad, Triple, and Double rooms.",
       },
     ],
     stats: {
@@ -345,9 +349,7 @@ function extractJsonLdScripts(html: string): Array<Record<string, unknown>> {
       /<script\s+type="application\/ld\+json">([\s\S]*?)<\/script>/gi
     ),
   ]
-  return matches.map(
-    (m) => JSON.parse(m[1] ?? "{}") as Record<string, unknown>
-  )
+  return matches.map((m) => JSON.parse(m[1] ?? "{}") as Record<string, unknown>)
 }
 
 function makeCatalogHotel(
@@ -454,9 +456,7 @@ describe("Slice 71 (Spec 0051): GSC 404 Recovery, Hotel Canonicalization, Facet 
     })
 
     expect(
-      resolveRedirectFromUnmatchedPackageSlug(
-        "economy-bronze-21-day-long-stay"
-      )
+      resolveRedirectFromUnmatchedPackageSlug("economy-bronze-21-day-long-stay")
     ).toEqual({
       targetPath: "/umrah-packages",
       gatewayCitySlug: null,
@@ -520,7 +520,9 @@ describe("Slice 71 (Spec 0051): GSC 404 Recovery, Hotel Canonicalization, Facet 
     ).toBe("/umrah-packages")
 
     expect(
-      await getInactiveUmrahPackageRedirectBySlug("completely-fake-package-slug")
+      await getInactiveUmrahPackageRedirectBySlug(
+        "completely-fake-package-slug"
+      )
     ).toBeNull()
 
     // Even when DB is temporarily unavailable, ephemeral slugs still resolve cleanly while fake slugs stay null
@@ -531,7 +533,9 @@ describe("Slice 71 (Spec 0051): GSC 404 Recovery, Hotel Canonicalization, Facet 
       )
     ).toBe("/umrah-packages/from-lahore/15-days")
     expect(
-      await getInactiveUmrahPackageRedirectBySlug("completely-fake-package-slug")
+      await getInactiveUmrahPackageRedirectBySlug(
+        "completely-fake-package-slug"
+      )
     ).toBeNull()
   })
 
@@ -583,7 +587,15 @@ describe("Slice 71 (Spec 0051): GSC 404 Recovery, Hotel Canonicalization, Facet 
       makeCatalogHotel("h-voco", "makkah", "Voco Makkah"),
       makeCatalogHotel("h-kiswah", "makkah", "Al Kiswah Towers"),
       makeCatalogHotel("h-dallah", "madinah", "Dallah Taibah Hotel"),
+      makeCatalogHotel("h-abraj", "madinah", "Abraj Tabah Silver"),
     ]
+
+    expect(
+      await resolveHotelSpokeRedirectPath(
+        "madinah",
+        "abraj-taibah-silver-or-similar"
+      )
+    ).toBe("/hotels/madinah/abraj-tabah-silver")
 
     expect(
       await resolveHotelSpokeRedirectPath(
@@ -636,7 +648,11 @@ describe("Slice 71 (Spec 0051): GSC 404 Recovery, Hotel Canonicalization, Facet 
         "madinah",
         "The Biltmore Al Madinah"
       ),
-      makeCatalogHotel(activeMadinahPullmanId, "madinah", "Pullman Zamzam Madinah"),
+      makeCatalogHotel(
+        activeMadinahPullmanId,
+        "madinah",
+        "Pullman Zamzam Madinah"
+      ),
     ]
     mockControls.inactiveHotels = [
       {
@@ -718,9 +734,9 @@ describe("Slice 71 (Spec 0051): GSC 404 Recovery, Hotel Canonicalization, Facet 
         "safeer-sakni-1-x-salam-palace"
       )
     ).toBe("/hotels/madinah/safeer-sakni-1")
-    expect(
-      await resolveHotelSpokeRedirectPath("madinah", "rua-luxury")
-    ).toBe("/hotels/madinah/rua-fakhama")
+    expect(await resolveHotelSpokeRedirectPath("madinah", "rua-luxury")).toBe(
+      "/hotels/madinah/rua-fakhama"
+    )
     expect(
       await resolveHotelSpokeRedirectPath("madinah", "the-oberoi-madina")
     ).toBe("/hotels/madinah/the-biltmore-al-madinah")
@@ -732,7 +748,10 @@ describe("Slice 71 (Spec 0051): GSC 404 Recovery, Hotel Canonicalization, Facet 
 
     // Unknown opposite-city slug with no inactive row/alias stays 404
     expect(
-      await resolveHotelSpokeRedirectPath("makkah", "anwar-al-madinah-movenpick")
+      await resolveHotelSpokeRedirectPath(
+        "makkah",
+        "anwar-al-madinah-movenpick"
+      )
     ).toBeNull()
     expect(
       await resolveHotelSpokeRedirectPath("makkah", "no-such-hotel-anywhere")
@@ -763,9 +782,7 @@ describe("Slice 71 (Spec 0051): GSC 404 Recovery, Hotel Canonicalization, Facet 
     const serviceSchema = emptySchemas.find((s) => s["@type"] === "Service")
     expect(serviceSchema).toBeDefined()
     expect(serviceSchema?.serviceType).toBe("Umrah Travel Packages")
-    expect(
-      emptySchemas.some((s) => s["@type"] === "Product")
-    ).toBe(false)
+    expect(emptySchemas.some((s) => s["@type"] === "Product")).toBe(false)
     expect(emptyFacetHtml).not.toContain('"@type":"Product"')
     expect(emptyFacetHtml).not.toContain('"aggregateRating"')
 

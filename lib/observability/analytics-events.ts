@@ -18,6 +18,15 @@ export type PublicFunnelEventMap = {
     city_code?: string | null
     package_slug?: string | null
   }
+  phone_cta_clicked: {
+    surface: string
+    desk_line: "primary" | "secondary"
+    city_code?: string | null
+  }
+  contact_copied: {
+    surface: string
+    copied_target: "call_number" | "office_address"
+  }
   umrah_package_viewed: {
     package_slug: string
     tier: string

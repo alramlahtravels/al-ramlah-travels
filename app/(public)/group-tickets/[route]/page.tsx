@@ -1,6 +1,6 @@
 import type { Metadata } from "next"
 import Link from "next/link"
-import { notFound } from "next/navigation"
+import { notFound, permanentRedirect } from "next/navigation"
 import { ArrowLeft, ArrowRight, MessageCircle, Phone } from "lucide-react"
 import { HaramainSectionReveal } from "@/components/motion"
 import { AirlineLogo } from "@/components/public/airline-logo"
@@ -66,25 +66,37 @@ export async function generateMetadata({
   const { route } = await params
   const data = await getTicketCorridorPageData(route)
   if (!data) {
+    notFound()
+  }
+
+  if ((route ?? "").trim() !== data.corridor.routeSlug) {
     return buildPublicMetadata({
-      path: "/group-tickets",
-      title: "Flight Route Not Found | Al Ramlah Travels",
-      description:
-        "The requested group air ticket corridor could not be found. Browse all confirmed PKR group air tickets from Pakistan to Saudi Arabia, UAE, Gulf, and UK.",
-      noIndex: true,
+      path: `/group-tickets/${data.corridor.routeSlug}`,
+      title: `${data.corridor.originCityName} to ${data.corridor.destCityName} Flights (${data.corridor.originCode}-${data.corridor.destCode}) | Al Ramlah`,
+      description: `Book confirmed ${data.corridor.originCityName} (${data.corridor.originCode}) to ${data.corridor.destCityName} (${data.corridor.destCode}) group flights in PKR with live seats, baggage, and instant PNR desk.`,
     })
   }
 
   const { corridor, stats } = data
-  const lowestText =
+  const farePhrase =
     stats.lowestAdultPkr !== null
-      ? ` from ${formatPkr(stats.lowestAdultPkr)}`
-      : ""
+      ? `from ${formatPkr(stats.lowestAdultPkr)}`
+      : "at confirmed PKR fares"
+
+  const titleCandidates = [
+    `${corridor.originCityName} to ${corridor.destCityName} Ticket Price (${corridor.originCode}-${corridor.destCode}) | Al Ramlah`,
+    `${corridor.originCityName} to ${corridor.destCityName} Flights (${corridor.originCode}-${corridor.destCode}) | Al Ramlah Travels`,
+    `${corridor.originCityName} to ${corridor.destCityName} Flights (${corridor.originCode}-${corridor.destCode}) | Al Ramlah`,
+  ]
+  const resolvedTitle =
+    titleCandidates.find((c) => c.length >= 50 && c.length <= 60) ??
+    titleCandidates.find((c) => c.length <= 60) ??
+    titleCandidates[titleCandidates.length - 1]!
 
   return buildPublicMetadata({
     path: `/group-tickets/${corridor.routeSlug}`,
-    title: `${corridor.originCityName} to ${corridor.destCityName} Flights (${corridor.originCode}-${corridor.destCode}) | Al Ramlah`,
-    description: `Book confirmed ${corridor.originCityName} (${corridor.originCode}) to ${corridor.destCityName} (${corridor.destCode}) group flights${lowestText} in PKR with live seats, baggage, and instant PNR desk.`,
+    title: resolvedTitle,
+    description: `Book confirmed ${corridor.originCityName} (${corridor.originCode}) to ${corridor.destCityName} (${corridor.destCode}) group tickets ${farePhrase} with live seats, checked baggage & instant PNR desk.`,
   })
 }
 
@@ -311,6 +323,10 @@ export default async function GroupTicketCorridorPage({
 
   if (!corridorData) {
     notFound()
+  }
+
+  if ((route ?? "").trim() !== corridorData.corridor.routeSlug) {
+    permanentRedirect(`/group-tickets/${corridorData.corridor.routeSlug}`)
   }
 
   const {

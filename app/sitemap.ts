@@ -14,7 +14,10 @@ import {
   ALL_PAKISTAN_GATEWAY_CITIES,
   ALL_PAKISTAN_GATEWAY_CITY_SLUGS,
 } from "@/lib/seo/slugs"
-import { getAllIndexableUmrahFacetSitemapEntries } from "@/lib/seo/umrah-facets"
+import {
+  getAllIndexableUmrahFacetSitemapEntries,
+  NATIONAL_UMRAH_DURATION_SLUGS,
+} from "@/lib/seo/umrah-facets"
 
 export { isEphemeralDateHashPackageSlug }
 
@@ -215,6 +218,14 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     snap.visaUpdatedAt
   )
 
+  const nationalDurationEntries: MetadataRoute.Sitemap =
+    NATIONAL_UMRAH_DURATION_SLUGS.map((durationSlug) => ({
+      url: `${CANONICAL_ORIGIN}/umrah-packages/${durationSlug}`,
+      lastModified: snap.umrahUpdatedAt,
+      changeFrequency: "daily",
+      priority: 0.91,
+    }))
+
   const gatewayEntries: MetadataRoute.Sitemap =
     ALL_PAKISTAN_GATEWAY_CITY_SLUGS.map((citySlug) => ({
       url: `${CANONICAL_ORIGIN}/umrah-packages/${ALL_PAKISTAN_GATEWAY_CITIES[citySlug].routeSegment}`,
@@ -248,6 +259,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       changeFrequency: "weekly",
       priority: 0.9,
     },
+    ...nationalDurationEntries,
     ...gatewayEntries,
     {
       url: `${CANONICAL_ORIGIN}/group-tickets`,

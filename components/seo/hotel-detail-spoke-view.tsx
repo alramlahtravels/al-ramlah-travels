@@ -16,14 +16,7 @@ import { ArabicText } from "@/components/public/arabic-text"
 import { HotelGalleryLightbox } from "@/components/public/hotel-gallery-lightbox"
 import { QuickHotelQuoteDrawer } from "@/components/public/quick-hotel-quote-drawer"
 import { formatPkr } from "@/components/public/public-utils"
-import {
-  ResponsiveDataCell,
-  ResponsiveDataTable,
-  ResponsiveTableBody,
-  ResponsiveTableHead,
-  ResponsiveTableHeader,
-  ResponsiveTableRow,
-} from "@/components/public/responsive-data-table"
+import { HotelSpokeFlightCards } from "@/components/public/umrah/hotel-spoke-flight-cards"
 import {
   formatMealPlansSummary,
   formatRoomTypesSummary,
@@ -49,7 +42,6 @@ import {
   buildFaqPageJsonLd,
   JsonLd,
 } from "@/lib/seo/json-ld"
-import { isEphemeralDateHashPackageSlug } from "@/lib/seo/slugs"
 
 export interface HotelDetailSpokeViewProps {
   data: HotelDetailSpokeData
@@ -335,7 +327,7 @@ export function HotelDetailSpokeView({
                 </div>
               </dl>
 
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5 pt-1">
+              <div className="flex flex-wrap items-center gap-3 pt-1 sm:gap-4">
                 <QuickHotelQuoteDrawer
                   hotelName={displayName}
                   hotelSlug={data.hotelSlug}
@@ -343,15 +335,17 @@ export function HotelDetailSpokeView({
                   distanceLabel={distanceMetricDisplay}
                   whatsappNumber={primaryWhatsapp}
                   triggerLabel="Request Room Rate"
+                  triggerSize="default"
+                  triggerClassName="min-h-11 w-full rounded-xl px-6 py-3 text-sm font-bold shadow-xs sm:min-h-12 sm:w-auto"
                 />
                 <Link
                   href={customBuilderHref}
                   rel="nofollow"
-                  className="inline-flex min-h-10 items-center gap-1.5 text-xs font-semibold text-primary underline decoration-gold-text/60 underline-offset-4 transition-colors hover:text-gold-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none sm:text-sm"
+                  className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-border bg-card px-5 py-2.5 text-sm font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none sm:min-h-12 sm:w-auto"
                 >
                   <span>Customize in full builder</span>
                   <ArrowRight
-                    className="size-3.5 shrink-0"
+                    className="size-4 shrink-0 text-gold-text"
                     aria-hidden="true"
                   />
                 </Link>
@@ -393,7 +387,7 @@ export function HotelDetailSpokeView({
               </p>
             </div>
             <Link
-              href="/umrah-packages"
+              href={`/umrah-packages?q=${encodeURIComponent(displayName)}`}
               className="inline-flex min-h-9 shrink-0 items-center gap-1.5 self-start text-xs font-semibold text-primary underline decoration-gold-text/60 underline-offset-4 transition-colors hover:text-gold-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none sm:self-auto"
             >
               <span>Browse full package board</span>
@@ -401,129 +395,21 @@ export function HotelDetailSpokeView({
             </Link>
           </div>
 
-          {data.matchingPackages.length > 0 ? (
-            <div className="border-y border-border bg-card">
-              <ResponsiveDataTable
-                caption={`Active Umrah packages featuring ${displayName} in ${cityLabel}`}
-              >
-                <ResponsiveTableHeader className="bg-surface">
-                  <ResponsiveTableRow className="border-border hover:bg-surface">
-                    <ResponsiveTableHead className="md:px-5 md:py-3.5">
-                      Umrah Package
-                    </ResponsiveTableHead>
-                    <ResponsiveTableHead className="md:py-3.5">
-                      Duration &amp; Split
-                    </ResponsiveTableHead>
-                    <ResponsiveTableHead className="md:py-3.5">
-                      Gateways &amp; Airline
-                    </ResponsiveTableHead>
-                    <ResponsiveTableHead align="right" className="md:py-3.5">
-                      Quad PKR Fare
-                    </ResponsiveTableHead>
-                    <ResponsiveTableHead
-                      align="right"
-                      className="md:px-5 md:py-3.5"
-                    >
-                      Details
-                    </ResponsiveTableHead>
-                  </ResponsiveTableRow>
-                </ResponsiveTableHeader>
-                <ResponsiveTableBody>
-                  {data.matchingPackages.map((pkg) => {
-                    const displayFare = pkg.quadPricePkr ?? pkg.lowestPricePkr
-                    return (
-                      <ResponsiveTableRow
-                        key={pkg.id}
-                        className="border-border hover:bg-secondary/40"
-                      >
-                        <ResponsiveDataCell
-                          isRowHeader
-                          className="md:px-5 md:py-4"
-                        >
-                          <div className="flex flex-col gap-1">
-                            <Link
-                              href={`/umrah-packages/${pkg.slug}`}
-                              rel={
-                                isEphemeralDateHashPackageSlug(pkg.slug)
-                                  ? "nofollow"
-                                  : undefined
-                              }
-                              className="font-bold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                            >
-                              {pkg.title}
-                            </Link>
-                            <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                              <span>{pkg.tierLabel}</span>
-                              {pkg.matchedOptionLabel ? (
-                                <span>({pkg.matchedOptionLabel})</span>
-                              ) : null}
-                            </div>
-                          </div>
-                        </ResponsiveDataCell>
-                        <ResponsiveDataCell
-                          label="Duration & Split"
-                          mobileLayout="inline"
-                          className="md:py-4"
-                          valueClassName="font-mono text-xs text-foreground tabular-nums"
-                        >
-                          <div>{pkg.durationDays} Days</div>
-                          <div className="text-muted-foreground">
-                            {pkg.makkahNights}N Makkah + {pkg.madinahNights}N
-                            Madinah
-                          </div>
-                        </ResponsiveDataCell>
-                        <ResponsiveDataCell
-                          label="Gateways & Airline"
-                          mobileLayout="inline"
-                          className="md:py-4"
-                          valueClassName="text-xs text-muted-foreground"
-                        >
-                          <div className="font-semibold text-foreground">
-                            {pkg.airlineName ??
-                              (pkg.packageMode === "land_only"
-                                ? "Land Package"
-                                : "Scheduled Carrier")}
-                          </div>
-                          <div className="font-mono tabular-nums">
-                            {pkg.gatewayCodes.length > 0
-                              ? pkg.gatewayCodes.join(", ")
-                              : "All Gateways"}
-                          </div>
-                        </ResponsiveDataCell>
-                        <ResponsiveDataCell
-                          label="Quad PKR Fare"
-                          mobileLayout="inline"
-                          align="right"
-                          className="md:py-4"
-                          valueClassName="font-mono font-bold text-primary tabular-nums"
-                        >
-                          {displayFare !== null && displayFare > 0
-                            ? formatPkr(displayFare)
-                            : "On Request"}
-                        </ResponsiveDataCell>
-                        <ResponsiveDataCell
-                          align="right"
-                          className="pt-1 md:px-5 md:py-4"
-                        >
-                          <Link
-                            href={`/umrah-packages/${pkg.slug}`}
-                            rel={
-                              isEphemeralDateHashPackageSlug(pkg.slug)
-                                ? "nofollow"
-                                : undefined
-                            }
-                            className="inline-flex min-h-10 w-full items-center justify-center gap-1 rounded-xl border border-border bg-secondary px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none md:min-h-8 md:w-auto md:rounded-lg md:py-1"
-                          >
-                            <span>View Package</span>
-                            <ArrowRight className="size-3" aria-hidden="true" />
-                          </Link>
-                        </ResponsiveDataCell>
-                      </ResponsiveTableRow>
-                    )
-                  })}
-                </ResponsiveTableBody>
-              </ResponsiveDataTable>
-            </div>
+          {(data.matchingFlightCards && data.matchingFlightCards.length > 0) ||
+          data.matchingPackages.length > 0 ? (
+            <HotelSpokeFlightCards
+              hotelDisplayName={displayName}
+              city={city}
+              flightCards={data.matchingFlightCards}
+              fallbackPackages={data.matchingPackages}
+              totalMatchingCount={
+                data.totalMatchingFlightsCount ??
+                (data.matchingFlightCards?.length ||
+                  data.matchingPackages.length)
+              }
+              agencyWhatsapp={primaryWhatsapp}
+              browseAllHref={`/umrah-packages?q=${encodeURIComponent(displayName)}`}
+            />
           ) : (
             <div className="flex flex-col gap-6">
               <div className="flex flex-col items-start justify-between gap-3 border-y border-border py-5 sm:flex-row sm:items-center">
@@ -539,7 +425,8 @@ export function HotelDetailSpokeView({
                   whatsappNumber={primaryWhatsapp}
                   triggerLabel="Request Room Rate"
                   triggerVariant="outline"
-                  triggerSize="sm"
+                  triggerSize="default"
+                  triggerClassName="min-h-11 shrink-0 rounded-xl px-5 py-2.5 text-sm font-bold"
                 />
               </div>
 

@@ -1,12 +1,7 @@
 import "../setup/hermetic-env"
 import * as React from "react"
 import { createHash } from "node:crypto"
-import {
-  existsSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-} from "node:fs"
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { NextRequest } from "next/server"
 import { renderToStaticMarkup } from "react-dom/server"
@@ -31,14 +26,36 @@ import {
 } from "@/app/api/monitoring/route"
 import { PublicHeader } from "@/components/layout/public-header"
 import { WhatsAppFab } from "@/components/layout/whatsapp-fab"
-import { extractWhatsAppClickTelemetry } from "@/components/providers/posthog-provider"
+import {
+  classifyCopiedContactTarget,
+  enrichWaMeHrefWithPageContext,
+  extractPhoneClickTelemetry,
+  extractWhatsAppClickTelemetry,
+} from "@/components/providers/posthog-provider"
 import { BRAND_COLORS } from "@/lib/constants/brand"
 import {
   registerPublicAnalyticsCaptureHandler,
   trackPublicEvent,
 } from "@/lib/observability/analytics-events"
-import { isAnalyticsAllowedHost } from "@/lib/observability/privacy"
+import {
+  isAnalyticsAllowedHost,
+  isSentryCaptureEnabled,
+  sanitizePublicAnalyticsProperties,
+} from "@/lib/observability/privacy"
 import { clearMemoryRateLimitsForTests } from "@/lib/rate-limit"
+import {
+  buildNationalUmrahDurationSeoMetadata,
+  buildUmrahFacetSeoMetadata,
+  resolveLegacyNationalUmrahDurationRedirectPath,
+  resolveLegacyUmrahFacetRedirectPath,
+  UMRAH_DURATION_FACETS,
+} from "@/lib/seo/umrah-facets"
+import {
+  formatCuratedSpokeHotelName,
+  slugifyHotelName,
+} from "@/lib/domain/hotel-canonical"
+import { ALL_PAKISTAN_GATEWAY_CITIES } from "@/lib/seo/slugs"
+import { proxy } from "../../proxy"
 
 const WEB_ROOT = process.cwd()
 
@@ -171,7 +188,9 @@ describe("Slice 73 (Spec 0053): Brand Trust, Haramain Photos, CTA Restraint & Te
     for (const relPath of wordmarkFiles) {
       const src = readWebFile(relPath)
       expect(src).toContain("font-display")
-      expect(src).toMatch(/wordmark[^\n]*font-display[^\n]*font-normal|font-display[^\n]*font-normal[^\n]*wordmark/)
+      expect(src).toMatch(
+        /wordmark[^\n]*font-display[^\n]*font-normal|font-display[^\n]*font-normal[^\n]*wordmark/
+      )
     }
   })
 
@@ -214,8 +233,7 @@ describe("Slice 73 (Spec 0053): Brand Trust, Haramain Photos, CTA Restraint & Te
       accessibleGoldText: "#8A6420",
     })
 
-    const legacyHexRegex =
-      /#(?:0A3622|FAF7F0|FAF6EE|C5A059|0F5132|072719)\b/i
+    const legacyHexRegex = /#(?:0A3622|FAF7F0|FAF6EE|C5A059|0F5132|072719)\b/i
 
     const targetFiles = [
       "lib/seo/og-card.tsx",
@@ -239,7 +257,9 @@ describe("Slice 73 (Spec 0053): Brand Trust, Haramain Photos, CTA Restraint & Te
     const webDesignContent = readFileSync(webDesignPath, "utf8")
 
     if (existsSync(rootDesignPath)) {
-      const webHash = createHash("sha256").update(webDesignContent).digest("hex")
+      const webHash = createHash("sha256")
+        .update(webDesignContent)
+        .digest("hex")
       const rootHash = createHash("sha256")
         .update(readFileSync(rootDesignPath, "utf8"))
         .digest("hex")
@@ -359,7 +379,8 @@ describe("Slice 73 (Spec 0053): Brand Trust, Haramain Photos, CTA Restraint & Te
     expect(notFoundSrc).toContain("<PostHogPublicProvider />")
     expect(notFoundSrc).toContain("<NotFoundTracker />")
 
-    const captured: Array<{ name: string; props?: Record<string, unknown> }> = []
+    const captured: Array<{ name: string; props?: Record<string, unknown> }> =
+      []
     const prevWindow = globalThis.window
 
     try {
@@ -470,7 +491,9 @@ describe("Slice 73 (Spec 0053): Brand Trust, Haramain Photos, CTA Restraint & Te
 
       const header =
         '{"dsn":"https://pubKey73@o45000.ingest.us.sentry.io/987654"}\n{"type":"event"}\n'
-      const pad400Kb = "a".repeat(400 * 1024 - Buffer.byteLength(header, "utf8"))
+      const pad400Kb = "a".repeat(
+        400 * 1024 - Buffer.byteLength(header, "utf8")
+      )
       const valid400KbEnvelope = `${header}${pad400Kb}`
 
       const validRes = await postMonitoringTunnel(
@@ -505,5 +528,233 @@ describe("Slice 73 (Spec 0053): Brand Trust, Haramain Photos, CTA Restraint & Te
       }
       vi.restoreAllMocks()
     }
+  })
+
+  it("captures phone_cta_clicked, non-PII contact_copied, WaMe page attribution context, Sentry dev-noise muting, and legacy GSC 308 redirects", () => {
+    expect(
+      extractPhoneClickTelemetry(
+        makeFakeAnchor({
+          href: "tel:+923274029701",
+          "data-call-surface": "header_call",
+        }),
+        "/"
+      )
+    ).toEqual({
+      surface: "header_call",
+      desk_line: "primary",
+      city_code: null,
+    })
+
+    expect(
+      extractPhoneClickTelemetry(
+        makeFakeAnchor({
+          href: "tel:0319-6733088",
+        }),
+        "/contact"
+      )
+    ).toEqual({
+      surface: "/contact",
+      desk_line: "secondary",
+      city_code: null,
+    })
+
+    expect(
+      extractPhoneClickTelemetry(
+        makeFakeAnchor({
+          href: "tel:+923274029701",
+          "data-call-self-tracked": "true",
+        }),
+        "/"
+      )
+    ).toBeNull()
+
+    expect(classifyCopiedContactTarget("+92 327 4029701")).toBe("call_number")
+    expect(classifyCopiedContactTarget("0319-6733088")).toBe("call_number")
+    expect(
+      classifyCopiedContactTarget(
+        "Office No. 38, New Super Town, Askari 10, Lahore Cantt"
+      )
+    ).toBe("office_address")
+    expect(classifyCopiedContactTarget("15 days Umrah package")).toBeNull()
+
+    // Ensure sanitizePublicAnalyticsProperties preserves all new keys (zero FORBIDDEN_ANALYTICS_PROP_KEY_REGEX collisions)
+    expect(
+      sanitizePublicAnalyticsProperties({
+        surface: "/contact",
+        desk_line: "primary",
+        city_code: "LHE",
+      })
+    ).toEqual({
+      surface: "/contact",
+      desk_line: "primary",
+      city_code: "LHE",
+    })
+    expect(
+      sanitizePublicAnalyticsProperties({
+        surface: "/contact",
+        copied_target: "call_number",
+      })
+    ).toEqual({
+      surface: "/contact",
+      copied_target: "call_number",
+    })
+
+    const enrichedWa = enrichWaMeHrefWithPageContext(
+      "https://wa.me/923274029701?text=Assalamu%20Alaikum",
+      "/hotels/makkah/mira-shaeb",
+      { utmSource: "google", utmMedium: "organic" }
+    )
+    expect(decodeURIComponent(enrichedWa)).toContain(
+      "[Via: /hotels/makkah/mira-shaeb"
+    )
+    // Idempotent when already enriched
+    expect(
+      enrichWaMeHrefWithPageContext(enrichedWa, "/hotels/makkah/mira-shaeb", {
+        utmSource: "google",
+      })
+    ).toBe(enrichedWa)
+
+    // Sentry dev-noise filter
+    expect(
+      isSentryCaptureEnabled({ nodeEnv: "development", vercelEnv: undefined })
+    ).toBe(false)
+    expect(
+      isSentryCaptureEnabled({
+        nodeEnv: "development",
+        forceDevFlag: "1",
+      })
+    ).toBe(true)
+    expect(
+      isSentryCaptureEnabled({
+        nodeEnv: "production",
+        vercelEnv: "production",
+      })
+    ).toBe(true)
+    expect(
+      isSentryCaptureEnabled({
+        nodeEnv: "development",
+        vercelEnv: "preview",
+      })
+    ).toBe(true)
+
+    // GSC 308 redirect coverage
+    expect(
+      resolveLegacyUmrahFacetRedirectPath("from-lahore", "economy-Economy")
+    ).toBe("/umrah-packages/from-lahore/economy")
+    expect(
+      resolveLegacyUmrahFacetRedirectPath("from-islamabad", "economy-Economy")
+    ).toBe("/umrah-packages/from-islamabad/economy")
+    expect(resolveLegacyUmrahFacetRedirectPath("from-lahore", "14-days")).toBe(
+      "/umrah-packages/from-lahore/15-days"
+    )
+    expect(
+      resolveLegacyUmrahFacetRedirectPath("from-lahore", "15-days")
+    ).toBeNull()
+
+    const rktRedirect = proxy(
+      new NextRequest(
+        "https://alramlahtravels.com/group-tickets/peshawar-to-rkt"
+      )
+    )
+    expect(rktRedirect.status).toBe(308)
+    expect(rktRedirect.headers.get("location")).toBe(
+      "https://alramlahtravels.com/group-tickets/peshawar-to-ras-al-khaimah"
+    )
+
+    const guideOgRedirect = proxy(
+      new NextRequest(
+        "https://alramlahtravels.com/guides/nusuk-rawdah-permit-booking-guide-pakistani-pilgrims/opengraph-image"
+      )
+    )
+    expect(guideOgRedirect.status).toBe(308)
+    expect(guideOgRedirect.headers.get("location")).toBe(
+      "https://alramlahtravels.com/brand/og-share-1200x630.png"
+    )
+
+    // Cleaned Makkah hotel slugs + 308 redirects
+    expect(slugifyHotelName("Rawafed Al Asmiah Shuttle Hotel")).toBe(
+      "rawafed-al-asimah-hotel"
+    )
+    expect(formatCuratedSpokeHotelName("Rawafed Al Asmiah Shuttle Hotel")).toBe(
+      "Rawafed Al Asimah Hotel"
+    )
+    expect(slugifyHotelName("Hotel Number One 3")).toBe("number-one-hotel-3")
+    expect(formatCuratedSpokeHotelName("Hotel Number One 3")).toBe(
+      "Number One Hotel 3"
+    )
+    expect(slugifyHotelName("Fundaq Haris Mohad Ba Haris")).toBe(
+      "haris-mohammed-baharith-hotel"
+    )
+    expect(formatCuratedSpokeHotelName("Fundaq Haris Mohad Ba Haris")).toBe(
+      "Haris Mohammed Baharith Hotel"
+    )
+
+    const oldHotelRedirect = proxy(
+      new NextRequest(
+        "https://alramlahtravels.com/hotels/makkah/rawafed-al-asmiah-shuttle-hotel"
+      )
+    )
+    expect(oldHotelRedirect.status).toBe(308)
+    expect(oldHotelRedirect.headers.get("location")).toBe(
+      "https://alramlahtravels.com/hotels/makkah/rawafed-al-asimah-hotel"
+    )
+
+    // National duration metadata & copy sanity (zero "Live PKR", zero "PKR ... in PKR", zero "…")
+    const dur7 = UMRAH_DURATION_FACETS.find((d) => d.slug === "7-days")!
+    const emptyLahore7Meta = buildUmrahFacetSeoMetadata({
+      gateway: ALL_PAKISTAN_GATEWAY_CITIES.lahore,
+      facet: dur7,
+      canonicalPath: "/umrah-packages/from-lahore/7-days",
+      shouldIndex: true,
+      stats: {
+        matchingFlightsCount: 0,
+        matchingCombinationsCount: 0,
+        lowestQuadPkr: null,
+        highestPkr: null,
+        carrierNames: [],
+        closestMakkahMeters: null,
+      },
+    })
+    expect(String(emptyLahore7Meta.description)).not.toContain("Live PKR")
+    expect(String(emptyLahore7Meta.description)).not.toContain("…")
+    expect(String(emptyLahore7Meta.description).length).toBeGreaterThanOrEqual(
+      150
+    )
+    expect(String(emptyLahore7Meta.description).length).toBeLessThanOrEqual(160)
+
+    const dur15 = UMRAH_DURATION_FACETS.find((d) => d.slug === "15-days")!
+    const national15Meta = buildNationalUmrahDurationSeoMetadata({
+      facet: dur15,
+      canonicalPath: "/umrah-packages/15-days",
+      stats: {
+        matchingFlightsCount: 12,
+        matchingCombinationsCount: 180,
+        lowestQuadPkr: 232_199,
+        highestPkr: 410_000,
+        carrierNames: ["Saudia"],
+        closestMakkahMeters: 150,
+      },
+    })
+    const natTitle =
+      typeof national15Meta.title === "object" &&
+      national15Meta.title &&
+      "absolute" in national15Meta.title
+        ? String(national15Meta.title.absolute)
+        : String(national15Meta.title ?? "")
+    expect(natTitle).toBe(
+      "15 Days Umrah Package from Pakistan Price | Al Ramlah"
+    )
+    expect(natTitle.length).toBeGreaterThanOrEqual(50)
+    expect(natTitle.length).toBeLessThanOrEqual(60)
+    expect(String(national15Meta.description)).not.toContain("…")
+    expect(String(national15Meta.description).length).toBeGreaterThanOrEqual(
+      150
+    )
+    expect(String(national15Meta.description).length).toBeLessThanOrEqual(160)
+
+    expect(resolveLegacyNationalUmrahDurationRedirectPath("14-days")).toBe(
+      "/umrah-packages/15-days"
+    )
+    expect(resolveLegacyNationalUmrahDurationRedirectPath("15-days")).toBeNull()
   })
 })

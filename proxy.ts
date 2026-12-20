@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import type { NextRequest } from "next/server"
+import { parseCorridorRouteSlug } from "@/lib/seo/slugs"
 
 function isAuditLocalE2eRuntime(): boolean {
   if (process.env.AUDIT_E2E_LOCAL !== "1") {
@@ -166,6 +167,65 @@ export function proxy(request: NextRequest) {
 
   const requestHeaders = new Headers(request.headers)
   requestHeaders.set("x-request-id", requestId)
+
+  if (/^\/guides\/[a-z0-9-]+\/opengraph-image\/?$/i.test(pathname)) {
+    return applySecurityHeaders(
+      NextResponse.redirect(
+        new URL("/brand/og-share-1200x630.png", request.url),
+        308
+      ),
+      pathname,
+      requestId
+    )
+  }
+
+  const LEGACY_MAKKAH_HOTEL_REDIRECTS: Readonly<Record<string, string>> = {
+    "/hotels/makkah/rawafed-al-asmiah-shuttle-hotel":
+      "/hotels/makkah/rawafed-al-asimah-hotel",
+    "/hotels/makkah/hotel-number-one-3": "/hotels/makkah/number-one-hotel-3",
+    "/hotels/makkah/fundaq-haris-mohad-ba-haris":
+      "/hotels/makkah/haris-mohammed-baharith-hotel",
+    "/umrah-packages/7-day": "/umrah-packages/7-days",
+    "/umrah-packages/10-day": "/umrah-packages/10-days",
+    "/umrah-packages/14-day": "/umrah-packages/15-days",
+    "/umrah-packages/14-days": "/umrah-packages/15-days",
+    "/umrah-packages/15-day": "/umrah-packages/15-days",
+    "/umrah-packages/20-day": "/umrah-packages/21-days",
+    "/umrah-packages/20-days": "/umrah-packages/21-days",
+    "/umrah-packages/21-day": "/umrah-packages/21-days",
+  }
+  const normalizedPathname = pathname.replace(/\/+$/, "").toLowerCase()
+  const legacyMakkahTarget = LEGACY_MAKKAH_HOTEL_REDIRECTS[normalizedPathname]
+  if (legacyMakkahTarget) {
+    return applySecurityHeaders(
+      NextResponse.redirect(new URL(legacyMakkahTarget, request.url), 308),
+      pathname,
+      requestId
+    )
+  }
+
+  const groupTicketCorridorMatch = /^\/group-tickets\/([^/?#]+)\/?$/.exec(
+    pathname
+  )
+  if (groupTicketCorridorMatch?.[1]) {
+    let rawRouteSegment = groupTicketCorridorMatch[1]
+    try {
+      rawRouteSegment = decodeURIComponent(rawRouteSegment)
+    } catch {
+      // Keep raw segment if percent-decoding fails
+    }
+    const parsedCorridor = parseCorridorRouteSlug(rawRouteSegment)
+    if (parsedCorridor && rawRouteSegment !== parsedCorridor.routeSlug) {
+      return applySecurityHeaders(
+        NextResponse.redirect(
+          new URL(`/group-tickets/${parsedCorridor.routeSlug}`, request.url),
+          308
+        ),
+        pathname,
+        requestId
+      )
+    }
+  }
 
   const sessionCookie =
     request.cookies.get("__Secure-better-auth.session_token")?.value ||
