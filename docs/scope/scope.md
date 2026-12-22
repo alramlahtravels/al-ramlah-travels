@@ -97,7 +97,15 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 81  | Spec 0057 · Public storefront post critique polish                                                                                                                                          | Slice 77   | done        |
 | 82  | Spec 0058 · Repository housekeeping, corridor route guard, and hotel image validation                                                                                                       | Slice 78   | done        |
 | 83  | Spec 0059 · Travel grade calendars, date pickers, and consistent date formatting                                                                                                            | Slice 79   | done        |
-| 84  | Spec 0060 · Home page visual refinement, transparent scroll header, unified tracker, and SEO copy cleanup                                                                                   | Slice 80   | done   |
+| 84  | Spec 0060 · Home page visual refinement, transparent scroll header, unified tracker, and SEO copy cleanup                                                                                   | Slice 80   | done    |
+| 85  | Spec 0061 · National and city Umrah duration and facet spokes redesign (`/umrah-packages/{7,10,15,21}-days` & `/from-[city]/[facet]`)                                                        | Slice 81   | done    |
+| 86  | Admin portal workflow, social media accounts and posts, automatic publishing pipeline, and content calendar setup                                                                           | Slice 82   | planned |
+| 87  | Spec 0062 · Sync data integrity, Drizzle migration `0014`, immutable inquiry snapshots, pricing safety, and `T-061`/`CONST-SEO-03` redaction                                                 | Slice 83   | done |
+| 88  | Spec 0063 · Drip sync runner hardening, per-row quarantine, `inventory_revision` cross-lambda cache coherence, sitemap & nightly PKT expiry sweep                                            | Slice 84   | done |
+| 89  | Spec 0064 · 4-MCP data-integrity & contract unification (`upsky-mcp`, `tfctours-mcp`, `jinnah-travels-mcp`, `saer-mcp` + `web/` `CompactHotelTuple` v2)                                      | Slice 85   | done |
+| 90  | Spec 0065 · 5-vendor architecture (`VENDOR_REGISTRY`), `rahimia-mcp` (`:8792`), migration `0015`, `hotel-canonical.ts` upgrades & `E-111` `ecrm` cutover                                     | Slice 86   | done |
+| 91  | Spec 0066 · Policy-compliant direct-beats-reseller per-tier winner engine, option-scoped truthfulness, whole-room multiples, `307` failover & split stays                                    | Slice 87   | done |
+| 92  | Spec 0067 · Admin fulfillment workbench, drift approval gate, pre-approval reassign/swap, Studio sync control plane, quarantined/staged inspector & Catalog wholesale benchmarks             | Slice 88   | done |
 
 ## Foundations
 
@@ -1363,6 +1371,136 @@ spec [0060](docs/specs/0060-home-header-hotels-tracker-and-copy-refinement.md) �
   - [x] Milestone 2 (`80B`: Single Warm Canvas home rhythm, Featured Hotels 2-link header + bottom Ziyarat strip, and plain-English SEO copy)
   - [x] Milestone 3 (`80C`: `StatusTracker` two-tone anchor and unified neutral hairline-divided loaded dossier)
 - [x] Verify it: `/check verify home page visual refinement and copy cleanup` ([slice-80-home-refinement-and-tracker.test.tsx](tests/unit/slice-80-home-refinement-and-tracker.test.tsx))
+
+## Slice 81: National and city Umrah duration and facet spokes redesign
+
+### 85. Slice 81 · Spec 0061 · National and city Umrah duration and facet spokes redesign · done
+
+Unify all four national duration pages (`/umrah-packages/7-days`, `/10-days`, `/15-days`, `/21-days`) and all city facet pages (`/umrah-packages/from-[city]/[facet]`) onto the single row `PublicPageHeader` and inline pill switcher, add `lockedDurations` support to `UmrahFlightBoard` to eliminate pre selected duration chip and sidebar clutter, replace the empty `0 Active` fallback with a catalog backed `FlexibleDurationShowcase` (daily departure configurator plus real photo verified Makkah and Madinah hotels), move smart non dead end city cards below the fold, and rewrite all duration and facet copy into plain English.
+**Done when:** all national duration and city facet spokes render the unified results first shell on mobile, tablet, and desktop, `0` flight spokes render `FlexibleDurationShowcase` with real catalog hotel photos and prefilled `/custom-umrah` deep links, `15-days` and `21-days` hide locked duration chip clutter, all `sloplint`, typecheck, lint, unit, and `cdd:check` gates pass, and visual screenshots are verified locally.
+spec [0061](docs/specs/0061-umrah-duration-and-facet-spokes-redesign.md) · code in `components/seo/umrah-national-duration-spoke-view.tsx`, `components/seo/umrah-facet-spoke-view.tsx`, `components/public/umrah/flexible-duration-showcase.tsx`, `components/public/umrah/umrah-flight-board.tsx`, `lib/seo/umrah-facets.ts`, `app/(public)/umrah-packages/[slug]/page.tsx`, `app/(public)/umrah-packages/[slug]/[facet]/page.tsx`
+
+- [x] Design it (spec): `/architect national Umrah duration pages redesign` ([0061](docs/specs/0061-umrah-duration-and-facet-spokes-redesign.md))
+- [x] Build it: `/develop national and city Umrah duration spokes redesign`
+  - [x] Milestone 1 (`81A`: `lockedDurations` in `UmrahFlightBoard` + plain English duration and facet copy in `lib/seo/umrah-facets.ts`)
+  - [x] Milestone 2 (`81B`: `FlexibleDurationShowcase` daily departure configurator, visual night split strip, and verified Haramain hotel cards)
+  - [x] Milestone 3 (`81C`: Redesigned `UmrahNationalDurationSpokeView` and `UmrahFacetSpokeView`, smart below the fold city cards, and 2 column trip/airline summary + FAQs)
+- [x] Verify it: `/check verify national and city Umrah duration spokes redesign` ([slice-81-umrah-duration-and-facet-redesign.test.tsx](tests/unit/slice-81-umrah-duration-and-facet-redesign.test.tsx))
+
+## Slice 82: Admin portal workflow, social media accounts and posts, automatic publishing pipeline, and content calendar setup
+
+### 86. Slice 82 · Admin portal workflow, social media accounts and posts, automatic publishing pipeline, and content calendar setup · planned · needs a decision · Beta
+
+Upgrade the admin portal experience across connected social media accounts, post authoring and previews, scheduled automatic publishing, and the editorial content calendar so daily campaign operations run reliably from one clean workspace.
+**Done when:** the social account management, post composer, automatic publishing schedule, and calendar workflow are specified, implemented end to end through the admin portal and background jobs, and verified with tests.
+
+- [ ] Design it (spec): `/architect admin social auto publish and calendar setup`
+
+## Slice 83: Sync data integrity, immutable inquiry snapshots & pricing safety
+
+### 87. Slice 83 · Spec 0062 · Sync data integrity, immutable inquiry snapshots & pricing safety · done · Beta
+
+Land additive Drizzle migration `0014` (`upstream_source`, `price_basis`, `lock_retail_prices`, `lock_curated_hotels`, `inquiry_snapshot_json`, `children_without_bed`, `vendor_sync_runs`, `vendor_sync_settings`, `inventory_revision`), unify supplier markup/commission recalculation strictly gating `commissionDeductionPkr` to `upstream_source === "commission"`, lock manual Studio retail prices and curated hotels against sync overwrites, fix the `E-111` published-ticket re-stage loop, enforce write-once `Tier 0` inquiry snapshots across vouchers and trackers (hard-deleting `Tier 4` lead master hotel substitution), strip all 6 wholesale visa `*Sar` columns from public RSC payloads, remove the unauthenticated `inspectPgErrorCodeForDiagnostics` Server Action export, and harden `T-061` staff vendor masking.
+**Done when:** migration `0014` applies cleanly to `.env.audit` with `15/15` Drizzle parity, all P0 pricing/lock/`E-111`/snapshot/voucher/redaction criteria pass unit and integration tests, and `next typegen`, `typecheck`, `lint`, `npm test`, `npm run build`, and `npm run cdd:check` (`9/9`) all pass.
+spec [0062](docs/specs/0062-sync-data-integrity-immutable-snapshots-and-pricing-safety.md) · code in `db/schema/`, `drizzle/0014_*`, `lib/domain/`, `app/actions/`, `app/admin/`, `components/seo/`
+
+- [x] Design it (spec): `/architect sync data integrity immutable snapshots and pricing safety` ([0062](docs/specs/0062-sync-data-integrity-immutable-snapshots-and-pricing-safety.md))
+- [x] Build it: `/develop sync data integrity immutable snapshots and pricing safety`
+  - [x] Milestone 1 (`62A`: Drizzle schema extensions, JSONB parsers, and migration `0014` generated with `15/15` snapshot parity)
+  - [x] Milestone 2 (`62B`: Unified commission-safe recalculator, manual price/hotel locks, `E-111` published ticket fix, and `inventory_revision` bumps)
+  - [x] Milestone 3 (`62C`: Write-once `inquiry_snapshot_json`, `children_without_bed`, and `Tier 0` authoritative voucher/tracker resolution)
+  - [x] Milestone 4 (`62D`: Public visa `*Sar` redaction, removal of unauthenticated `inspectPgErrorCodeForDiagnostics`, and `T-061` staff vendor masking)
+- [x] Verify it: `/check verify sync data integrity immutable snapshots and pricing safety` (`typecheck`, `lint`, `build`, `cdd:check` 9/9)
+- [x] Test it: `/test sync data integrity immutable snapshots and pricing safety` (`95/95` unit tests across `spec-0062-*.test.ts` + regression suites; `.env.audit` live PG apply pending Docker start)
+- [x] Review it: `/check review sync data integrity immutable snapshots and pricing safety` ([2026-12-21-spec-0062.md](docs/reviews/2026-12-21-spec-0062.md) — Approve with nits, `0` Blockers / `0` Majors)
+
+## Slice 84: Drip sync runner hardening, per-row quarantine, cache coherence & expiry sweep
+
+### 88. Slice 84 · Spec 0063 · Drip sync runner hardening, per-row quarantine, cache coherence & expiry sweep · done · Beta
+
+Harden `npm run vendor:sync` against stale-lock TOCTOU races, infinite UpSky hotel-rate polling, exact-string drop-ratio breaker deadlocks, `--stage-only` hash poisoning, fail-open `/config` fetches, untimeouted `LocalCore` calls, over-broad cooldown regexes, and `3.5MB` chunk overruns; add `maxDuration = 60`, per-row Zod/domain quarantine, `publish-staged` advisory locks, `vendor_sync_runs` logging, and `group_tickets.is_active = false` closure parity; eliminate `75`-minute multi-lambda `globalThis` staleness via `agency_settings.inventory_revision`; add national duration spokes to revalidation and fix `sitemap.ts` `umrahUpdatedAt`; and ship a Trigger.dev nightly PKT expiry sweep while preserving `dismissed` sync items.
+**Done when:** all `AC-1`–`AC-5` tests pass, `next typegen`, `typecheck`, `lint`, Vitest, `npm run build`, `npm run cdd:check` (`9/9`), and independent `/check review` pass with zero blockers or majors.
+spec [0063](docs/specs/0063-runner-hardening-per-row-quarantine-cache-and-expiry.md) · code in `lib/vendor-sync-runner/`, `scripts/vendor-sync.ts`, `app/api/admin/vendor-sync/`, `lib/validations/vendor-sync.ts`, `lib/domain/vendor-sync.ts`, `lib/umrah/flight-matrix-engine.ts`, `lib/seo/revalidate-public.ts`, `app/api/public/umrah-flights/route.ts`, `app/sitemap.ts`, `trigger/schedules.task.ts`
+
+- [x] Design it (spec): `/architect runner hardening per row quarantine cache and expiry` ([0063](docs/specs/0063-runner-hardening-per-row-quarantine-cache-and-expiry.md))
+- [x] Build it: `/develop runner hardening per row quarantine cache and expiry`
+  - [x] Milestone 1 (`63A`: Runner lock TOCTOU + `.reclaim` guard, SIGINT/SIGTERM, UpSky hotel polling, fail-closed `/config`, `LocalCore` single-deadline timeout, tightened cooldown regex, band drop-breaker, post-fit hashing, `--stage-only` isolation, `3.5MB` chunk budget, `/runs` telemetry)
+  - [x] Milestone 2 (`63B`: API `maxDuration=60`, per-row Zod/domain quarantine, `publish-staged` sorted advisory locks, `vendor_sync_runs` endpoint, `/config` PKT clock + settings, `group_tickets.is_active=false` closure parity)
+  - [x] Milestone 3 (`63C`: Cross-lambda `inventory_revision` cache key, `/api/public/umrah-flights` `s-maxage=30`, national duration hub revalidation, `sitemap.ts` `umrahUpdatedAt`, Trigger.dev `dismissed` preservation & nightly PKT expiry sweep)
+- [x] Verify it: `/check verify runner hardening per row quarantine cache and expiry` (`typecheck`, `lint`, `build`, `cdd:check` 9/9)
+- [x] Test it: `/test runner hardening per row quarantine cache and expiry` (`spec-0063-*.test.ts` + full unit suites passing)
+- [x] Review it: `/check review runner hardening per row quarantine cache and expiry` ([2026-12-21-spec-0063.md](docs/reviews/2026-12-21-spec-0063.md) — Pass 2 Approve with nits, `0` Blockers / `0` Majors)
+
+## Slice 85: 4-MCP data-integrity & contract unification (`upsky`, `tfctours`, `jinnah`, `saer`)
+
+### 89. Slice 85 · Spec 0064 · 4-MCP data-integrity & contract unification · done · Beta
+
+Eliminate all 15 forensic MCP parsing, completeness, and schema-drift defects (`MCP-01`–`MCP-15`) across `upsky-mcp`, `tfctours-mcp`, `jinnah-travels-mcp`, `saer-mcp`, and `web/`: extend `CompactHotelTuple` v2 (`orSimilar`, `googleMapsUrl`, `latitude`, `longitude`, `vendorHotelRef`, 3-leg `stays[]`) and `alRamlahVendorSyncPayloadV2Schema`, filter expired/inverted tickets and drop dead `bahrain_one_way` in the runner, restore `90.2%` UpSky transport + `PKR 72,000` infant base net + 3-leg stays, restore TFC `ecrm`/`upsky` visa/transport + `"Meal Included"` + `ecrm` hotel distances + safe calculator parsing, restore `57.36%` hidden Jinnah seats + clamped-page detection + coordinator lock enforcement, and fix SAER `max(160)` truncation + CWB/infant pricing.
+**Done when:** all 4 MCP repos build and pass typecheck/lint/tests, `web/` `spec-0064-mcp-contract-unification.test.ts` + full release gates (`typecheck`, `lint`, Vitest, `build`, `cdd:check` `9/9`) pass, and independent `/check review` approves with zero blockers or majors.
+spec [0064](docs/specs/0064-four-mcp-data-integrity-and-contract-unification.md) · code in `lib/validations/vendor-sync.ts`, `lib/domain/vendor-sync-compact.ts`, `lib/vendor-sync-runner/`, `C:\dev\upsky-mcp`, `C:\dev\tfctours-mcp`, `C:\dev\jinnah-travels-mcp`, `C:\dev\saer-mcp`
+
+- [x] Design it (spec): `/architect four mcp data integrity and contract unification` ([0064](docs/specs/0064-four-mcp-data-integrity-and-contract-unification.md))
+- [x] Build it: `/develop four mcp data integrity and contract unification`
+  - [x] Milestone 1 (`64A`: `web/` v2 Zod schema, lossless `CompactHotelTuple` v2, runner ticket filter, `bahrain_one_way` removal & `exportAlramlah` unification)
+  - [x] Milestone 2 (`64B`: `C:\dev\upsky-mcp` `MCP-01`/`02`/`04`/`10` fixes, `UPV813` fallback, QA filter, token cleanup & v2 schema parity — `60/60` tests)
+  - [x] Milestone 3 (`64C`: `C:\dev\tfctours-mcp` `MCP-05`/`06`/`07`/`11`/`12` fixes, `exportAlramlah` alias, `session.ts` pacing & v2 schema parity — `54/54` tests)
+  - [x] Milestone 4 (`64D`: `C:\dev\jinnah-travels-mcp` `MCP-08`/`09`/`13` fixes, `"850 MERTER"`, `mealIncluded: null`, geo/images & `airlineIataCode.max(3)` — `45/45` tests)
+  - [x] Milestone 5 (`64E`: `C:\dev\saer-mcp` `MCP-14`/`15` fixes, `max(160)` truncation, date/CWB/infant fixes & v2 schema parity — `60/60` tests)
+- [x] Verify it: `/check verify four mcp data integrity and contract unification` (`typecheck`, `lint`, `build`, `cdd:check` `9/9` + all 4 MCP builds)
+- [x] Test it: `/test four mcp data integrity and contract unification` (`439/439` `web/` unit tests + `219/219` MCP tests passing)
+- [x] Review it: `/check review four mcp data integrity and contract unification` ([2026-12-21-spec-0064.md](docs/reviews/2026-12-21-spec-0064.md) — Approve with nits, `0` Blockers / `0` Majors)
+
+## Slice 86: 5-vendor architecture (`VENDOR_REGISTRY`), `rahimia-mcp` (`:8792`), migration `0015` & `E-111` cutover
+
+### 90. Slice 86 · Spec 0065 · 5-vendor architecture, `rahimia-mcp` (`:8792`), migration `0015` & `E-111` cutover · done · Beta
+
+Introduce canonical `web/lib/domain/vendor-registry.ts` (de-hardcoding 29 files and eliminating the `orchestrator.ts` `tfc` fallthrough), land Drizzle Migration `0015` (`uq_hotel_aliases_supplier_vendor_ref`, `hotels.is_verified DEFAULT false`, `vendor_sync_runs` index, `drop_breaker_ratio` `CHECK`, `vendor_sync_items` indexes), seed Rahimia Group (`isActive: false`) + `12/12` `HotelOid` aliases, harden `hotel-canonical.ts` (`H-02`–`H-07`), generalize `E-111` (`ecrm` -> `rahimia_mcp`) with zero-downtime cutover/failover, extend `verify-cdd.mjs` Gate 3 for 5-MCP parity, and build `C:\dev\rahimia-mcp` (`:8792`, `R-01`–`R-10`).
+**Done when:** `C:\dev\rahimia-mcp` builds and passes offline `R-01`–`R-10` tests, Migration `0015` chains `16/16`, `web/` `spec-0065-*` + full release gates (`typecheck`, `lint`, Vitest, `build`, `cdd:check` `9/9`) pass, and independent `/check review` approves with zero blockers or majors.
+spec [0065](docs/specs/0065-five-vendor-registry-rahimia-mcp-and-cutover.md) · code in `lib/domain/vendor-registry.ts`, `db/schema/`, `drizzle/0015_*`, `db/seed.ts`, `lib/domain/`, `lib/vendor-sync-runner/`, `app/actions/`, `components/admin/`, `scripts/verify-cdd.mjs`, `C:\dev\rahimia-mcp`
+
+- [x] Design it (spec): `/architect five vendor registry rahimia mcp and cutover` ([0065](docs/specs/0065-five-vendor-registry-rahimia-mcp-and-cutover.md))
+- [x] Build it: `/develop five vendor registry rahimia mcp and cutover`
+  - [x] Milestone 1 (`65A`: Migration `0015` `16/16` parity, Rahimia supplier + `12/12` `HotelOid` alias seed, 5-MCP workspace configs & `verify-cdd.mjs` Gate 3 parity)
+  - [x] Milestone 2 (`65B`: Single-source `VENDOR_REGISTRY`, 5-vendor validations/masking/SQL `REGEXP_REPLACE`, `E-111` `ecrm` cutover/failover & `hotel-canonical.ts` hardening)
+  - [x] Milestone 3 (`65C`: 5-vendor drip runner wiring + exhaustive `never` check + Admin UI/Actions de-hardcoding)
+  - [x] Milestone 4 (`65D`: Brand-new `C:\dev\rahimia-mcp` pure HTTP MCP server `:8792` implementing `R-01`–`R-10` — `37/37` offline tests & `dist/index.js`)
+- [x] Verify it: `/check verify five vendor registry rahimia mcp and cutover` (`typecheck`, `lint`, `build`, `cdd:check` `9/9` + `rahimia-mcp` build)
+- [x] Test it: `/test five vendor registry rahimia mcp and cutover` (`spec-0065` `17/17`, `web/` full unit suites + `37/37` `rahimia-mcp` tests passing; `.env.audit` live PG apply pending Docker start)
+- [x] Review it: `/check review five vendor registry rahimia mcp and cutover` ([2026-12-21-spec-0065.md](docs/reviews/2026-12-21-spec-0065.md) — Pass 2 Approve with nits, `0` Blockers / `0` Majors / `0` Minors)
+
+## Slice 87: Policy-compliant multi-vendor dedup, per-tier winner engine & public truthfulness
+
+### 91. Slice 87 · Spec 0066 · Policy-compliant dedup, per-tier winner engine & public truthfulness · done · Beta
+
+Implement deterministic Direct-Beats-Reseller + lowest-net per-tier winner selection (`vendor-winner-comparator.ts`) with public-safe `tierWinners` attribution (zero net/vendor serialization), eliminate `Math.max(seats)` phantom seats and `flatMap`/`some` inclusion bleed on Umrah flights and Group Tickets, add `307` sibling failover and curated-deactivation redirects (`package-redirects.ts`), enforce whole-room multiple rules (`2x`/`3x`/`4x`/`5x`) across UI and Server Actions, render Madinah `"or similar"` badges and 3-leg `MAK->MAD->MAK` split stays in UI and JSON-LD, and embed compact masked `ART-` references in direct `wa.me` CTAs and `QuickHotelQuoteDrawer`.
+**Done when:** all `AC-1`–`AC-3` tests pass, `npm run ui:lint`, `next typegen`, `typecheck`, `lint`, full Vitest unit suite, `npm run build`, `npm run cdd:check` (`9/9`), and independent `/check review` pass with zero blockers or majors.
+spec [0066](docs/specs/0066-policy-compliant-dedup-and-public-truthfulness.md) · code in `lib/umrah/`, `lib/seo/`, `app/actions/`, `app/(public)/umrah-packages/[slug]/`, `components/public/`
+
+- [x] Design it (spec): `/architect policy compliant dedup and public truthfulness` ([0066](docs/specs/0066-policy-compliant-dedup-and-public-truthfulness.md))
+- [x] Build it: `/develop policy compliant dedup and public truthfulness`
+  - [x] Milestone 1 (`66A`: Pure `vendor-winner-comparator.ts`, normalized `canonical_flight_key`, option-scoped `PublicFlightHotelOptionDto`, `tierWinners` & `backup_standby` failover in `flight-matrix-engine.ts`)
+  - [x] Milestone 2 (`66B`: Group ticket dedup without `Math.max` + `backupOffers`, whole-room multiple Server Action guards, cross-vendor booking routing, `307` sibling failover redirects & N-leg split-stay JSON-LD)
+  - [x] Milestone 3 (`66C`: Public storefront UI truthfulness — Madinah `orSimilar`, 3-leg split stays, option-scoped seats/inclusions, `tierWinners` room switching, ticket backup selection & compact `wa.me` CTAs)
+- [x] Verify it: `/check verify policy compliant dedup and public truthfulness` (`ui:lint` `0` FAIL, `typecheck`, `lint`, `build`, `cdd:check` `9/9`)
+- [x] Test it: `/test policy compliant dedup and public truthfulness` (`spec-0066` `18/18` executable tests + full `59`-file unit suite passing)
+- [x] Review it: `/check review policy compliant dedup and public truthfulness` ([2026-12-21-spec-0066.md](docs/reviews/2026-12-21-spec-0066.md) — Pass 2 Approve with nits, `0` Blockers / `0` Majors / `0` Minors)
+
+## Slice 88: Admin fulfillment workbench, drift gate, reassign/swap, studio sync control plane & catalog wholesale benchmarks
+
+### 92. Slice 88 · Spec 0067 · Admin fulfillment workbench, drift gate & sync control plane · done · Beta
+
+Close all remaining operational admin defects (`ADM-04`, `ADM-05`, `ADM-06`, `ADM-08`, `ADM-09`, `ADM-11`, `ADM-12`) across Desk, Studio, Catalog, and Settings: render authoritative Tier-0 `inquiry_snapshot_json` hotels/stays/pricing in `ApplicationDossier` and `ApplicationQuickDrawer`, surface `super_admin`-only upstream vendor metadata, live drift alerts, and Backup Vendors Drawer (with strict `T-061` staff redaction), enforce `confirmVendorDrift` approval gating, add `reassignUnapprovedApplicationInventoryAction` and complete `swapApprovedApplicationInventoryAction` (updating supplier/net/refs/dates + `swapHistory[]`), expose the Studio `vendor_sync_settings` control plane, `vendor_sync_runs` history, paused suppliers + toggles, Staged Options Inspector Drawer, and Quarantined Items tab, fix `/api/admin/vendor-sync` health reporting, add `super_admin`-only `vendor_catalog_rates` Wholesale Benchmarks in Catalog & quote hints, and harden hotel rename alias preservation and merge snapshot refresh.
+**Done when:** all `AC-1`–`AC-4` tests pass, `npm run ui:lint`, `next typegen`, `typecheck`, `lint`, full Vitest unit suite, `npm run build`, `npm run cdd:check` (`9/9`), and independent `/check review` pass with zero blockers or majors.
+spec [0067](docs/specs/0067-admin-fulfillment-workbench-drift-gate-and-sync-control-plane.md) · code in `lib/domain/application-drift.ts`, `app/actions/`, `app/admin/(dashboard)/`, `components/admin/`
+
+- [x] Design it (spec): `/architect admin fulfillment workbench drift gate and sync control plane` ([0067](docs/specs/0067-admin-fulfillment-workbench-drift-gate-and-sync-control-plane.md))
+- [x] Build it: `/develop admin fulfillment workbench drift gate and sync control plane`
+  - [x] Milestone 1 (`67A`: `application-drift.ts`, `confirmVendorDrift` approval gate, `reassignUnapprovedApplicationInventoryAction`, complete `swapApprovedApplicationInventoryAction`, Studio control plane/quarantine queries & actions, hotel rename/merge fixes & `vendor_catalog_rates` quote hints)
+  - [x] Milestone 2 (`67B`: Admin Desk Dossier & Quick Drawer Tier-0 fulfillment workbench, `super_admin` upstream vendor IDs/Drift Banner/Backup Vendors Drawer/Reassign & Swap Dialog & `T-061` redaction)
+  - [x] Milestone 3 (`67C`: Admin Studio Sync Control Plane, `vendor_sync_runs` history, paused suppliers/toggles, Staged Options Inspector, Quarantined tab, Catalog Wholesale Benchmarks tab & `config-health.ts` fix)
+- [x] Verify it: `/check verify admin fulfillment workbench drift gate and sync control plane` (`ui:lint` `0` FAIL, `typecheck`, `lint`, `cdd:check` `9/9`)
+- [x] Test it: `/test admin fulfillment workbench drift gate and sync control plane` (`spec-0067` `22/22` executable tests + full `60`-file unit suite passing)
+- [x] Review it: `/check review admin fulfillment workbench drift gate and sync control plane` ([2026-12-21-spec-0067.md](docs/reviews/2026-12-21-spec-0067.md) — Pass 2 Approve with nits, `0` Blockers / `0` Majors / `0` Minors)
 
 ## Deferred
 

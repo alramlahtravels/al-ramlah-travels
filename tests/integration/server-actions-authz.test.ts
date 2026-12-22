@@ -95,9 +95,7 @@ const PUBLIC_PILGRIM_ACTIONS = new Set<string>([
   "public-booking.ts:createInstantCatalogBookingAction",
 ])
 
-const PURE_DIAGNOSTIC_EXPORTS = new Set<string>([
-  "catalog.ts:inspectPgErrorCodeForDiagnostics",
-])
+const PURE_DIAGNOSTIC_EXPORTS = new Set<string>([])
 
 const AUTH_REJECTION_PATTERN =
   /Authentication required|Unauthorized|Forbidden|Super Admin|deactivated|not authorized|access denied/i

@@ -58,6 +58,7 @@ import { DEFAULT_COMPANY_INFO } from "@/lib/company-info"
 import { formatDisplayDate } from "@/lib/domain/date-formatters"
 import type { PublicGroupTicketDto } from "@/lib/seo/public-queries"
 import { readStoredAttribution } from "@/lib/seo/utm"
+import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
 
 export interface GroupTicketBookingModalProps {
   ticket: PublicGroupTicketDto
@@ -71,6 +72,68 @@ export interface GroupTicketBookingModalProps {
   open?: boolean
   onOpenChange?: (open: boolean) => void
   hideTrigger?: boolean
+}
+
+/**
+ * Resolves the active ticket offer for the requested seated passenger count,
+ * matching a `backupOffers` entry when the primary offer lacks enough open seats.
+ */
+interface ActiveTicketOffer {
+  ticketId: string
+  ticketCode: string
+  seatsRemaining: number
+  totalSeats: number
+  adultPricePkr: number
+  childPricePkr: number
+  infantPricePkr: number
+  baggageAllowance: string | null
+  mealIncluded: boolean
+  isBackup: boolean
+}
+
+function resolveMatchedTicketOffer(
+  ticket: PublicGroupTicketDto,
+  totalSeatsNeeded: number
+): ActiveTicketOffer {
+  const primarySeats = Math.max(0, ticket.seatsRemaining)
+  const primaryCode = maskPublicVendorCode(ticket.ticketCode) || ticket.slug
+  const primary: ActiveTicketOffer = {
+    ticketId: ticket.id,
+    ticketCode: primaryCode,
+    seatsRemaining: primarySeats,
+    totalSeats: ticket.totalSeats,
+    adultPricePkr: ticket.adultPricePkr,
+    childPricePkr: ticket.childPricePkr,
+    infantPricePkr: ticket.infantPricePkr,
+    baggageAllowance: ticket.baggageAllowance,
+    mealIncluded: ticket.mealIncluded,
+    isBackup: false,
+  }
+
+  if (primarySeats >= totalSeatsNeeded) {
+    return primary
+  }
+
+  const backupOffers = ticket.backupOffers ?? []
+  const matchedBackup = backupOffers.find(
+    (offer) => Math.max(0, offer.seatsRemaining) >= totalSeatsNeeded
+  )
+  if (!matchedBackup) {
+    return primary
+  }
+
+  return {
+    ticketId: matchedBackup.ticketId,
+    ticketCode: maskPublicVendorCode(matchedBackup.ticketCode) || ticket.slug,
+    seatsRemaining: Math.max(0, matchedBackup.seatsRemaining),
+    totalSeats: matchedBackup.totalSeats,
+    adultPricePkr: matchedBackup.adultPricePkr,
+    childPricePkr: matchedBackup.childPricePkr,
+    infantPricePkr: matchedBackup.infantPricePkr,
+    baggageAllowance: matchedBackup.baggageAllowance,
+    mealIncluded: matchedBackup.mealIncluded,
+    isBackup: true,
+  }
 }
 
 /**
@@ -189,13 +252,21 @@ export function GroupTicketBookingModal({
     [controlledOnOpenChange, isControlled]
   )
 
+  const maxAvailableBlockSeats = useMemo(() => {
+    let maxSeats = Math.max(0, ticket.seatsRemaining)
+    for (const backup of ticket.backupOffers ?? []) {
+      maxSeats = Math.max(maxSeats, Math.max(0, backup.seatsRemaining))
+    }
+    return maxSeats
+  }, [ticket.seatsRemaining, ticket.backupOffers])
+
   const clampedInitial = useMemo(
     () =>
       clampGroupTicketInitialPassengers(
         initialPassengers,
-        ticket.seatsRemaining
+        maxAvailableBlockSeats
       ),
-    [initialPassengers, ticket.seatsRemaining]
+    [initialPassengers, maxAvailableBlockSeats]
   )
 
   const form = useForm<GroupTicketFormValues>({
@@ -227,6 +298,17 @@ export function GroupTicketBookingModal({
     whatsappHref?: string
   } | null>(null)
 
+  const adults = useWatch({ control: form.control, name: "adults" })
+  const children = useWatch({ control: form.control, name: "children" })
+  const infants = useWatch({ control: form.control, name: "infants" })
+
+  const carrierName = ticket.airline?.name ?? ticket.airlineNameSnapshot
+  const totalSeatsNeeded = adults + children
+  const activeOffer = useMemo(
+    () => resolveMatchedTicketOffer(ticket, totalSeatsNeeded),
+    [ticket, totalSeatsNeeded]
+  )
+
   const initialKey = `${ticket.id}:${clampedInitial.adults}:${clampedInitial.children}:${clampedInitial.infants}`
   const prevOpenRef = React.useRef(open)
   const prevInitialKeyRef = React.useRef(initialKey)
@@ -238,10 +320,19 @@ export function GroupTicketBookingModal({
     prevInitialKeyRef.current = initialKey
 
     if (justOpened && !successResult) {
+      const openedOffer =
+        !initialChanged &&
+        adults === clampedInitial.adults &&
+        children === clampedInitial.children
+          ? activeOffer
+          : resolveMatchedTicketOffer(
+              ticket,
+              clampedInitial.adults + clampedInitial.children
+            )
       trackPublicEvent("booking_drawer_opened", {
         booking_source: "group_ticket",
-        ticket_code: ticket.ticketCode,
-        retail_price_pkr: ticket.adultPricePkr,
+        ticket_code: openedOffer.ticketCode,
+        retail_price_pkr: openedOffer.adultPricePkr,
       })
     }
 
@@ -261,26 +352,24 @@ export function GroupTicketBookingModal({
     clampedInitial.infants,
     form,
     successResult,
-    ticket.adultPricePkr,
-    ticket.ticketCode,
+    activeOffer,
+    adults,
+    children,
+    ticket,
   ])
-
-  const adults = useWatch({ control: form.control, name: "adults" })
-  const children = useWatch({ control: form.control, name: "children" })
-  const infants = useWatch({ control: form.control, name: "infants" })
-
-  const carrierName = ticket.airline?.name ?? ticket.airlineNameSnapshot
-  const remainingSeats = Math.max(0, ticket.seatsRemaining)
-  const partySeatCount = adults + children
+  const remainingSeats = activeOffer.seatsRemaining
+  const partySeatCount = totalSeatsNeeded
   const totalPassports = adults + children + infants
-  const isSoldOut = remainingSeats <= 0 || ticket.status === "sold_out"
+  const isSoldOut =
+    remainingSeats <= 0 || (!activeOffer.isBackup && ticket.status === "sold_out")
   const isOverCapacity = partySeatCount > remainingSeats
 
-  const adultFare = ticket.adultPricePkr > 0 ? ticket.adultPricePkr : 0
+  const adultFare =
+    activeOffer.adultPricePkr > 0 ? activeOffer.adultPricePkr : 0
   const effectiveChildFare =
-    ticket.childPricePkr > 0 ? ticket.childPricePkr : adultFare
+    activeOffer.childPricePkr > 0 ? activeOffer.childPricePkr : adultFare
   const effectiveInfantFare =
-    ticket.infantPricePkr > 0 ? ticket.infantPricePkr : 0
+    activeOffer.infantPricePkr > 0 ? activeOffer.infantPricePkr : 0
   const hasUnpricedInfant = infants > 0 && effectiveInfantFare <= 0
 
   const isPriceAvailable = adultFare > 0
@@ -328,7 +417,7 @@ export function GroupTicketBookingModal({
         const attribution = readStoredAttribution()
         return createInstantCatalogBookingAction({
           kind: "group_ticket",
-          ticketId: ticket.id,
+          ticketId: activeOffer.ticketId,
           adults: values.adults,
           children: values.children,
           infants: values.infants,
@@ -378,7 +467,7 @@ export function GroupTicketBookingModal({
         const resolvedTotalPkr = res.agreedTotalPkr ?? estimatedTotal
         trackPublicEvent("booking_submitted", {
           booking_source: "group_ticket",
-          ticket_code: ticket.ticketCode,
+          ticket_code: activeOffer.ticketCode,
           adults: submittedValues.adults,
           children: submittedValues.children,
           infants: submittedValues.infants,
@@ -393,7 +482,7 @@ export function GroupTicketBookingModal({
         })
         toast.add({
           title: "Flight Seat Hold Logged",
-          description: `Provisional hold reference ${res.referenceNumber} logged for ${ticket.ticketCode}.`,
+          description: `Provisional hold reference ${res.referenceNumber} logged for ${activeOffer.ticketCode}.`,
           type: "success",
         })
       },
@@ -450,11 +539,12 @@ export function GroupTicketBookingModal({
     }
   }
 
+  const maskedOfferRef = activeOffer.ticketCode || ticket.slug
   const fallbackWhatsappUrl = toWaMeUrl(
     agencyWhatsapp,
     successResult
-      ? `Assalam-o-Alaikum Al Ramlah Travels, my Group Ticket seat hold reference is ${successResult.referenceNumber} for ${ticket.ticketCode} (${ticket.originCode} to ${ticket.destinationCode}, ${adults} Adult${adults > 1 ? "s" : ""}, ${children} Child, ${infants} Infant). Please confirm PNR issuance.`
-      : `Assalam-o-Alaikum Al Ramlah Travels, please confirm availability on group ticket ${ticket.ticketCode} (${ticket.originCode} to ${ticket.destinationCode}).`
+      ? `Assalam-o-Alaikum Al Ramlah Travels, my Group Ticket seat hold reference is ${successResult.referenceNumber} (${ticket.originCode} to ${ticket.destinationCode}, ${adults} Adult${adults > 1 ? "s" : ""}, ${children} Child, ${infants} Infant). [Ref: ${maskedOfferRef}] Please confirm PNR issuance.`
+      : `Assalam-o-Alaikum Al Ramlah Travels, please confirm availability on group ticket (${ticket.originCode} to ${ticket.destinationCode}, ${partySeatCount} seat${partySeatCount === 1 ? "" : "s"}). [Ref: ${maskedOfferRef}]`
   )
   const finalWhatsappUrl = successResult?.whatsappHref || fallbackWhatsappUrl
 
@@ -502,7 +592,7 @@ export function GroupTicketBookingModal({
                 <DialogDescription className="text-sm text-muted-foreground">
                   Our Askari 10 ticketing desk has logged your seat hold for{" "}
                   <strong className="text-foreground">
-                    {ticket.ticketCode}
+                    {activeOffer.ticketCode}
                   </strong>{" "}
                   ({ticket.originCode} to {ticket.destinationCode}).
                 </DialogDescription>
@@ -680,7 +770,7 @@ export function GroupTicketBookingModal({
                   variant="outline"
                   className="border-gold-border bg-secondary font-mono text-xs font-bold text-gold-text"
                 >
-                  {ticket.ticketCode}
+                  {activeOffer.ticketCode}
                 </Badge>
                 <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs font-semibold text-primary">
                   {ticket.isRoundTrip ? "Round-Trip Block" : "One-Way Block"}
@@ -784,7 +874,8 @@ export function GroupTicketBookingModal({
                       aria-hidden="true"
                     />
                     <span>
-                      {ticket.baggageAllowance || "Standard Airline Baggage"}
+                      {activeOffer.baggageAllowance ||
+                        "Standard Airline Baggage"}
                     </span>
                   </span>
                   <span className="inline-flex items-center gap-1">
@@ -793,13 +884,35 @@ export function GroupTicketBookingModal({
                       aria-hidden="true"
                     />
                     <span>
-                      {ticket.mealIncluded
+                      {activeOffer.mealIncluded
                         ? "In-Flight Meal Included"
                         : "No Meal Included"}
                     </span>
                   </span>
                 </div>
               </div>
+
+              {activeOffer.isBackup ? (
+                <Alert className="border-gold-border bg-accent/55 text-primary">
+                  <AlertCircle className="text-gold-text" aria-hidden="true" />
+                  <AlertTitle>Matched Open Seat Block</AlertTitle>
+                  <AlertDescription className="text-xs text-foreground">
+                    For{" "}
+                    <span className="font-mono font-semibold tabular-nums">
+                      {partySeatCount}
+                    </span>{" "}
+                    seated passengers, we matched an open seat block with{" "}
+                    <span className="font-mono font-semibold tabular-nums">
+                      {activeOffer.seatsRemaining}
+                    </span>{" "}
+                    seats available at{" "}
+                    <span className="font-mono font-semibold tabular-nums">
+                      {formatPkr(adultFare)}
+                    </span>{" "}
+                    per adult.
+                  </AlertDescription>
+                </Alert>
+              ) : null}
 
               {/* Passenger Steppers (Adults + Children = Seats; Infants = 0 Seats) */}
               <div className="flex flex-col gap-3 rounded-xl bg-secondary/55 p-3.5">

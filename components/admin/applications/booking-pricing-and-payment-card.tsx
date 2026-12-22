@@ -64,6 +64,7 @@ import {
   computeOverpaidPkr,
   summarizeLedgerEntries,
 } from "@/lib/domain/payment-ledger"
+import type { ApplicationVendorDriftReport } from "@/lib/domain/application-drift"
 import type { ApplicationRateHintsResult } from "@/lib/domain/quote-hints"
 import { formatWhatsAppPhone, toWaMeUrl } from "@/lib/phone"
 import { cn } from "@/lib/utils"
@@ -133,6 +134,7 @@ interface BookingPricingAndPaymentCardProps {
   sarToPkrRate: number
   suppliers: SafeSupplierOption[]
   portalPath: string | null
+  driftReport?: ApplicationVendorDriftReport | null
 }
 
 const PAYMENT_METHOD_LABELS: Record<PaymentHistoryRow["paymentMethod"], string> =
@@ -220,6 +222,7 @@ export function BookingPricingAndPaymentCard({
   sarToPkrRate,
   suppliers,
   portalPath,
+  driftReport = null,
 }: BookingPricingAndPaymentCardProps) {
   const router = useRouter()
   const isSuperAdmin = currentUserRole === "super_admin"
@@ -257,10 +260,28 @@ export function BookingPricingAndPaymentCard({
   )
 
   const [savingPricing, setSavingPricing] = React.useState(false)
+  const [confirmVendorDrift, setConfirmVendorDrift] = React.useState(false)
+  const [serverDriftState, setServerDriftState] = React.useState<{
+    message: string
+    drift: ApplicationVendorDriftReport | null
+  } | null>(null)
   const [pricingFeedback, setPricingFeedback] = React.useState<{
     tone: "success" | "error"
     message: string
   } | null>(null)
+
+  const effectiveDriftReport = isSuperAdmin
+    ? (serverDriftState?.drift ?? driftReport ?? null)
+    : null
+  const hasDriftWarning =
+    isSuperAdmin &&
+    application.status !== "approved" &&
+    Boolean(effectiveDriftReport?.requiresConfirmation)
+  const showDriftConfirmBlock =
+    isSuperAdmin &&
+    (Boolean(serverDriftState) ||
+      (targetStatus === "approved" && hasDriftWarning))
+  const showDriftInfoNotice = hasDriftWarning && !showDriftConfirmBlock
 
   const [paymentAmountInput, setPaymentAmountInput] = React.useState<string>("")
   const [paymentMethod, setPaymentMethod] =
@@ -413,11 +434,40 @@ export function BookingPricingAndPaymentCard({
               supplierNetCostPkr: parsedSupplierNet,
               allowBelowNetCost,
               internalAdminNotes: internalAdminNotes.trim() || null,
+              ...(confirmVendorDrift ? { confirmVendorDrift: true } : {}),
             }
           : {}),
       })
 
       if (!res.success) {
+        if ("code" in res && res.code === "VENDOR_DRIFT_CONFIRMATION_REQUIRED") {
+          const returnedDrift =
+            isSuperAdmin && "drift" in res && res.drift
+              ? (res.drift as ApplicationVendorDriftReport)
+              : null
+          const message = isSuperAdmin
+            ? res.error ||
+              "Live vendor drift detected. Confirm the drift warning checkbox below before approving."
+            : "Super Admin confirmation is required to approve this booking due to live vendor drift."
+          if (isSuperAdmin) {
+            setServerDriftState({
+              message,
+              drift: returnedDrift,
+            })
+            setConfirmVendorDrift(false)
+          }
+          setPricingFeedback({
+            tone: "error",
+            message,
+          })
+          toast.add({
+            title: "Vendor drift confirmation required",
+            description: message,
+            type: "error",
+          })
+          return
+        }
+
         const message = res.error || "Unable to save direct booking pricing."
         setPricingFeedback({
           tone: "error",
@@ -431,6 +481,8 @@ export function BookingPricingAndPaymentCard({
         return
       }
 
+      setServerDriftState(null)
+      setConfirmVendorDrift(false)
       setTargetStatus(res.status)
       setDepositRequiredInput(
         res.depositRequiredPkr > 0 ? String(res.depositRequiredPkr) : ""
@@ -1337,6 +1389,89 @@ export function BookingPricingAndPaymentCard({
                   className="bg-background text-xs"
                 />
               </Field>
+            </div>
+          )}
+
+          {showDriftInfoNotice && (
+            <div className="flex flex-col gap-1.5 rounded-xl border border-status-warning-border bg-status-warning-bg/70 p-3 text-xs text-status-warning">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Live Vendor Drift Detected</span>
+                </span>
+                {typeof effectiveDriftReport?.netDeltaPkr === "number" &&
+                  effectiveDriftReport.netDeltaPkr !== 0 && (
+                    <span className="font-mono font-bold tabular-nums">
+                      Net Delta: {effectiveDriftReport.netDeltaPkr > 0 ? "+" : ""}
+                      PKR {effectiveDriftReport.netDeltaPkr.toLocaleString("en-PK")}
+                    </span>
+                  )}
+              </div>
+              <p className="text-[11px] text-status-warning">
+                Saving non-approval edits is allowed. Select{" "}
+                <strong className="font-semibold">Approved</strong> to review and
+                confirm this live vendor drift before locking seats.
+              </p>
+            </div>
+          )}
+
+          {showDriftConfirmBlock && (
+            <div className="flex flex-col gap-2.5 rounded-xl border border-status-warning-border bg-status-warning-bg p-3.5 text-xs text-status-warning">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-bold">
+                  <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+                  <span>Live Vendor Drift Requires Approval Confirmation</span>
+                </span>
+                {typeof effectiveDriftReport?.netDeltaPkr === "number" &&
+                  effectiveDriftReport.netDeltaPkr !== 0 && (
+                    <span className="font-mono font-bold tabular-nums">
+                      Net Delta: {effectiveDriftReport.netDeltaPkr > 0 ? "+" : ""}
+                      PKR {effectiveDriftReport.netDeltaPkr.toLocaleString("en-PK")}
+                    </span>
+                  )}
+              </div>
+
+              {serverDriftState?.message && (
+                <p className="text-xs">{serverDriftState.message}</p>
+              )}
+
+              {effectiveDriftReport && effectiveDriftReport.issues.length > 0 && (
+                <ul className="flex flex-col gap-1 border-t border-status-warning-border/60 pt-2">
+                  {effectiveDriftReport.issues.map((issue, idx) => (
+                    <li
+                      key={`${issue.code}-${idx}`}
+                      className="flex flex-wrap items-baseline justify-between gap-2 text-xs"
+                    >
+                      <span>{issue.message}</span>
+                      <span className="font-mono text-xs font-semibold">
+                        {issue.code}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <label
+                htmlFor="booking-confirm-vendor-drift"
+                className="flex cursor-pointer items-start gap-2 rounded-lg border border-status-warning-border bg-card p-2.5 text-xs text-foreground"
+              >
+                <Checkbox
+                  id="booking-confirm-vendor-drift"
+                  checked={confirmVendorDrift}
+                  onCheckedChange={(checked) =>
+                    setConfirmVendorDrift(Boolean(checked))
+                  }
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block font-semibold">
+                    Confirm live vendor drift before approval
+                  </strong>
+                  <span className="text-muted-foreground">
+                    Authorizes approving this booking despite the live cost, seat, or option changes above (logged in audit trail).
+                  </span>
+                </span>
+              </label>
             </div>
           )}
 

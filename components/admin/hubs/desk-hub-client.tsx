@@ -53,7 +53,12 @@ import { cn } from "@/lib/utils"
 // TYPES & HELPERS
 // ==========================================
 
-export type DeskApplicationItem = ApplicationRowItem
+export interface DeskApplicationItem extends ApplicationRowItem {
+  bookedHotelsSummary?: string | null
+  bookedRoomType?: string | null
+  supplierName?: string | null
+  vendorAdapter?: string | null
+}
 
 export type DeskTabKey = "pipeline" | "inquiries"
 
@@ -255,6 +260,8 @@ export function DeskHubClient({
           (app.groupTicket?.ticketCode.toLowerCase().includes(q) ||
             app.groupTicket?.sector.toLowerCase().includes(q)) ??
           false
+        const matchHotels =
+          app.bookedHotelsSummary?.toLowerCase().includes(q) ?? false
         if (
           !matchRef &&
           !matchName &&
@@ -262,7 +269,8 @@ export function DeskHubClient({
           !matchWa &&
           !matchCity &&
           !matchPkg &&
-          !matchTicket
+          !matchTicket &&
+          !matchHotels
         ) {
           return false
         }
@@ -644,9 +652,13 @@ export function DeskHubClient({
               }
               slaHours={slaHours}
               initialNowMs={nowMs > 0 ? nowMs : initialNowMs}
+              isSuperAdmin={isSuperAdmin}
             />
           ) : (
-            <ApplicationsTable applications={filteredApplications} />
+            <ApplicationsTable
+              applications={filteredApplications}
+              isSuperAdmin={isSuperAdmin}
+            />
           )}
         </TabsContent>
 

@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm"
 import {
+  bigint,
   boolean,
   check,
   integer,
@@ -64,6 +65,9 @@ export const agencySettings = pgTable(
     accountTitle: text("account_title").default("Al Ramlah Travels"),
     officialIban: varchar("official_iban", { length: 64 }),
     ibanVerified: boolean("iban_verified").notNull().default(false),
+    inventoryRevision: bigint("inventory_revision", { mode: "number" })
+      .notNull()
+      .default(1),
 
     updatedByUserId: text("updated_by_user_id").references(() => user.id, {
       onDelete: "set null",

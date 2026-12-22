@@ -1,31 +1,13 @@
 import * as React from "react"
 import Link from "next/link"
-import {
-  ArrowRight,
-  Building2,
-  Calendar,
-  Compass,
-  HelpCircle,
-  Phone,
-  Plane,
-  ShieldCheck,
-} from "lucide-react"
+import { ArrowRight, Building2, Calendar, Compass, Phone } from "lucide-react"
 import { HaramainSectionReveal } from "@/components/motion"
 import { AirlineLogo } from "@/components/public/airline-logo"
-import { ArabicText } from "@/components/public/arabic-text"
+import { FaqAccordionClient } from "@/components/public/faq-accordion-client"
 import { PublicPageHeader } from "@/components/public/public-page-header"
 import { formatPkr } from "@/components/public/public-utils"
-import {
-  ResponsiveDataCell,
-  ResponsiveDataTable,
-  ResponsiveTableBody,
-  ResponsiveTableHead,
-  ResponsiveTableHeader,
-  ResponsiveTableRow,
-} from "@/components/public/responsive-data-table"
+import { FlexibleDurationShowcase } from "@/components/public/umrah/flexible-duration-showcase"
 import { UmrahFlightBoard } from "@/components/public/umrah/umrah-flight-board"
-import { Badge } from "@/components/ui/badge"
-import { Card } from "@/components/ui/card"
 import {
   formatPkPhoneDisplay,
   toTelHref,
@@ -37,15 +19,124 @@ import {
   JsonLd,
   ORGANIZATION_JSONLD_ID,
 } from "@/lib/seo/json-ld"
-import { CANONICAL_ORIGIN } from "@/lib/seo/metadata"
+import type { PublicHotelDto } from "@/lib/seo/public-queries"
 import {
   isNationalUmrahDurationSlug,
+  UMRAH_DURATION_FACETS,
+  UMRAH_TIER_FACETS,
+  type UmrahFacetNavLink,
   type UmrahFacetPageData,
 } from "@/lib/seo/umrah-facets"
 
 export interface UmrahFacetSpokeViewProps {
   data: UmrahFacetPageData
   company: ResolvedCompanyInfo
+  makkahHotels?: ReadonlyArray<PublicHotelDto>
+  madinahHotels?: ReadonlyArray<PublicHotelDto>
+}
+
+interface SwitcherPillItem {
+  slug: string
+  label: string
+  href: string
+  flightsCount: number
+  isActive: boolean
+}
+
+const MONTH_INDEX_BY_SLUG: Readonly<Record<string, number>> = {
+  january: 0,
+  february: 1,
+  march: 2,
+  april: 3,
+  may: 4,
+  june: 5,
+  july: 6,
+  august: 7,
+  september: 8,
+  october: 9,
+  november: 10,
+  december: 11,
+}
+
+function getMonthSlugSortValue(slug: string): number {
+  const match = /^([a-z]+)-(\d{4})$/.exec(slug.trim().toLowerCase())
+  if (!match) return Number.MAX_SAFE_INTEGER
+  const monthIdx = MONTH_INDEX_BY_SLUG[match[1] ?? ""]
+  const year = Number.parseInt(match[2] ?? "", 10)
+  if (monthIdx === undefined || !Number.isFinite(year)) {
+    return Number.MAX_SAFE_INTEGER
+  }
+  return year * 12 + monthIdx
+}
+
+function buildTopSwitcherItems(
+  data: UmrahFacetPageData,
+  monthSiblings: ReadonlyArray<UmrahFacetNavLink>
+): SwitcherPillItem[] {
+  const { gateway, facet, stats, siblingFacets } = data
+  const siblingBySlug = new Map<string, UmrahFacetNavLink>()
+  for (const link of siblingFacets) {
+    siblingBySlug.set(link.slug, link)
+  }
+
+  if (facet.kind === "duration") {
+    return UMRAH_DURATION_FACETS.map((item) => {
+      const isActive = item.slug === facet.slug
+      const sibling = siblingBySlug.get(item.slug)
+      return {
+        slug: item.slug,
+        label: item.label,
+        href: isActive
+          ? data.canonicalPath
+          : (sibling?.href ??
+            `/umrah-packages/from-${gateway.slug}/${item.slug}`),
+        flightsCount: isActive
+          ? stats.matchingFlightsCount
+          : (sibling?.flightsCount ?? 0),
+        isActive,
+      }
+    })
+  }
+
+  if (facet.kind === "tier") {
+    return UMRAH_TIER_FACETS.map((item) => {
+      const isActive = item.slug === facet.slug
+      const sibling = siblingBySlug.get(item.slug)
+      return {
+        slug: item.slug,
+        label: item.label,
+        href: isActive
+          ? data.canonicalPath
+          : (sibling?.href ??
+            `/umrah-packages/from-${gateway.slug}/${item.slug}`),
+        flightsCount: isActive
+          ? stats.matchingFlightsCount
+          : (sibling?.flightsCount ?? 0),
+        isActive,
+      }
+    })
+  }
+
+  const monthItems: SwitcherPillItem[] = [
+    {
+      slug: facet.slug,
+      label: facet.label,
+      href: data.canonicalPath,
+      flightsCount: stats.matchingFlightsCount,
+      isActive: true,
+    },
+    ...monthSiblings.map((item) => ({
+      slug: item.slug,
+      label: item.label,
+      href: item.href,
+      flightsCount: item.flightsCount ?? 0,
+      isActive: false,
+    })),
+  ]
+
+  return monthItems.sort(
+    (a, b) => getMonthSlugSortValue(a.slug) - getMonthSlugSortValue(b.slug)
+  )
 }
 
 export function buildProductJsonLd(
@@ -113,9 +204,11 @@ export function buildProductJsonLd(
 export function UmrahFacetSpokeView({
   data,
   company,
+  makkahHotels,
+  madinahHotels,
 }: UmrahFacetSpokeViewProps): React.ReactElement {
   const { gateway, facet, stats } = data
-  const customBuilderHref = `/custom-umrah?departureCity=${gateway.airportCode}&nights=${facet.plannerNights}`
+  const customBuilderHref = `/custom-umrah?preset=complete_umrah&departureCity=${gateway.airportCode}&nights=${facet.plannerNights}`
   const primaryTelHref = toTelHref(company.primaryWhatsapp)
   const primaryPhoneDisplay = formatPkPhoneDisplay(company.primaryWhatsapp)
 
@@ -129,6 +222,17 @@ export function UmrahFacetSpokeView({
     (link) => link.kind === "month"
   )
   const tierSiblings = data.siblingFacets.filter((link) => link.kind === "tier")
+
+  const topSwitcherItems = buildTopSwitcherItems(data, monthSiblings)
+
+  const makkahNights =
+    facet.kind === "duration"
+      ? facet.makkahNights
+      : Math.ceil(facet.plannerNights / 2)
+  const madinahNights =
+    facet.kind === "duration"
+      ? facet.madinahNights
+      : Math.floor(facet.plannerNights / 2)
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -148,126 +252,84 @@ export function UmrahFacetSpokeView({
         arabicText={BRAND_ARABIC_NAME}
         title={data.h1}
         description={data.heroLead}
-        actions={
-          <>
+      />
+
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-4 pt-3.5 pb-10 sm:px-6 sm:pt-4 sm:pb-12 lg:px-8">
+        {/* Compact Inline Gateway Facet Switcher */}
+        <nav
+          aria-label={`${gateway.cityName} Umrah package filters`}
+          className="flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
             <Link
-              href={
-                stats.matchingFlightsCount > 0
-                  ? "#facet-live-board"
-                  : customBuilderHref
-              }
-              rel={stats.matchingFlightsCount > 0 ? undefined : "nofollow"}
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-xs font-bold whitespace-nowrap text-primary-foreground transition-colors hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 motion-reduce:transition-none sm:text-sm"
+              href={`/umrah-packages/from-${gateway.slug}`}
+              className="inline-flex min-h-9 items-center rounded-xl border border-border bg-card px-3.5 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px motion-reduce:transform-none motion-reduce:transition-none"
             >
-              <span>
-                {stats.matchingFlightsCount > 0
-                  ? `Compare ${stats.matchingFlightsCount} Live Departure${stats.matchingFlightsCount === 1 ? "" : "s"}`
-                  : `Customize ${facet.label} ${gateway.airportCode} Trip`}
-              </span>
-              <ArrowRight className="size-4" aria-hidden="true" />
+              All {gateway.cityName} ({gateway.airportCode})
             </Link>
-            <Link
-              href={customBuilderHref}
-              rel="nofollow"
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-gold-border bg-card px-4 py-2.5 text-xs font-semibold whitespace-nowrap text-primary transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 motion-reduce:transition-none sm:text-sm"
-            >
-              <Compass className="size-4 text-gold-text" aria-hidden="true" />
-              <span>Custom {facet.plannerNights}N Quote</span>
-            </Link>
+            {topSwitcherItems.map((item) => (
+              <Link
+                key={item.slug}
+                href={item.href}
+                aria-current={item.isActive ? "page" : undefined}
+                className={
+                  item.isActive
+                    ? "inline-flex min-h-9 items-center gap-1 rounded-xl bg-primary px-3.5 py-1.5 text-xs font-bold text-primary-foreground tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90"
+                    : "inline-flex min-h-9 items-center gap-1 rounded-xl border border-border bg-card px-3.5 py-1.5 text-xs font-semibold text-primary tabular-nums transition-colors hover:border-primary hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px motion-reduce:transform-none motion-reduce:transition-none"
+                }
+              >
+                <span>{item.label}</span>
+                {item.flightsCount > 0 ? (
+                  <span
+                    className={
+                      item.isActive
+                        ? "font-mono text-primary-foreground/85 tabular-nums"
+                        : "font-mono text-muted-foreground tabular-nums"
+                    }
+                  >
+                    ({item.flightsCount})
+                  </span>
+                ) : null}
+              </Link>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
             {facet.kind === "duration" &&
             isNationalUmrahDurationSlug(facet.slug) ? (
               <Link
                 href={`/umrah-packages/${facet.slug}`}
-                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-border bg-card px-4 py-2.5 text-xs font-semibold whitespace-nowrap text-primary transition-colors hover:border-primary hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 motion-reduce:transition-none sm:text-sm"
+                className="inline-flex min-h-9 items-center rounded-xl border border-border bg-card px-3.5 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px motion-reduce:transform-none motion-reduce:transition-none"
               >
-                <span>All Pakistan {facet.label}</span>
+                All Pakistan {facet.label}
               </Link>
             ) : null}
-          </>
-        }
-        aside={
-          <Card className="gap-3.5 rounded-2xl border border-border bg-card p-5 text-foreground shadow-2xs ring-0">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-              <div className="flex items-center gap-2">
-                <Plane
-                  className="size-4 shrink-0 text-gold-text"
+            {stats.matchingFlightsCount > 0 ? (
+              <Link
+                href={customBuilderHref}
+                rel="nofollow"
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-gold-border bg-card px-3.5 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px motion-reduce:transform-none motion-reduce:transition-none"
+              >
+                <Compass
+                  className="size-3.5 text-gold-text"
                   aria-hidden="true"
                 />
-                <span className="text-sm font-bold text-primary">
-                  {gateway.airportCode} {facet.label} Snapshot
-                </span>
-              </div>
-              <Badge
-                variant="outline"
-                className="h-auto rounded-md border-gold-border bg-secondary px-2.5 py-0.5 font-mono text-xs font-semibold text-gold-text tabular-nums"
-              >
-                {stats.matchingFlightsCount} Active
-              </Badge>
-            </div>
+                <span>Custom {facet.plannerNights}N Quote</span>
+                <ArrowRight className="size-3.5" aria-hidden="true" />
+              </Link>
+            ) : null}
+          </div>
+        </nav>
 
-            <dl className="grid grid-cols-2 gap-3 text-xs">
-              <div className="flex min-w-0 flex-col gap-0.5 rounded-xl bg-secondary/65 p-3">
-                <dt className="font-semibold text-muted-foreground">
-                  Starting Quad Fare
-                </dt>
-                <dd className="flex flex-col gap-0.5">
-                  <span className="font-mono text-base font-bold text-primary tabular-nums">
-                    {stats.lowestQuadPkr !== null && stats.lowestQuadPkr > 0
-                      ? formatPkr(stats.lowestQuadPkr)
-                      : "Live PKR Quote"}
-                  </span>
-                  <span className="text-xs leading-snug text-muted-foreground">
-                    Lowest fare across matching hotels &middot; varies by
-                    distance
-                  </span>
-                </dd>
-              </div>
-              <div className="flex min-w-0 flex-col gap-0.5 rounded-xl bg-secondary/65 p-3">
-                <dt className="font-semibold text-muted-foreground">
-                  Closest Haram Stay
-                </dt>
-                <dd className="flex flex-col gap-0.5">
-                  <span className="font-mono text-base font-bold text-primary tabular-nums">
-                    {stats.closestMakkahMeters !== null
-                      ? `${stats.closestMakkahMeters} m`
-                      : "Verified Hotels"}
-                  </span>
-                  <span className="text-xs leading-snug text-muted-foreground">
-                    Closest hotel on this route &middot; priced separately
-                  </span>
-                </dd>
-              </div>
-              <div className="col-span-2 flex flex-col gap-0.5 rounded-xl bg-secondary/45 p-3">
-                <dt className="font-semibold text-muted-foreground">
-                  Recommended Makkah / Madinah Split
-                </dt>
-                <dd className="font-semibold text-foreground">
-                  {data.nightSplitSummary}
-                </dd>
-              </div>
-            </dl>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs">
-              <span className="text-muted-foreground">
-                {stats.matchingCombinationsCount > 0
-                  ? `${stats.matchingCombinationsCount.toLocaleString()} hotel combinations`
-                  : "Askari 10 Lahore Concierge"}
-              </span>
-              <a
-                href={primaryTelHref}
-                className="inline-flex min-h-6 items-center gap-1.5 font-mono font-bold text-primary tabular-nums underline decoration-gold-text/60 underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85"
-              >
-                <Phone className="size-3.5 text-gold-text" aria-hidden="true" />
-                <span>{primaryPhoneDisplay}</span>
-              </a>
-            </div>
-          </Card>
-        }
-      />
-
-      <div className="mx-auto flex w-full max-w-7xl flex-col gap-10 px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
-        {/* 1. Live Interactive Flight-Matrix Board OR Custom Fallback */}
-        <section id="facet-live-board" aria-label="Filtered departure schedule">
+        {/* Results-First Live Board OR Flexible Daily-Departure Showcase */}
+        <section
+          id="facet-live-board"
+          aria-label={
+            stats.matchingFlightsCount > 0
+              ? `Filtered departure schedule from ${gateway.cityName}`
+              : `Flexible ${facet.label} Umrah package configurator from ${gateway.cityName}`
+          }
+        >
           {stats.matchingFlightsCount > 0 ? (
             <UmrahFlightBoard
               initialBoard={data.boardData}
@@ -276,255 +338,232 @@ export function UmrahFacetSpokeView({
               lockedGatewayCode={gateway.airportCode}
               lockedGatewayName={gateway.cityName}
               basePath={data.canonicalPath}
+              lockedDurations={
+                data.boardFilters.durations.length > 0
+                  ? data.boardFilters.durations
+                  : undefined
+              }
             />
           ) : (
-            <Card className="gap-5 rounded-2xl border border-gold-border bg-secondary/50 p-6 shadow-2xs ring-0 sm:p-8">
-              <div className="flex flex-col gap-2">
-                <h2 className="text-2xl font-bold tracking-[-0.02em] text-primary">
-                  Custom {facet.label} Umrah Departure from {gateway.cityName} (
-                  {gateway.airportCode})
-                </h2>
-                <p className="max-w-3xl text-sm leading-relaxed text-muted-foreground">
-                  No pre-allotted fixed airline group block is open for{" "}
-                  {facet.label} from {gateway.cityName} ({gateway.airportCode})
-                  right now. Use our prefilled Custom Umrah Builder locked to{" "}
-                  {gateway.airportName} ({gateway.airportCode}) for{" "}
-                  {facet.plannerNights} nights to request exact flight dates,
-                  Makkah &amp; Madinah courtyard hotels, and Saudi Umrah e-visas
-                  at live PKR rates.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <div className="flex flex-col gap-1.5 rounded-xl border border-border bg-card p-4">
-                  <p className="text-xs font-bold text-primary">
-                    Night Split &amp; Entry Lock
-                  </p>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    {data.nightSplitSummary}. Makkah-first bookings from{" "}
-                    {gateway.airportCode} enter via Jeddah (JED), while
-                    Madinah-first routes arrive at MED.
-                  </p>
-                </div>
-                <div className="flex flex-col gap-1.5 rounded-xl border border-border bg-card p-4">
-                  <p className="text-xs font-bold text-primary">
-                    Saudi E-Visa &amp; Rate Transparency
-                  </p>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    {data.visaGuidance}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3">
-                <Link
-                  href={customBuilderHref}
-                  rel="nofollow"
-                  className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-xs font-bold text-primary-foreground transition-colors hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 motion-reduce:transition-none sm:text-sm"
-                >
-                  <Compass className="size-4" aria-hidden="true" />
-                  <span>
-                    Build {facet.plannerNights}-Night {gateway.airportCode}{" "}
-                    Custom Plan
-                  </span>
-                  <ArrowRight className="size-4" aria-hidden="true" />
-                </Link>
-                <Link
-                  href={`/umrah-packages/from-${gateway.slug}`}
-                  className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 motion-reduce:transition-none sm:text-sm"
-                >
-                  <span>View All {gateway.cityName} Departures</span>
-                </Link>
-              </div>
-            </Card>
+            <FlexibleDurationShowcase
+              durationLabel={facet.label}
+              plannerNights={facet.plannerNights}
+              makkahNights={makkahNights}
+              madinahNights={madinahNights}
+              lockedGateway={{
+                airportCode: gateway.airportCode,
+                cityName: gateway.cityName,
+              }}
+              makkahHotels={makkahHotels}
+              madinahHotels={madinahHotels}
+              agencyWhatsapp={company.primaryWhatsapp}
+            />
           )}
         </section>
 
-        {/* 2. Below-the-fold Persuade Editorial & Carrier Matrix */}
+        {/* Below-the-Fold Trip/Airline Summary, FAQs & Related Links */}
         <HaramainSectionReveal>
           <div className="flex flex-col gap-8">
-            {/* Airline Comparison Table when carriers exist */}
-            {data.airlineBreakdown.length > 0 ? (
-              <section aria-labelledby="facet-airlines-heading">
-                <Card className="gap-0 rounded-2xl border border-border py-0 shadow-2xs ring-0">
-                  <div className="border-b border-border px-5 py-4 sm:px-6">
-                    <h2
-                      id="facet-airlines-heading"
-                      className="text-xl font-bold tracking-[-0.02em] text-primary"
+            {/* Compact 2-Column Trip & Airline Summary */}
+            <section
+              aria-label={`${gateway.cityName} ${facet.label} trip guide and airline options`}
+              className="grid grid-cols-1 gap-6 border-t border-border pt-8 lg:grid-cols-12"
+            >
+              <div className="flex min-w-0 flex-col rounded-2xl border border-border bg-card p-6 lg:col-span-7">
+                <h2 className="font-heading text-lg font-bold tracking-[-0.02em] text-primary sm:text-xl">
+                  {gateway.cityName} ({gateway.airportCode}) {facet.label} Trip
+                  Guide
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                  {data.gatewayBriefing}
+                </p>
+                <div className="mt-2 divide-y divide-border">
+                  {data.editorialSections.map((section) => (
+                    <div
+                      key={section.heading}
+                      className="flex flex-col gap-1.5 py-4 first:pt-3 last:pb-0"
                     >
-                      Carriers Operating {facet.label} Departures From{" "}
-                      {gateway.cityName} ({gateway.airportCode})
-                    </h2>
-                    <p className="mt-1 text-xs text-muted-foreground sm:text-sm">
-                      Lowest published Quad-occupancy PKR fares per adult bed
-                      across active {gateway.airportCode} inventory.
-                    </p>
-                  </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-primary sm:text-base">
+                          {section.heading}
+                        </h3>
+                        <span className="shrink-0 rounded-md border border-gold-border bg-secondary px-2.5 py-0.5 text-xs font-semibold text-gold-text">
+                          {section.badge}
+                        </span>
+                      </div>
+                      <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                        {section.body}
+                      </p>
+                    </div>
+                  ))}
+                  {stats.matchingFlightsCount > 0 ? (
+                    <div className="flex flex-col gap-1.5 py-4 last:pb-0">
+                      <h3 className="text-sm font-bold text-primary sm:text-base">
+                        Price and Distance Notes
+                      </h3>
+                      <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                        Lowest fare across matching hotels varies by walking
+                        distance and room sharing.{" "}
+                        {stats.closestMakkahMeters !== null
+                          ? `Closest hotel on this route sits ${stats.closestMakkahMeters} m from Masjid al-Haram and is priced separately by room category.`
+                          : "Closest hotel on this route is priced separately by room category and shuttle tier."}
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
 
-                  <ResponsiveDataTable
-                    className="md:min-w-[540px]"
-                    caption={`Airlines operating ${facet.label} Umrah packages from ${gateway.cityName} (${gateway.airportCode})`}
-                  >
-                    <ResponsiveTableHeader>
-                      <ResponsiveTableRow className="border-border hover:bg-secondary">
-                        <ResponsiveTableHead className="md:px-5">
-                          Airline Carrier
-                        </ResponsiveTableHead>
-                        <ResponsiveTableHead>
-                          Matching Departures
-                        </ResponsiveTableHead>
-                        <ResponsiveTableHead align="right" className="md:px-5">
-                          Starting Quad Fare
-                        </ResponsiveTableHead>
-                      </ResponsiveTableRow>
-                    </ResponsiveTableHeader>
-                    <ResponsiveTableBody>
+              <div className="flex min-w-0 flex-col justify-between gap-5 rounded-2xl border border-border bg-card p-6 lg:col-span-5">
+                {data.airlineBreakdown.length > 0 ? (
+                  <div className="flex flex-col gap-3">
+                    <div>
+                      <h2 className="font-heading text-lg font-bold tracking-[-0.02em] text-primary sm:text-xl">
+                        Airlines Operating {facet.label} Flights
+                      </h2>
+                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                        Starting adult PKR fare per carrier across active
+                        departures.
+                      </p>
+                    </div>
+                    <ul className="divide-y divide-border">
                       {data.airlineBreakdown.map((row) => (
-                        <ResponsiveTableRow
+                        <li
                           key={`${row.airlineName}-${row.airlineIata ?? ""}`}
-                          className="border-border hover:bg-secondary/40"
+                          className="flex items-center justify-between gap-3 py-3 first:pt-2 last:pb-0"
                         >
-                          <ResponsiveDataCell isRowHeader className="md:px-5">
-                            <div className="flex items-center gap-2.5">
-                              <AirlineLogo
-                                iataCode={row.airlineIata}
-                                airlineName={row.airlineName}
-                                size="sm"
-                              />
-                              <span className="font-semibold text-foreground">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <AirlineLogo
+                              iataCode={row.airlineIata}
+                              airlineName={row.airlineName}
+                              size="sm"
+                            />
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-semibold text-foreground">
                                 {row.airlineName}
-                              </span>
+                                {row.airlineIata ? ` (${row.airlineIata})` : ""}
+                              </p>
+                              <p className="text-xs text-muted-foreground tabular-nums">
+                                {row.flightsCount} flight
+                                {row.flightsCount === 1 ? "" : "s"}
+                              </p>
                             </div>
-                          </ResponsiveDataCell>
-                          <ResponsiveDataCell
-                            label="Matching Departures"
-                            mobileLayout="inline"
-                            valueClassName="font-mono text-muted-foreground tabular-nums"
-                          >
-                            {row.flightsCount} batch
-                            {row.flightsCount === 1 ? "" : "es"}
-                          </ResponsiveDataCell>
-                          <ResponsiveDataCell
-                            label="Starting Quad Fare"
-                            mobileLayout="inline"
-                            align="right"
-                            className="md:px-5"
-                            valueClassName="font-mono font-bold text-primary tabular-nums"
-                          >
+                          </div>
+                          <span className="shrink-0 font-mono text-sm font-bold text-primary tabular-nums">
                             {row.lowestPkr !== null && row.lowestPkr > 0
                               ? formatPkr(row.lowestPkr)
                               : "On Request"}
-                          </ResponsiveDataCell>
-                        </ResponsiveTableRow>
+                          </span>
+                        </li>
                       ))}
-                    </ResponsiveTableBody>
-                  </ResponsiveDataTable>
-                </Card>
-              </section>
-            ) : null}
-
-            {/* 3 Facet-Specific Editorial Columns (Heading BEFORE Badge per Gate 54) */}
-            <section
-              aria-labelledby="facet-planning-guide-heading"
-              className="flex flex-col gap-5"
-            >
-              <div className="flex flex-col gap-2">
-                <h2
-                  id="facet-planning-guide-heading"
-                  className="text-2xl font-bold tracking-[-0.02em] text-foreground"
-                >
-                  {gateway.cityName} ({gateway.airportCode}) {facet.label}{" "}
-                  Itinerary &amp; Miqat Guide
-                </h2>
-                <p className="max-w-4xl text-sm leading-relaxed text-muted-foreground">
-                  {data.gatewayBriefing}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
-                {data.editorialSections.map((section) => (
-                  <Card
-                    key={section.heading}
-                    className="min-w-0 gap-2.5 rounded-2xl border border-border p-5 shadow-2xs ring-0"
-                  >
-                    <h3 className="text-base font-bold text-primary">
-                      {section.heading}
-                    </h3>
-                    <Badge
-                      variant="outline"
-                      className="h-auto self-start border-gold-border bg-secondary px-2.5 py-0.5 text-xs font-semibold text-gold-text"
-                    >
-                      {section.badge}
-                    </Badge>
-                    <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
-                      {section.body}
-                    </p>
-                  </Card>
-                ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    <div>
+                      <h2 className="font-heading text-lg font-bold tracking-[-0.02em] text-primary sm:text-xl">
+                        Daily Airlines &amp; Direct Desk
+                      </h2>
+                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                        Flexible {facet.label.toLowerCase()} bookings fly daily
+                        on commercial schedules.
+                      </p>
+                    </div>
+                    <div className="divide-y divide-border">
+                      <div className="flex flex-col gap-1 py-3 first:pt-2">
+                        <h3 className="text-sm font-bold text-primary">
+                          Full-Service &amp; Direct Airlines
+                        </h3>
+                        <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                          Daily departures on Saudia (SV), PIA (PK), Flynas
+                          (XY), Emirates (EK), and Qatar Airways (QR).
+                        </p>
+                      </div>
+                      <div className="flex flex-col gap-1 py-3">
+                        <h3 className="text-sm font-bold text-primary">
+                          Jeddah-In, Madinah-Out Routing
+                        </h3>
+                        <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                          Land in Jeddah (JED) for Makkah first and fly home
+                          from Madinah (MED) to skip the 5-hour return highway
+                          drive.
+                        </p>
+                      </div>
+                      <div className="flex flex-col gap-2 pt-3">
+                        <h3 className="text-sm font-bold text-primary">
+                          Askari 10 Lahore Desk
+                        </h3>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs sm:text-sm">
+                          <a
+                            href={primaryTelHref}
+                            data-call-surface={`facet_${gateway.slug}_${facet.slug}`}
+                            className="inline-flex min-h-8 items-center gap-1.5 font-mono font-bold text-primary tabular-nums underline decoration-gold-text/60 underline-offset-4 transition-colors hover:text-gold-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85"
+                          >
+                            <Phone
+                              className="size-3.5 text-gold-text"
+                              aria-hidden="true"
+                            />
+                            <span>{primaryPhoneDisplay}</span>
+                          </a>
+                          <Link
+                            href="/umrah-packages"
+                            className="inline-flex min-h-8 items-center gap-1 font-semibold text-primary underline decoration-border underline-offset-4 transition-colors hover:decoration-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85"
+                          >
+                            <span>Browse all group durations</span>
+                            <ArrowRight
+                              className="size-3.5"
+                              aria-hidden="true"
+                            />
+                          </Link>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </section>
 
-            {/* 1:1 Visible FAQs matching FAQPage JSON-LD */}
-            <section aria-labelledby="facet-faqs-heading">
-              <Card className="gap-5 rounded-2xl border border-border px-6 py-6 shadow-2xs ring-0 sm:px-8 sm:py-8">
-                <div className="flex items-start gap-2">
-                  <HelpCircle
-                    className="mt-1 size-5 shrink-0 text-gold-text"
-                    aria-hidden="true"
-                  />
+            {/* Unified 2-Column FAQs matching FAQPage JSON-LD 1:1 */}
+            <section
+              aria-labelledby="facet-faqs-heading"
+              className="border-t border-border pt-8"
+            >
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-10">
+                <div className="flex flex-col gap-2 lg:col-span-4">
                   <h2
                     id="facet-faqs-heading"
-                    className="text-2xl font-bold tracking-[-0.02em] text-foreground"
+                    className="font-heading text-xl font-bold tracking-[-0.02em] text-primary sm:text-2xl"
                   >
-                    Frequently Asked Questions: {facet.label} Umrah From{" "}
-                    {gateway.cityName} ({gateway.airportCode})
+                    {facet.label} Umrah FAQs from {gateway.cityName}
                   </h2>
+                  <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                    Answers on {gateway.airportCode} departures, room-sharing
+                    PKR fares, Makkah and Madinah night splits, and Saudi e-visa
+                    rules.
+                  </p>
                 </div>
-
-                <dl className="divide-y divide-border">
-                  {data.faqs.map((faq) => (
-                    <div
-                      key={faq.question}
-                      className="flex flex-col gap-1.5 py-4 first:pt-0 last:pb-0"
-                    >
-                      <dt className="text-sm font-bold text-primary sm:text-base">
-                        {faq.question}
-                      </dt>
-                      <dd className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
-                        {faq.answer}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              </Card>
+                <div className="min-w-0 lg:col-span-8">
+                  <FaqAccordionClient
+                    faqs={data.faqs.map((faq, idx) => ({
+                      id: `facet-${gateway.slug}-${facet.slug}-faq-${idx}`,
+                      question: faq.question,
+                      answer: faq.answer,
+                    }))}
+                  />
+                </div>
+              </div>
             </section>
 
-            {/* Sibling Facets & Gateway Navigation */}
-            <footer>
-              <Card className="gap-5 rounded-2xl border border-border px-6 py-6 shadow-2xs ring-0 sm:px-8">
+            {/* Clean Related Haramain Links Strip */}
+            <footer className="border-t border-border pt-8">
+              <div className="flex flex-col gap-5 rounded-2xl border border-border bg-card p-6">
                 <div className="flex flex-col justify-between gap-3 border-b border-border pb-4 sm:flex-row sm:items-center">
-                  <div className="flex flex-col gap-1">
-                    <h2 className="text-lg font-bold tracking-[-0.02em] text-foreground">
-                      Explore Other {gateway.cityName} ({gateway.airportCode}){" "}
-                      Umrah Durations, Months &amp; Hotel Tiers
-                    </h2>
-                    <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
-                      <ShieldCheck
-                        className="mt-0.5 size-3.5 shrink-0 text-gold-text"
-                        aria-hidden="true"
-                      />
-                      <span className="min-w-0">
-                        Al Ramlah Travels (
-                        <ArabicText>{BRAND_ARABIC_NAME}</ArabicText>
-                        ), canonical reference:{" "}
-                        <span className="font-mono">{CANONICAL_ORIGIN}</span>
-                      </span>
-                    </p>
-                  </div>
-
+                  <h2 className="font-heading text-lg font-bold tracking-[-0.02em] text-foreground">
+                    More {gateway.cityName} ({gateway.airportCode}) Umrah
+                    Options &amp; Related Guides
+                  </h2>
                   <Link
                     href={`/umrah-packages/from-${gateway.slug}`}
-                    className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 motion-reduce:transition-none"
+                    className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px motion-reduce:transform-none motion-reduce:transition-none"
                   >
                     <span>All {gateway.cityName} Packages</span>
                     <ArrowRight className="size-3.5" aria-hidden="true" />
@@ -535,7 +574,7 @@ export function UmrahFacetSpokeView({
                   aria-label={`${gateway.cityName} Umrah facet navigation`}
                   className="flex flex-col gap-4"
                 >
-                  {durationSiblings.length > 0 ? (
+                  {facet.kind !== "duration" && durationSiblings.length > 0 ? (
                     <div className="flex flex-col gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
                         <Calendar
@@ -549,7 +588,7 @@ export function UmrahFacetSpokeView({
                           <Link
                             key={link.slug}
                             href={link.href}
-                            className="inline-flex min-h-8 items-center rounded-xl border border-border bg-secondary px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
+                            className="inline-flex min-h-8 items-center rounded-xl border border-border bg-secondary px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px motion-reduce:transform-none motion-reduce:transition-none"
                           >
                             {link.anchorText}
                           </Link>
@@ -558,7 +597,7 @@ export function UmrahFacetSpokeView({
                     </div>
                   ) : null}
 
-                  {tierSiblings.length > 0 ? (
+                  {facet.kind !== "tier" && tierSiblings.length > 0 ? (
                     <div className="flex flex-col gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
                         <Building2
@@ -572,7 +611,7 @@ export function UmrahFacetSpokeView({
                           <Link
                             key={link.slug}
                             href={link.href}
-                            className="inline-flex min-h-8 items-center rounded-xl border border-border bg-secondary px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
+                            className="inline-flex min-h-8 items-center rounded-xl border border-border bg-secondary px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px motion-reduce:transform-none motion-reduce:transition-none"
                           >
                             {link.anchorText}
                           </Link>
@@ -581,7 +620,7 @@ export function UmrahFacetSpokeView({
                     </div>
                   ) : null}
 
-                  {monthSiblings.length > 0 ? (
+                  {facet.kind !== "month" && monthSiblings.length > 0 ? (
                     <div className="flex flex-col gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
                         <Calendar
@@ -595,7 +634,7 @@ export function UmrahFacetSpokeView({
                           <Link
                             key={link.slug}
                             href={link.href}
-                            className="inline-flex min-h-8 items-center rounded-xl border border-gold-border bg-accent/45 px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
+                            className="inline-flex min-h-8 items-center rounded-xl border border-gold-border bg-accent/45 px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px motion-reduce:transform-none motion-reduce:transition-none"
                           >
                             {link.anchorText}
                           </Link>
@@ -607,43 +646,44 @@ export function UmrahFacetSpokeView({
                   <div className="flex flex-wrap gap-2 border-t border-border pt-4">
                     <Link
                       href="/umrah-packages"
-                      className="inline-flex min-h-8 items-center rounded-xl border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
+                      className="inline-flex min-h-8 items-center rounded-xl border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px motion-reduce:transform-none motion-reduce:transition-none"
                     >
                       All Pakistan Umrah Packages
                     </Link>
                     <Link
                       href={`/group-tickets/${gateway.slug}-to-jeddah`}
-                      className="inline-flex min-h-8 items-center rounded-xl border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
+                      className="inline-flex min-h-8 items-center rounded-xl border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px motion-reduce:transform-none motion-reduce:transition-none"
                     >
                       {gateway.cityName} to Jeddah Group Air Tickets
                     </Link>
                     <Link
                       href="/hotels/makkah"
-                      className="inline-flex min-h-8 items-center rounded-xl border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
+                      className="inline-flex min-h-8 items-center rounded-xl border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px motion-reduce:transform-none motion-reduce:transition-none"
                     >
                       Makkah Haram Hotels
                     </Link>
                     <Link
                       href="/hotels/madinah"
-                      className="inline-flex min-h-8 items-center rounded-xl border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
+                      className="inline-flex min-h-8 items-center rounded-xl border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px motion-reduce:transform-none motion-reduce:transition-none"
                     >
                       Madinah Markaziyah Hotels
                     </Link>
                     <Link
                       href="/umrah-visa"
-                      className="inline-flex min-h-8 items-center rounded-xl border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
+                      className="inline-flex min-h-8 items-center rounded-xl border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px motion-reduce:transform-none motion-reduce:transition-none"
                     >
                       Saudi Umrah Visa PKR Rates
                     </Link>
                     <Link
                       href="/custom-umrah"
-                      className="inline-flex min-h-8 items-center rounded-xl border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
+                      rel="nofollow"
+                      className="inline-flex min-h-8 items-center rounded-xl border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px motion-reduce:transform-none motion-reduce:transition-none"
                     >
-                      Custom 5-Pillar Umrah
+                      Custom Umrah Builder
                     </Link>
                   </div>
                 </nav>
-              </Card>
+              </div>
             </footer>
           </div>
         </HaramainSectionReveal>

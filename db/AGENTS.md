@@ -2,15 +2,15 @@
 
 ## Overview
 
-Dual-driver PostgreSQL 16 data layer (`db/index.ts`), Drizzle ORM definitions (`37` `pgTable` tables, `43` `pgEnum` enums, `31` SQL `check()` constraints across `db/schema/`), ordered SQL migrations (`drizzle/`), idempotent bootstrap seeding (`seed.ts`), and hermetic audit DB guards.
+Dual-driver PostgreSQL 16 data layer (`db/index.ts`), Drizzle ORM definitions (`39` `pgTable` tables, `46` `pgEnum` enums, `41` SQL `check()` constraints across `db/schema/`), ordered SQL migrations (`drizzle/`), idempotent bootstrap seeding (`seed.ts`), and hermetic audit DB guards.
 
 ## Key files
 
 | File | Owns |
 |---|---|
 | [index.ts](./index.ts) | `db`, `createDatabaseClient()`, `isNeonServerlessUrl()`, `withTransaction()` |
-| [migrate.ts](./migrate.ts) & [seed.ts](./seed.ts) | Dual-driver migration runner & idempotent initial data bootstrap (`upsky`, `saer`, `tfc`, `jinnah` + `group_tickets`) |
-| [schema/index.ts](./schema/index.ts) | Barrel exporting all schema modules (`37` tables, `43` enums, `31` checks) |
+| [migrate.ts](./migrate.ts) & [seed.ts](./seed.ts) | Dual-driver migration runner & idempotent initial data bootstrap (`upsky`, `saer`, `tfc`, `jinnah`, `rahimia` + `12` Rahimia `HotelOid` aliases + `group_tickets`) |
+| [schema/index.ts](./schema/index.ts) | Barrel exporting all schema modules (`39` tables, `46` enums, `41` checks) |
 | [schema/applications.ts](./schema/applications.ts) | `applications` (direct financials + `groupTicketId` + `varchar(160)` `selected_hotel_option_code`), hotel stays, transport segments, `application_payments`, `application_travellers`, `application_documents` |
 | [schema/audit-logs.ts](./schema/audit-logs.ts) | Immutable `audit_logs` & Postgres-backed `rate_limit_buckets` |
 | [schema/packages.ts](./schema/packages.ts) | `group_packages` (`packageMode`, `quint`, `net_*`), `group_departures` (`closedReason`), `group_tickets` (`closedReason`), `hajj_packages` |
@@ -24,6 +24,8 @@ Dual-driver PostgreSQL 16 data layer (`db/index.ts`), Drizzle ORM definitions (`
 | [0010_studio_curation_vendor_seats_and_social_locks.sql](../drizzle/0010_studio_curation_vendor_seats_and_social_locks.sql) | Adds `is_curated_in_studio`, `has_custom_markup`, `vendor_reported_seats`, and `scheduled_posts.claimed_at`/`retry_count` (`Spec 0036`) |
 | [0012_add_jinnah_vendor_adapter.sql](../drizzle/0012_add_jinnah_vendor_adapter.sql) | Adds `'jinnah_mcp'` to `vendor_adapter` (`Spec 0045`) |
 | [0013_platform_hardening_canonical_hotels_and_vendor_rates.sql](../drizzle/0013_platform_hardening_canonical_hotels_and_vendor_rates.sql) | Adds `hotel_aliases`, `vendor_catalog_rates`, `commission_deduction_pkr`, `inventory_closed_reason`, nullable hotel ratings/distances, `removed_upstream`, widened `selected_hotel_option_code`, and `ON DELETE RESTRICT` FKs (`Spec 0046`) |
+| [0014_sync_data_integrity_snapshots_and_pricing_safety.sql](../drizzle/0014_sync_data_integrity_snapshots_and_pricing_safety.sql) | Adds `'rahimia_mcp'`, `'quarantined'`, `supplier_tier`/`vendor_price_basis`/`inventory_visibility_mode`, `group_packages.upstream_source`/`lock_retail_prices`/`lock_curated_hotels`/`stay_legs_json`, `applications.inquiry_snapshot_json`/`children_without_bed`, `vendor_sync_runs`, `vendor_sync_settings`, and `agency_settings.inventory_revision` (`Spec 0062`) |
+| [0015_rahimia_five_vendor_and_hotel_integrity.sql](../drizzle/0015_rahimia_five_vendor_and_hotel_integrity.sql) | Defaults `hotels.is_verified` to `false`; adds `uq_hotel_aliases_supplier_vendor_ref`, `idx_vendor_sync_runs_run_supplier_phase`, `chk_vendor_sync_settings_drop_ratio_bounds`, `idx_vsi_supplier_status_kind_upstream`, and `idx_vsi_published_departure` (`Spec 0065`) |
 | [_guard.ts](../scripts/_guard.ts) & [audit-guard.ts](../tests/helpers/audit-guard.ts) | Host allowlist blocking live `neon.tech` during seeds, scripts & tests |
 
 ## Commands (run inside `web/`)
@@ -61,3 +63,4 @@ npm run db:backup     # Logical backup helper
 - [Spec 0036 · Slice D Studio, Multi-Vendor MCP Sync, Admin Desk & Durable Jobs](../docs/specs/0036-slice-d-studio-vendor-sync-desk-and-jobs.md)
 - [Spec 0045 · Jinnah Travels Public API MCP & Fourth-Vendor Drip Sync Integration](../docs/specs/0045-jinnah-travels-mcp-and-fourth-vendor-drip-sync.md)
 - [Spec 0046 · Platform Core Hardening, Reconciliation, Booking Fidelity & Canonical Hotels](../docs/specs/0046-platform-core-reconciliation-booking-and-canonical-hotels.md)
+- [Spec 0062 · Sync Data Integrity, Immutable Inquiry Snapshots & Pricing Safety](../docs/specs/0062-sync-data-integrity-immutable-snapshots-and-pricing-safety.md)

@@ -1,6 +1,6 @@
 import * as React from "react"
 import { redirect } from "next/navigation"
-import { asc, eq } from "drizzle-orm"
+import { asc, desc, eq } from "drizzle-orm"
 import { db } from "@/db"
 import {
   hotels,
@@ -13,13 +13,17 @@ import {
   departureCities,
   hajjPackages,
   suppliers,
+  vendorCatalogRates,
   heroSlides,
   testimonials,
   faqs,
   agencySettings,
 } from "@/db/schema"
 import { requireAdminPageSession } from "@/lib/auth-guard"
-import { CatalogHubClient } from "@/components/admin/hubs/catalog-hub-client"
+import {
+  CatalogHubClient,
+  type WholesaleBenchmarkRecord,
+} from "@/components/admin/hubs/catalog-hub-client"
 import type { VisaRateData } from "@/components/admin/catalog/visa-client"
 
 export const metadata = {
@@ -64,6 +68,7 @@ export default async function AdminCatalogPage({
     allCities,
     allHajjPackages,
     allSuppliers,
+    wholesaleBenchmarksRaw,
     allSlides,
     allReviews,
     allFaqs,
@@ -98,6 +103,34 @@ export default async function AdminCatalogPage({
       .orderBy(asc(hajjPackages.sortOrder), asc(hajjPackages.createdAt)),
     isSuperAdmin
       ? db.select().from(suppliers).orderBy(asc(suppliers.name))
+      : Promise.resolve([]),
+    isSuperAdmin
+      ? db
+          .select({
+            id: vendorCatalogRates.id,
+            supplierId: vendorCatalogRates.supplierId,
+            supplierName: suppliers.name,
+            supplierCodePrefix: suppliers.codePrefix,
+            vendorAdapter: suppliers.vendorAdapter,
+            rateKind: vendorCatalogRates.rateKind,
+            vendorRef: vendorCatalogRates.vendorRef,
+            hotelId: vendorCatalogRates.hotelId,
+            hotelName: hotels.name,
+            hotelCity: hotels.city,
+            city: vendorCatalogRates.city,
+            title: vendorCatalogRates.title,
+            routeOrVehicle: vendorCatalogRates.routeOrVehicle,
+            primaryNetPkr: vendorCatalogRates.primaryNetPkr,
+            secondaryNetPkr: vendorCatalogRates.secondaryNetPkr,
+            tertiaryNetPkr: vendorCatalogRates.tertiaryNetPkr,
+            includesTransport: vendorCatalogRates.includesTransport,
+            lastSyncedAt: vendorCatalogRates.lastSyncedAt,
+          })
+          .from(vendorCatalogRates)
+          .innerJoin(suppliers, eq(vendorCatalogRates.supplierId, suppliers.id))
+          .leftJoin(hotels, eq(vendorCatalogRates.hotelId, hotels.id))
+          .orderBy(desc(vendorCatalogRates.lastSyncedAt))
+          .limit(500)
       : Promise.resolve([]),
     db
       .select()
@@ -164,6 +197,13 @@ export default async function AdminCatalogPage({
     updatedAt: rate.updatedAt,
   }))
 
+  const wholesaleBenchmarks: WholesaleBenchmarkRecord[] = isSuperAdmin
+    ? wholesaleBenchmarksRaw.map((row) => ({
+        ...row,
+        lastSyncedAt: row.lastSyncedAt.toISOString(),
+      }))
+    : []
+
   return (
     <CatalogHubClient
       initialTab={activeTab}
@@ -178,6 +218,7 @@ export default async function AdminCatalogPage({
       departureCities={allCities}
       hajjPackages={allHajjPackages}
       suppliers={allSuppliers}
+      wholesaleBenchmarks={wholesaleBenchmarks}
       heroSlides={allSlides}
       testimonials={allReviews}
       faqs={allFaqs}

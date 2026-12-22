@@ -1,6 +1,5 @@
 import * as React from "react"
 import Link from "next/link"
-import type * as schema from "@/db/schema"
 import type { CustomJourneyBuilderProps } from "@/components/planner/custom-journey-builder"
 import {
   ResponsiveDataCell,
@@ -13,8 +12,11 @@ import {
 import type {
   PublicHotelDto,
   PublicVehicleDto,
+  PublicVisaRateDto,
   PublicZiyaratDto,
 } from "@/lib/seo/public-queries"
+
+export type { PublicVisaRateDto }
 
 export interface SanitizedVisaRateInput {
   id: string
@@ -22,12 +24,6 @@ export interface SanitizedVisaRateInput {
   label: string
   maxDays: number
   pricePkr: number
-  priceSar: number
-  withoutMasarPriceSar: number
-  withMasar10DaysSar: number
-  withMasar15DaysSar: number
-  withMasar21DaysSar: number
-  withMasar28DaysSar: number
   notes: string | null
   updatedAt: Date
 }
@@ -87,7 +83,7 @@ export interface RawHomeCatalogInput<
 }
 
 export interface SanitizedHomePlannerCatalog {
-  visaRates: CustomJourneyBuilderProps["visaRates"]
+  visaRates: PublicVisaRateDto[]
   hotels: CustomJourneyBuilderProps["hotels"]
   vehicles: CustomJourneyBuilderProps["vehicles"]
   transportSectors: CustomJourneyBuilderProps["transportSectors"]
@@ -97,11 +93,13 @@ export interface SanitizedHomePlannerCatalog {
 }
 
 /**
- * Projects strictly public-safe fields for `CustomJourneyBuilder` on `/` (`SEO-002`, `SEO-023`).
- * Explicitly omits wholesale supplier SAR columns (`sharingPriceSar`, `roomPriceSar`, `quadPriceSar`,
- * `triplePriceSar`, `doublePriceSar`, `breakfastPriceSarPerPax`, `lunchPriceSarPerPax`, `dinnerPriceSarPerPax`,
- * `fullBoardPriceSarPerPax`, `defaultRateSar`, `ziyaratRateSar`, `sharedBusRateSarPerPax`, `terminalParkingFeeSar`)
- * and staff audit columns (`updatedByUserId`) so they are never serialized into RSC Flight HTML.
+ * Projects strictly public-safe fields for `CustomJourneyBuilder` (`SEO-002`, `SEO-023`, `CONST-SEO-03`, `PUB-05`).
+ * Explicitly omits wholesale supplier SAR columns (`priceSar`, `withoutMasarPriceSar`, `withMasar10DaysSar`,
+ * `withMasar15DaysSar`, `withMasar21DaysSar`, `withMasar28DaysSar`, `sharingPriceSar`, `roomPriceSar`,
+ * `quadPriceSar`, `triplePriceSar`, `doublePriceSar`, `breakfastPriceSarPerPax`, `lunchPriceSarPerPax`,
+ * `dinnerPriceSarPerPax`, `fullBoardPriceSarPerPax`, `defaultRateSar`, `ziyaratRateSar`,
+ * `sharedBusRateSarPerPax`, `terminalParkingFeeSar`) and staff audit columns (`updatedByUserId`)
+ * so they are never serialized into RSC Flight HTML.
  */
 export function sanitizeHomePlannerCatalog<
   TV extends SanitizedVisaRateInput,
@@ -114,21 +112,15 @@ export function sanitizeHomePlannerCatalog<
 >(
   input: RawHomeCatalogInput<TV, TH, TVeh, TSec, TZiy, TAir, TDep>
 ): SanitizedHomePlannerCatalog {
-  const visaRates = input.visaRates.map((row) => ({
+  const visaRates: PublicVisaRateDto[] = input.visaRates.map((row) => ({
     id: row.id,
     tier: row.tier,
     label: row.label,
     maxDays: row.maxDays,
     pricePkr: row.pricePkr,
-    priceSar: row.priceSar,
-    withoutMasarPriceSar: row.withoutMasarPriceSar,
-    withMasar10DaysSar: row.withMasar10DaysSar,
-    withMasar15DaysSar: row.withMasar15DaysSar,
-    withMasar21DaysSar: row.withMasar21DaysSar,
-    withMasar28DaysSar: row.withMasar28DaysSar,
     notes: row.notes ?? null,
     updatedAt: row.updatedAt,
-  })) as unknown as (typeof schema.visaRates.$inferSelect)[]
+  }))
 
   const hotels = input.hotels
     .filter((hotel) => hotel.isVerified !== false)
@@ -172,7 +164,7 @@ export function sanitizeHomePlannerCatalog<
     description: vehicle.description ?? null,
     isActive: true,
     sortOrder: vehicle.sortOrder,
-  })) as unknown as (typeof schema.vehicles.$inferSelect)[]
+  })) as unknown as CustomJourneyBuilderProps["vehicles"]
 
   const transportSectors = input.transportSectors.map((sector) => ({
     id: sector.id,
@@ -188,7 +180,7 @@ export function sanitizeHomePlannerCatalog<
     approxDurationMinutes: sector.approxDurationMinutes ?? null,
     isActive: sector.isActive,
     sortOrder: sector.sortOrder,
-  })) as unknown as (typeof schema.transportSectors.$inferSelect)[]
+  })) as unknown as CustomJourneyBuilderProps["transportSectors"]
 
   const ziyaratPlaces = input.ziyaratPlaces.map((place) => ({
     id: place.id,
@@ -199,7 +191,7 @@ export function sanitizeHomePlannerCatalog<
     imageUrl: place.imageUrl ?? null,
     isActive: true,
     sortOrder: place.sortOrder,
-  })) as unknown as (typeof schema.ziyaratPlaces.$inferSelect)[]
+  })) as unknown as CustomJourneyBuilderProps["ziyaratPlaces"]
 
   const airlines = input.airlines.map((airline) => ({
     id: airline.id,
@@ -210,7 +202,7 @@ export function sanitizeHomePlannerCatalog<
     isConnectingAvailable: airline.isConnectingAvailable,
     isActive: airline.isActive,
     sortOrder: airline.sortOrder,
-  })) as unknown as (typeof schema.airlines.$inferSelect)[]
+  })) as unknown as CustomJourneyBuilderProps["airlines"]
 
   const departureCities = input.departureCities.map((city) => ({
     id: city.id,
@@ -219,7 +211,7 @@ export function sanitizeHomePlannerCatalog<
     airportName: city.airportName,
     isActive: city.isActive,
     sortOrder: city.sortOrder,
-  })) as unknown as (typeof schema.departureCities.$inferSelect)[]
+  })) as unknown as CustomJourneyBuilderProps["departureCities"]
 
   return {
     visaRates,

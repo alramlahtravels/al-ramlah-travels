@@ -9,9 +9,17 @@ import { db, withTransaction, type DbOrTx } from "@/db"
 import * as schema from "@/db/schema"
 import { recordAuditLog } from "@/lib/audit-log"
 import { requireAdmin } from "@/lib/auth-guard"
+import {
+  captureGroupPackageSnapshotTx,
+  captureGroupTicketSnapshotTx,
+} from "@/lib/domain/inquiry-snapshot"
 import { computeDefaultDepositRequiredPkr } from "@/lib/domain/payment-ledger"
 import { PILGRIM_DOCUMENT_TYPES } from "@/lib/domain/pilgrim-documents"
+import { getVendorSqlPrefixPattern } from "@/lib/domain/vendor-registry"
 import { parsePhoneE164 } from "@/lib/phone"
+import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
+
+const VENDOR_SQL_PREFIX_PATTERN = getVendorSqlPrefixPattern()
 
 export interface CommandLookupItem {
   id: string
@@ -286,7 +294,9 @@ export async function searchPostPackagesCommandAction(
 
   if (q.length > 0) {
     const groupPredicates = [
-      sql`${schema.groupDepartures.batchCode} ILIKE ${ilikeTerm} ESCAPE '\\'`,
+      isSuperAdmin
+        ? sql`${schema.groupDepartures.batchCode} ILIKE ${ilikeTerm} ESCAPE '\\'`
+        : sql`REGEXP_REPLACE(${schema.groupDepartures.batchCode}, '${sql.raw(VENDOR_SQL_PREFIX_PATTERN)}', 'ART-', 'i') ILIKE ${ilikeTerm} ESCAPE '\\'`,
       sql`${schema.groupPackages.title} ILIKE ${ilikeTerm} ESCAPE '\\'`,
       sql`${schema.groupPackages.slug} ILIKE ${ilikeTerm} ESCAPE '\\'`,
       sql`COALESCE(${schema.groupPackages.makkahHotelNameSnapshot}, '') ILIKE ${ilikeTerm} ESCAPE '\\'`,
@@ -345,7 +355,9 @@ export async function searchPostPackagesCommandAction(
     .where(and(...groupSearchConditions))
     .orderBy(
       q.length > 0
-        ? sql`CASE WHEN UPPER(${schema.groupDepartures.batchCode}) = UPPER(${q}) THEN 0 WHEN ${schema.groupDepartures.batchCode} ILIKE ${`${escaped}%`} ESCAPE '\\' THEN 1 ELSE 2 END`
+        ? isSuperAdmin
+          ? sql`CASE WHEN UPPER(${schema.groupDepartures.batchCode}) = UPPER(${q}) THEN 0 WHEN ${schema.groupDepartures.batchCode} ILIKE ${`${escaped}%`} ESCAPE '\\' THEN 1 ELSE 2 END`
+          : sql`CASE WHEN UPPER(REGEXP_REPLACE(${schema.groupDepartures.batchCode}, '${sql.raw(VENDOR_SQL_PREFIX_PATTERN)}', 'ART-', 'i')) = UPPER(${q}) THEN 0 WHEN REGEXP_REPLACE(${schema.groupDepartures.batchCode}, '${sql.raw(VENDOR_SQL_PREFIX_PATTERN)}', 'ART-', 'i') ILIKE ${`${escaped}%`} ESCAPE '\\' THEN 1 ELSE 2 END`
         : desc(schema.groupDepartures.departureDate),
       desc(schema.groupDepartures.createdAt)
     )
@@ -418,7 +430,9 @@ export async function searchPostPackagesCommandAction(
     results.push({
       id: row.dep.id,
       sourceKind: "group_departure",
-      postCode: row.dep.batchCode,
+      postCode: isSuperAdmin
+        ? row.dep.batchCode
+        : maskPublicVendorCode(row.dep.batchCode),
       cardNumber: "GRP",
       flyerTitle: row.pkg.title,
       supplierName: isSuperAdmin
@@ -482,7 +496,9 @@ export async function searchPostPackagesCommandAction(
 
     if (q.length > 0) {
       const ticketPredicates = [
-        sql`${schema.groupTickets.ticketCode} ILIKE ${ilikeTerm} ESCAPE '\\'`,
+        isSuperAdmin
+          ? sql`${schema.groupTickets.ticketCode} ILIKE ${ilikeTerm} ESCAPE '\\'`
+          : sql`REGEXP_REPLACE(${schema.groupTickets.ticketCode}, '${sql.raw(VENDOR_SQL_PREFIX_PATTERN)}', 'ART-', 'i') ILIKE ${ilikeTerm} ESCAPE '\\'`,
         sql`${schema.groupTickets.sector} ILIKE ${ilikeTerm} ESCAPE '\\'`,
         sql`${schema.groupTickets.originCode} ILIKE ${ilikeTerm} ESCAPE '\\'`,
         sql`${schema.groupTickets.destinationCode} ILIKE ${ilikeTerm} ESCAPE '\\'`,
@@ -527,7 +543,9 @@ export async function searchPostPackagesCommandAction(
       results.push({
         id: t.id,
         sourceKind: "group_ticket",
-        postCode: t.ticketCode,
+        postCode: isSuperAdmin
+          ? t.ticketCode
+          : maskPublicVendorCode(t.ticketCode),
         cardNumber: "TKT",
         flyerTitle: `Group Ticket: ${t.sector} (${t.category.replace(/_/g, " ")})`,
         supplierName: isSuperAdmin
@@ -642,10 +660,13 @@ export async function convertCommandLookupToApplicationAction(
         }
         if (ticket.bookedSeats + bedAndSeatCount > ticket.totalSeats) {
           const rem = Math.max(0, ticket.totalSeats - ticket.bookedSeats)
+          const errCode = isSuperAdmin
+            ? ticket.ticketCode
+            : maskPublicVendorCode(ticket.ticketCode)
           return {
             success: false as const,
             code: "INSUFFICIENT_SEATS" as const,
-            error: `Only ${rem} seat(s) available on ticket ${ticket.ticketCode}, but ${bedAndSeatCount} (adults + children) requested.`,
+            error: `Only ${rem} seat(s) available on ticket ${errCode}, but ${bedAndSeatCount} (adults + children) requested.`,
           }
         }
 
@@ -676,6 +697,21 @@ export async function convertCommandLookupToApplicationAction(
         const isKsaTicket =
           ticket.category === "umrah" || ticket.category === "ksa_one_way"
 
+        const ticketSnapshotBundle = await captureGroupTicketSnapshotTx(tx, {
+          ticket,
+          pax: { adults, children, infants },
+          pricing: {
+            unitRetailPkr: ticket.adultPricePkr,
+            unitNetPkr: ticket.netAdultPkr ?? null,
+            infantRetailPkr: Math.max(0, ticket.infantPricePkr),
+            infantNetPkr: ticket.netInfantPkr ?? null,
+            totalRetailPkr: grandTotalPkr,
+            totalNetPkr: supplierNetCostPkr > 0 ? supplierNetCostPkr : null,
+          },
+          todayPktIso: todayPkt,
+          now,
+        })
+
         const [app] = await tx
           .insert(schema.applications)
           .values({
@@ -689,6 +725,7 @@ export async function convertCommandLookupToApplicationAction(
             customerCity: input.customerCity,
             adults,
             children,
+            childrenWithoutBed: 0,
             infants,
             bedAndSeatCount,
             totalPassportCount,
@@ -712,20 +749,25 @@ export async function convertCommandLookupToApplicationAction(
             preferredAirlineId: ticket.airlineId,
             groupTicketId: ticket.id,
             supplierId: ticket.supplierId,
+            inquirySnapshotJson: ticketSnapshotBundle.inquirySnapshotJson,
+            vendorExternalRefSnapshot:
+              ticketSnapshotBundle.vendorExternalRefSnapshot,
+            rawOptionRefSnapshot: ticketSnapshotBundle.rawOptionRefSnapshot,
+            upstreamSourceSnapshot: ticketSnapshotBundle.upstreamSourceSnapshot,
             agreedTotalPkr: grandTotalPkr,
             depositRequiredPkr: computeDefaultDepositRequiredPkr(grandTotalPkr),
             amountPaidPkr: 0,
             paymentStatus: "unpaid",
             supplierNetCostPkr,
             commissionPkr,
-            customerPriceNotes: `Group Ticket ${ticket.ticketCode} (${ticket.sector}) — ${adults} Adult(s), ${children} Child(ren), ${infants} Infant(s).`,
+            customerPriceNotes: `Group Ticket ${maskPublicVendorCode(ticket.ticketCode)} (${ticket.sector}) — ${adults} Adult(s), ${children} Child(ren), ${infants} Infant(s).`,
             internalAdminNotes:
               isSuperAdmin && supplierNetCostPkr > 0
                 ? `Vendor Net: PKR ${supplierNetCostPkr.toLocaleString()} | Margin: PKR ${commissionPkr.toLocaleString()}`
                 : null,
             assignedStaffUserId: session.user.id,
             quoteSentAt: now,
-            specialRequests: `Converted via Cmd+K Lookup: Ticket ${ticket.ticketCode} (${ticket.sector}, ${adults}A/${children}C/${infants}I)`,
+            specialRequests: `Converted via Cmd+K Lookup: Ticket ${isSuperAdmin ? ticket.ticketCode : maskPublicVendorCode(ticket.ticketCode)} (${ticket.sector}, ${adults}A/${children}C/${infants}I)`,
           })
           .returning({ id: schema.applications.id })
 
@@ -814,10 +856,13 @@ export async function convertCommandLookupToApplicationAction(
       }
       if (depRow.dep.bookedSeats + bedAndSeatCount > depRow.dep.totalSeats) {
         const rem = Math.max(0, depRow.dep.totalSeats - depRow.dep.bookedSeats)
+        const errBatchCode = isSuperAdmin
+          ? depRow.dep.batchCode
+          : maskPublicVendorCode(depRow.dep.batchCode)
         return {
           success: false as const,
           code: "INSUFFICIENT_SEATS" as const,
-          error: `Only ${rem} seat(s) available in batch ${depRow.dep.batchCode}, but ${bedAndSeatCount} (adults + children) requested.`,
+          error: `Only ${rem} seat(s) available in batch ${errBatchCode}, but ${bedAndSeatCount} (adults + children) requested.`,
         }
       }
 
@@ -877,6 +922,39 @@ export async function convertCommandLookupToApplicationAction(
       const referenceNumber = await generateApplicationReference()
       const now = new Date()
 
+      const groupSnapshotBundle = await captureGroupPackageSnapshotTx(tx, {
+        packageRow: depRow.pkg,
+        departureRow: depRow.dep,
+        supplierId: depRow.pkg.supplierId ?? null,
+        airlineId: routing.isLandOnly ? null : (depRow.pkg.airlineId ?? null),
+        departureCityId: routing.isLandOnly
+          ? null
+          : (depRow.dep.departureCityId ?? null),
+        optionCode: null,
+        includesVisa: depRow.pkg.includesVisa,
+        includesTransport: depRow.pkg.includesTransport,
+        includesZiyarat: depRow.pkg.includesZiyarat,
+        roomType: input.selectedRoomType,
+        pax: {
+          adults,
+          childrenWithBed: children,
+          childrenWithoutBed: 0,
+          infants,
+        },
+        pricing: {
+          unitRetailPkr: tierRate,
+          unitNetPkr: tierNet ?? null,
+          cwbRetailPkr: depRow.pkg.childWithoutBedPricePkr ?? null,
+          cwbNetPkr: depRow.pkg.netChildWithoutBedPkr ?? null,
+          infantRetailPkr: infantRate,
+          infantNetPkr: depRow.pkg.netInfantPkr ?? null,
+          totalRetailPkr: grandTotalPkr,
+          totalNetPkr: supplierNetCostPkr > 0 ? supplierNetCostPkr : null,
+        },
+        todayPktIso: todayPkt,
+        now,
+      })
+
       const [app] = await tx
         .insert(schema.applications)
         .values({
@@ -890,6 +968,7 @@ export async function convertCommandLookupToApplicationAction(
           customerCity: input.customerCity,
           adults,
           children,
+          childrenWithoutBed: 0,
           infants,
           bedAndSeatCount,
           totalPassportCount,
@@ -914,20 +993,25 @@ export async function convertCommandLookupToApplicationAction(
           groupDepartureId: depRow.dep.id,
           selectedRoomType: input.selectedRoomType,
           supplierId: depRow.pkg.supplierId,
+          inquirySnapshotJson: groupSnapshotBundle.inquirySnapshotJson,
+          vendorExternalRefSnapshot:
+            groupSnapshotBundle.vendorExternalRefSnapshot,
+          rawOptionRefSnapshot: groupSnapshotBundle.rawOptionRefSnapshot,
+          upstreamSourceSnapshot: groupSnapshotBundle.upstreamSourceSnapshot,
           agreedTotalPkr: grandTotalPkr,
           depositRequiredPkr: computeDefaultDepositRequiredPkr(grandTotalPkr),
           amountPaidPkr: 0,
           paymentStatus: "unpaid",
           supplierNetCostPkr,
           commissionPkr,
-          customerPriceNotes: `${depRow.pkg.title} (${depRow.dep.batchCode}) — ${input.selectedRoomType.toUpperCase()} Room for ${adults} Adult(s), ${children} Child(ren), ${infants} Infant(s).`,
+          customerPriceNotes: `${depRow.pkg.title} (${maskPublicVendorCode(depRow.dep.batchCode)}) — ${input.selectedRoomType.toUpperCase()} Room for ${adults} Adult(s), ${children} Child(ren), ${infants} Infant(s).`,
           internalAdminNotes:
             isSuperAdmin && supplierNetCostPkr > 0
               ? `Vendor Net: PKR ${supplierNetCostPkr.toLocaleString()} | Margin: PKR ${commissionPkr.toLocaleString()}`
               : null,
           assignedStaffUserId: session.user.id,
           quoteSentAt: now,
-          specialRequests: `Converted via Cmd+K Lookup: ${depRow.pkg.title} (${depRow.dep.batchCode}) — ${input.selectedRoomType.toUpperCase()} (${adults}A/${children}C/${infants}I)`,
+          specialRequests: `Converted via Cmd+K Lookup: ${depRow.pkg.title} (${isSuperAdmin ? depRow.dep.batchCode : maskPublicVendorCode(depRow.dep.batchCode)}) — ${input.selectedRoomType.toUpperCase()} (${adults}A/${children}C/${infants}I)`,
         })
         .returning({ id: schema.applications.id })
 

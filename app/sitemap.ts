@@ -68,6 +68,7 @@ async function loadSitemapFreshness(): Promise<SitemapFreshnessSnapshot> {
   try {
     const [
       agencyRows,
+      groupPackagesMaxRows,
       groupTicketsMaxRows,
       hajjMaxRows,
       visaMaxRows,
@@ -81,6 +82,12 @@ async function loadSitemapFreshness(): Promise<SitemapFreshnessSnapshot> {
         .from(schema.agencySettings)
         .where(eq(schema.agencySettings.id, "default"))
         .limit(1),
+      db
+        .select({
+          latest: sql<Date | null>`MAX(${schema.groupPackages.updatedAt})`,
+        })
+        .from(schema.groupPackages)
+        .where(eq(schema.groupPackages.isActive, true)),
       db
         .select({
           latest: sql<Date | null>`MAX(${schema.groupTickets.updatedAt})`,
@@ -140,9 +147,17 @@ async function loadSitemapFreshness(): Promise<SitemapFreshnessSnapshot> {
       agencyRows[0]?.updatedAt,
       FALLBACK_LAST_MODIFIED
     )
+    const umrahLastModCandidates: Date[] = activePackages.map(
+      (p) => p.lastModified
+    )
+    if (groupPackagesMaxRows[0]?.latest) {
+      umrahLastModCandidates.push(
+        toSafeDate(groupPackagesMaxRows[0].latest, agencyUpdatedAt)
+      )
+    }
     const umrahUpdatedAt =
-      activePackages.length > 0
-        ? maxDate(...activePackages.map((p) => p.lastModified))
+      umrahLastModCandidates.length > 0
+        ? maxDate(...umrahLastModCandidates)
         : agencyUpdatedAt
 
     return {

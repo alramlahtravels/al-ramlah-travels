@@ -12,6 +12,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
+import type { PublicVisaRateDto } from "@/lib/seo/public-queries"
 import {
   PlannerProvider,
   type PlannerAirlineItem,
@@ -21,7 +22,6 @@ import {
   type PlannerPresetMode,
   type PlannerTransportSectorItem,
   type PlannerVehicleItem,
-  type PlannerVisaRateItem,
   type PlannerZiyaratPlaceItem,
   usePlanner,
 } from "./planner-context"
@@ -75,8 +75,14 @@ const ReviewAndSubmitStep = dynamic(
   { loading: () => <WizardStepSkeleton /> }
 )
 
+export type PublicPlannerVisaRateInput = Pick<
+  PublicVisaRateDto,
+  "id" | "tier" | "label" | "maxDays" | "pricePkr"
+> &
+  Partial<Pick<PublicVisaRateDto, "notes" | "updatedAt">>
+
 export interface CustomJourneyBuilderProps {
-  visaRates: PlannerVisaRateItem[]
+  visaRates: PublicPlannerVisaRateInput[]
   hotels: PlannerHotelItem[]
   vehicles: PlannerVehicleItem[]
   transportSectors: PlannerTransportSectorItem[]

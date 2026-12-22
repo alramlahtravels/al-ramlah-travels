@@ -1,9 +1,13 @@
 import * as React from "react"
-import { asc, eq, sql } from "drizzle-orm"
+import { asc, ne, sql } from "drizzle-orm"
 import {
+  loadQuarantinedVendorSyncItemsPageInternal,
   loadStagedVendorSyncItemsPage,
   loadStudioPackagesPage,
+  loadStudioSyncControlPlaneInternal,
   loadStudioTicketsPage,
+  type QuarantinedVendorSyncPageResult,
+  type StudioSyncControlPlaneDto,
 } from "@/app/actions/studio-queries"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
@@ -77,6 +81,8 @@ export default async function AdminStudioPage({
     packagesPage,
     ticketsPage,
     stagedSyncPage,
+    quarantinedSyncPage,
+    syncControlPlane,
     totalCombinationsRaw,
     suppliersRaw,
     supplierPkgAggRaw,
@@ -112,6 +118,20 @@ export default async function AdminStudioPage({
           totalCount: 0,
           totalPages: 1,
         }),
+    isSuperAdmin
+      ? loadQuarantinedVendorSyncItemsPageInternal({
+          page: 1,
+          pageSize: 20,
+        }).catch((err: unknown): QuarantinedVendorSyncPageResult | null => {
+          console.error("[studio-page] quarantined items load failed:", err)
+          return null
+        })
+      : Promise.resolve<QuarantinedVendorSyncPageResult | null>(null),
+    isSuperAdmin
+      ? loadStudioSyncControlPlaneInternal().catch(
+          (): StudioSyncControlPlaneDto | null => null
+        )
+      : Promise.resolve<StudioSyncControlPlaneDto | null>(null),
     db.execute(sql`
       SELECT
         COALESCE(
@@ -163,10 +183,12 @@ export default async function AdminStudioPage({
             commissionDeductionPkr: schema.suppliers.commissionDeductionPkr,
             autoUpdatePublishedOnSync:
               schema.suppliers.autoUpdatePublishedOnSync,
+            autoPublishNewItems: schema.suppliers.autoPublishNewItems,
+            isActive: schema.suppliers.isActive,
             updatedAt: schema.suppliers.updatedAt,
           })
           .from(schema.suppliers)
-          .where(eq(schema.suppliers.isActive, true))
+          .where(ne(schema.suppliers.vendorAdapter, "manual"))
           .orderBy(asc(schema.suppliers.name))
       : Promise.resolve([]),
     isSuperAdmin
@@ -371,6 +393,8 @@ export default async function AdminStudioPage({
         ticketMarkupValue: sup.ticketMarkupValue,
         commissionDeductionPkr: sup.commissionDeductionPkr,
         autoUpdatePublishedOnSync: sup.autoUpdatePublishedOnSync,
+        autoPublishNewItems: sup.autoPublishNewItems,
+        isActive: sup.isActive,
         liveFlightsCount: pkgAgg?.live ?? 0,
         totalFlightsCount: pkgAgg?.total ?? 0,
         liveTicketsCount: tktAgg?.live ?? 0,
@@ -419,6 +443,8 @@ export default async function AdminStudioPage({
       totalActiveTickets={ticketsPage.activeCount}
       totalTickets={ticketsPage.totalTickets}
       totalStagedSyncItems={stagedSyncPage.totalCount}
+      syncControlPlane={isSuperAdmin ? syncControlPlane : null}
+      initialQuarantinedPage={isSuperAdmin ? quarantinedSyncPage : null}
       suppliers={safeSuppliers}
       totalHotelCombinations={totalHotelCombinations}
       airlines={allAirlines}

@@ -44,6 +44,12 @@
         "../../jinnah-travels-mcp/dist/index.js"
       ]
     },
+    "rahimia": {
+      "command": "node",
+      "args": [
+        "../../rahimia-mcp/dist/index.js"
+      ]
+    },
     "gsc": {
       "command": "uv",
       "args": [

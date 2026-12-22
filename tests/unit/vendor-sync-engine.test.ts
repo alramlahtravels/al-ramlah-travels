@@ -916,7 +916,7 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
       name: "Jinnah International Travel & Tours",
       codePrefix: "JNH",
       defaultUmrahMarkupPkr: 0,
-      defaultTicketMarkupPkr: 4_000,
+      defaultTicketMarkupPkr: 0,
       defaultUpskyDeductionPkr: 0,
     })
     expect(
@@ -1198,12 +1198,23 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
       publicQueriesSrc.indexOf("function sanitizePublicMultiHotelOptions"),
       publicQueriesSrc.indexOf("export const getPublicGroupPackages")
     )
-    const ticketDtoRegion = publicQueriesSrc.slice(
-      publicQueriesSrc.indexOf("export interface PublicGroupTicketDto"),
-      publicQueriesSrc.indexOf(
-        "export interface CanonicalPackageCandidateInput"
+    // Spec 0066: PublicGroupTicketBackupOfferDto + PublicGroupTicketDto and their projected literals
+    // exclude all supplier/net metadata; internal ranking fetches supplierId strictly into a private WeakMap.
+    const ticketDtoRegion =
+      publicQueriesSrc.slice(
+        publicQueriesSrc.indexOf("export interface PublicGroupTicketBackupOfferDto"),
+        publicQueriesSrc.indexOf("interface InternalGroupTicketSupplierRow")
+      ) +
+      "\n" +
+      publicQueriesSrc.slice(
+        publicQueriesSrc.indexOf("const dto: PublicGroupTicketDto = {"),
+        publicQueriesSrc.indexOf("internalGroupTicketMeta.set(dto,")
+      ) +
+      "\n" +
+      publicQueriesSrc.slice(
+        publicQueriesSrc.indexOf("const backupOffers: PublicGroupTicketBackupOfferDto[] ="),
+        publicQueriesSrc.indexOf("result.push({")
       )
-    )
 
     for (const forbidden of [
       "netSharingPkr",

@@ -4,6 +4,8 @@ import { desc, eq, inArray, sql } from "drizzle-orm"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
 import { requireAdminPageSession } from "@/lib/auth-guard"
+import { sanitizeInquirySnapshotForStaff } from "@/lib/domain/application-drift"
+import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
 import {
   DeskHubClient,
   type DeskApplicationItem,
@@ -73,6 +75,36 @@ export default async function AdminDeskPage({
 
   const loadErrors: string[] = []
 
+function summarizeBookedHotelsForDesk(raw: unknown): {
+  bookedHotelsSummary: string | null
+  bookedRoomType: string | null
+} {
+  const safe = sanitizeInquirySnapshotForStaff(raw)
+  if (!safe) {
+    return { bookedHotelsSummary: null, bookedRoomType: null }
+  }
+  const names: string[] = []
+  if (safe.hotels?.stayLegs && safe.hotels.stayLegs.length > 0) {
+    for (const leg of safe.hotels.stayLegs) {
+      const cleaned = leg.hotelName.trim()
+      if (cleaned && !names.includes(cleaned)) {
+        names.push(cleaned)
+      }
+    }
+  } else {
+    if (safe.hotels?.makkahHotelName?.trim()) {
+      names.push(safe.hotels.makkahHotelName.trim())
+    }
+    if (safe.hotels?.madinahHotelName?.trim()) {
+      names.push(safe.hotels.madinahHotelName.trim())
+    }
+  }
+  return {
+    bookedHotelsSummary: names.length > 0 ? names.join(" / ") : null,
+    bookedRoomType: safe.pricing.selectedRoomType ?? null,
+  }
+}
+
   // Fetch active pipeline dossiers separately from bounded recent terminal rows,
   // SQL total counts, message counts, and agency SLA settings in parallel.
   const [
@@ -81,11 +113,20 @@ export default async function AdminDeskPage({
     appCountRows,
     msgCountRows,
     settingsRows,
+    supplierRows,
   ] = await Promise.all([
     db.query.applications
       .findMany({
         where: inArray(schema.applications.status, [...ACTIVE_PIPELINE_STATUSES]),
         orderBy: [desc(schema.applications.createdAt)],
+        columns: {
+          documentPortalTokenHash: false,
+          documentPortalTokenEncrypted: false,
+          vendorExternalRefSnapshot: false,
+          rawOptionRefSnapshot: false,
+          upstreamSourceSnapshot: false,
+          supplierPnr: false,
+        },
         with: {
           departureCity: {
             columns: { cityName: true, airportCode: true },
@@ -108,6 +149,14 @@ export default async function AdminDeskPage({
       .findMany({
         where: inArray(schema.applications.status, [...TERMINAL_PIPELINE_STATUSES]),
         orderBy: [desc(schema.applications.updatedAt)],
+        columns: {
+          documentPortalTokenHash: false,
+          documentPortalTokenEncrypted: false,
+          vendorExternalRefSnapshot: false,
+          rawOptionRefSnapshot: false,
+          upstreamSourceSnapshot: false,
+          supplierPnr: false,
+        },
         with: {
           departureCity: {
             columns: { cityName: true, airportCode: true },
@@ -160,7 +209,27 @@ export default async function AdminDeskPage({
         loadErrors.push("Unable to load SLA threshold settings.")
         return []
       }),
+    isSuperAdmin
+      ? db
+          .select({
+            id: schema.suppliers.id,
+            name: schema.suppliers.name,
+            vendorAdapter: schema.suppliers.vendorAdapter,
+          })
+          .from(schema.suppliers)
+          .catch((err) => {
+            console.error("[desk-page] Suppliers lookup failed:", err)
+            return []
+          })
+      : Promise.resolve([]),
   ])
+
+  const supplierById = new Map(
+    supplierRows.map((row) => [
+      row.id,
+      { name: row.name, vendorAdapter: row.vendorAdapter },
+    ])
+  )
 
   const totalMessagesCount = Number(msgCountRows[0]?.totalCount ?? 0)
   const unreadMessagesTotalCount = Number(msgCountRows[0]?.unreadCount ?? 0)
@@ -210,63 +279,79 @@ export default async function AdminDeskPage({
   const mergedRawApplications = Array.from(mergedById.values())
 
   const applicationsList: DeskApplicationItem[] = mergedRawApplications.map(
-    (app) => ({
-      id: app.id,
-      referenceNumber: app.referenceNumber,
-      source: app.source,
-      status: app.status,
-      presetMode: app.presetMode,
-      customerName: app.customerName,
-      customerPhone: app.customerPhone,
-      customerWhatsapp: app.customerWhatsapp,
-      customerCity: app.customerCity,
-      adults: app.adults,
-      children: app.children,
-      infants: app.infants,
-      totalPassportCount: app.totalPassportCount,
-      bedAndSeatCount: app.bedAndSeatCount,
-      includeVisa: app.includeVisa,
-      includeFlights: app.includeFlights,
-      includeHotels: app.includeHotels,
-      includeTransport: app.includeTransport,
-      includeZiyarat: app.includeZiyarat,
-      ksaArrivalDate: app.ksaArrivalDate,
-      ksaDepartureDate: app.ksaDepartureDate,
-      totalKsaDays: app.totalKsaDays,
-      calculatedVisaTotalPkr: app.calculatedVisaTotalPkr,
-      agreedTotalPkr: app.agreedTotalPkr,
-      amountPaidPkr: app.amountPaidPkr,
-      paymentStatus: app.paymentStatus,
-      createdAt: app.createdAt,
-      quotes:
-        app.agreedTotalPkr > 0
-          ? [
-              {
-                id: app.id,
-                grandTotalPkr: app.agreedTotalPkr,
-                paymentStatus: app.paymentStatus,
-                quotedAt: app.quoteSentAt,
-              },
-            ]
-          : [],
-      departureCity: app.departureCity
-        ? {
-            cityName: app.departureCity.cityName,
-            airportCode: app.departureCity.airportCode,
-          }
-        : null,
-      groupPackage: app.groupPackage
-        ? {
-            title: app.groupPackage.title,
-          }
-        : null,
-      groupTicket: app.groupTicket
-        ? {
-            ticketCode: app.groupTicket.ticketCode,
-            sector: app.groupTicket.sector,
-          }
-        : null,
-    })
+    (app) => {
+      const snapshotSummary = summarizeBookedHotelsForDesk(
+        app.inquirySnapshotJson
+      )
+      const supplierMeta =
+        isSuperAdmin && app.supplierId
+          ? (supplierById.get(app.supplierId) ?? null)
+          : null
+
+      return {
+        id: app.id,
+        referenceNumber: app.referenceNumber,
+        source: app.source,
+        status: app.status,
+        presetMode: app.presetMode,
+        customerName: app.customerName,
+        customerPhone: app.customerPhone,
+        customerWhatsapp: app.customerWhatsapp,
+        customerCity: app.customerCity,
+        adults: app.adults,
+        children: app.children,
+        infants: app.infants,
+        totalPassportCount: app.totalPassportCount,
+        bedAndSeatCount: app.bedAndSeatCount,
+        includeVisa: app.includeVisa,
+        includeFlights: app.includeFlights,
+        includeHotels: app.includeHotels,
+        includeTransport: app.includeTransport,
+        includeZiyarat: app.includeZiyarat,
+        ksaArrivalDate: app.ksaArrivalDate,
+        ksaDepartureDate: app.ksaDepartureDate,
+        totalKsaDays: app.totalKsaDays,
+        calculatedVisaTotalPkr: app.calculatedVisaTotalPkr,
+        agreedTotalPkr: app.agreedTotalPkr,
+        amountPaidPkr: app.amountPaidPkr,
+        paymentStatus: app.paymentStatus,
+        createdAt: app.createdAt,
+        bookedHotelsSummary: snapshotSummary.bookedHotelsSummary,
+        bookedRoomType: snapshotSummary.bookedRoomType,
+        supplierName: supplierMeta?.name ?? null,
+        vendorAdapter: supplierMeta?.vendorAdapter ?? null,
+        quotes:
+          app.agreedTotalPkr > 0
+            ? [
+                {
+                  id: app.id,
+                  grandTotalPkr: app.agreedTotalPkr,
+                  paymentStatus: app.paymentStatus,
+                  quotedAt: app.quoteSentAt,
+                },
+              ]
+            : [],
+        departureCity: app.departureCity
+          ? {
+              cityName: app.departureCity.cityName,
+              airportCode: app.departureCity.airportCode,
+            }
+          : null,
+        groupPackage: app.groupPackage
+          ? {
+              title: app.groupPackage.title,
+            }
+          : null,
+        groupTicket: app.groupTicket
+          ? {
+              ticketCode: isSuperAdmin
+                ? app.groupTicket.ticketCode
+                : maskPublicVendorCode(app.groupTicket.ticketCode),
+              sector: app.groupTicket.sector,
+            }
+          : null,
+      }
+    }
   )
 
   const totalApplicationsCount = Number(

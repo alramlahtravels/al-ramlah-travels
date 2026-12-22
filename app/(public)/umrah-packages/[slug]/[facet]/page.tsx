@@ -2,7 +2,10 @@ import type { Metadata } from "next"
 import { notFound, permanentRedirect } from "next/navigation"
 import { UmrahFacetSpokeView } from "@/components/seo/umrah-facet-spoke-view"
 import { buildPublicMetadata } from "@/lib/seo/metadata"
-import { getCachedCompanyInfo } from "@/lib/seo/public-queries"
+import {
+  getCachedCompanyInfo,
+  getPublicHotelsCatalog,
+} from "@/lib/seo/public-queries"
 import type { UmrahGatewayCitySlug } from "@/lib/seo/slugs"
 import {
   buildUmrahFacetSeoMetadata,
@@ -112,5 +115,20 @@ export default async function UmrahPackagesSlugFacetPage({
     notFound()
   }
 
-  return <UmrahFacetSpokeView data={data} company={company} />
+  const [makkahHotels, madinahHotels] =
+    data.stats.matchingFlightsCount === 0
+      ? await Promise.all([
+          getPublicHotelsCatalog("makkah"),
+          getPublicHotelsCatalog("madinah"),
+        ])
+      : [undefined, undefined]
+
+  return (
+    <UmrahFacetSpokeView
+      data={data}
+      company={company}
+      makkahHotels={makkahHotels}
+      madinahHotels={madinahHotels}
+    />
+  )
 }

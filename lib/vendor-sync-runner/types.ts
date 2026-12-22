@@ -1,5 +1,8 @@
 import { z } from "zod"
 import {
+  normalizeRunnerVendorKey as normalizeCanonicalRunnerVendorKey,
+} from "../domain/vendor-registry"
+import {
   alRamlahVendorSyncCalculatorCatalogV2Schema,
   alRamlahVendorSyncHotelOptionV2Schema,
   alRamlahVendorSyncPackageV2Schema,
@@ -11,7 +14,13 @@ import {
   type AlRamlahVendorSyncTicketV2,
 } from "../validations/vendor-sync"
 
-export const RUNNER_VENDOR_KEYS = ["upsky", "saer", "tfc", "jinnah"] as const
+export const RUNNER_VENDOR_KEYS = [
+  "upsky",
+  "saer",
+  "tfc",
+  "jinnah",
+  "rahimia",
+] as const
 export type RunnerVendorKey = (typeof RUNNER_VENDOR_KEYS)[number]
 export type PayloadVendorKey = AlRamlahVendorSyncPayloadV2["vendor"]
 
@@ -21,7 +30,6 @@ export const UPSKY_TICKET_ROTATION_CATEGORIES = [
   "uae_one_way",
   "oman_one_way",
   "uk_one_way",
-  "bahrain_one_way",
 ] as const
 
 export type UpskyTicketRotationCategory =
@@ -61,7 +69,7 @@ export const vendorSyncConfigSchema = z.object({
   schemaVersion: z.literal(1).default(1),
   enabled: z.boolean().default(false),
   disabledVendors: z
-    .array(z.enum(["upsky", "saer", "tfc", "jinnah"]))
+    .array(z.enum(RUNNER_VENDOR_KEYS))
     .default([])
     .transform((list) => Array.from(new Set(list))),
   activeHoursPkt: activeHoursPktSchema,
@@ -98,8 +106,9 @@ export const vendorSuccessCountsSchema = z.object({
 })
 
 export const consecutiveDropConfirmationSchema = z.object({
-  signature: z.string(),
-  count: z.number().int().min(0),
+  signature: z.string().default(""),
+  count: z.number().int().min(0).default(0),
+  consecutiveLowRatioRuns: z.number().int().min(0).optional(),
 })
 
 export type ConsecutiveDropConfirmation = z.infer<
@@ -204,12 +213,14 @@ export const vendorSyncStateSchema = z.object({
       saer: vendorStateEntrySchema.default(defaultVendorStateEntry),
       tfc: vendorStateEntrySchema.default(defaultVendorStateEntry),
       jinnah: vendorStateEntrySchema.default(defaultVendorStateEntry),
+      rahimia: vendorStateEntrySchema.default(defaultVendorStateEntry),
     })
     .default(() => ({
       upsky: defaultVendorStateEntry(),
       saer: defaultVendorStateEntry(),
       tfc: defaultVendorStateEntry(),
       jinnah: defaultVendorStateEntry(),
+      rahimia: defaultVendorStateEntry(),
     })),
   saerQueue: saerQueueStateSchema.default(() => ({ flights: {} })),
   upskyCursor: upskyCursorStateSchema.default(() => ({
@@ -309,6 +320,8 @@ export const runnerVendorToPayloadVendor = toPayloadVendorKey
 export function normalizeRunnerVendorKey(
   raw: string | null | undefined
 ): RunnerVendorKey | null {
+  const canonical = normalizeCanonicalRunnerVendorKey(raw)
+  if (canonical) return canonical
   const cleaned = (raw ?? "").trim().toLowerCase()
   if (cleaned === "upsky" || cleaned === "upsky_mcp") return "upsky"
   if (cleaned === "saer" || cleaned === "saer_mcp") return "saer"
@@ -322,6 +335,14 @@ export function normalizeRunnerVendorKey(
     cleaned === "jinnahtravel"
   ) {
     return "jinnah"
+  }
+  if (
+    cleaned === "rahimia" ||
+    cleaned === "rahimia_mcp" ||
+    cleaned === "rahimia-mcp" ||
+    cleaned === "rhm"
+  ) {
+    return "rahimia"
   }
   return null
 }
@@ -366,6 +387,9 @@ export interface VendorDeltaIngestionResult {
   changedTransports: number
   removedPackageRefs: number
   removedTicketRefs: number
+  quarantinedCount?: number
+  dropRatioPrev?: number | null
+  dropRatioCurr?: number | null
   reconciliationAttached: boolean
   autoPublish: boolean
   dryRun: boolean
@@ -375,6 +399,61 @@ export interface VendorDeltaIngestionResult {
   nextConsecutiveDropConfirmations: Record<string, ConsecutiveDropConfirmation>
   nextHashes: VendorItemHashes
   responses: Array<Record<string, unknown>>
+}
+
+export const liveVendorSyncSettingsSchema = z.object({
+  globalEnabled: z.boolean().optional(),
+  windowStartPkt: z.union([z.string(), z.number().finite()]).optional(),
+  windowEndPkt: z.union([z.string(), z.number().finite()]).optional(),
+  cadenceMinutes: z.number().finite().min(15).max(720).optional(),
+  dropBreakerRatio: z.number().finite().gt(0).lte(1).optional(),
+  dropBreakerConfirmations: z.number().int().min(1).max(5).optional(),
+})
+
+export type LiveVendorSyncSettings = z.infer<
+  typeof liveVendorSyncSettingsSchema
+>
+
+export type VendorSyncRunVendor =
+  | "upsky"
+  | "saer"
+  | "tfc"
+  | "jinnah"
+  | "rahimia"
+export type VendorSyncRunTriggerKind =
+  | "scheduled"
+  | "manual"
+  | "bootstrap"
+  | "publish_staged"
+export type VendorSyncRunPhase = "phase1_fast" | "phase2_deep" | "reconcile"
+export type VendorSyncRunStatus =
+  | "running"
+  | "succeeded"
+  | "partial"
+  | "cooldown"
+  | "drop_breaker"
+  | "failed"
+
+export interface VendorSyncRunTelemetryPayload {
+  runId: string
+  vendor: VendorSyncRunVendor
+  triggerKind: VendorSyncRunTriggerKind
+  phase: VendorSyncRunPhase
+  status: VendorSyncRunStatus
+  startedAtIso: string
+  finishedAtIso: string
+  httpStatus?: number | null
+  cooldownUntilIso?: string | null
+  itemsFetched: number
+  itemsChanged: number
+  itemsPublished: number
+  itemsStaged: number
+  itemsQuarantined: number
+  itemsClosed: number
+  dropRatioPrev?: number | null
+  dropRatioCurr?: number | null
+  errorSummary?: string | null
+  metricsJson?: Record<string, unknown>
 }
 
 export type {

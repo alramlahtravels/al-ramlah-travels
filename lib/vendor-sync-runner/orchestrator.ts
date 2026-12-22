@@ -1,3 +1,4 @@
+import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -48,6 +49,7 @@ import {
   RUNNER_VENDOR_KEYS,
   VENDOR_SYNC_CLI_COMMANDS,
   alRamlahVendorSyncCalculatorCatalogV2Schema,
+  liveVendorSyncSettingsSchema,
   normalizeRunnerVendorKey,
   vendorSyncCliArgsSchema,
   type AlRamlahVendorSyncCalculatorCatalogV2,
@@ -55,6 +57,7 @@ import {
   type AlRamlahVendorSyncPayloadV2,
   type AlRamlahVendorSyncTicketV2,
   type JinnahPackagesCache,
+  type LiveVendorSyncSettings,
   type RunnerVendorKey,
   type SaerDeepCache,
   type VendorCooldownStatus,
@@ -62,6 +65,10 @@ import {
   type VendorSyncCliArgs,
   type VendorSyncCliCommand,
   type VendorSyncConfig,
+  type VendorSyncRunPhase,
+  type VendorSyncRunStatus,
+  type VendorSyncRunTelemetryPayload,
+  type VendorSyncRunTriggerKind,
   type VendorSyncState,
 } from "./types"
 
@@ -156,6 +163,9 @@ export function resolveHttpSyncConfig(options: {
     : parseSimpleDotenv(
         path.join(options.homeDir, ".jinnah-travels-mcp", ".env")
       )
+  const rahimiaEnv = isTestMode
+    ? {}
+    : parseSimpleDotenv(path.join(options.homeDir, ".rahimia-mcp", ".env"))
 
   const syncToken = (
     process.env.VENDOR_SYNC_TOKEN ||
@@ -171,6 +181,8 @@ export function resolveHttpSyncConfig(options: {
     tfcEnv.VENDOR_SYNC_TOKEN ||
     jinnahEnv.ALRAMLAH_SYNC_TOKEN ||
     jinnahEnv.VENDOR_SYNC_TOKEN ||
+    rahimiaEnv.ALRAMLAH_SYNC_TOKEN ||
+    rahimiaEnv.VENDOR_SYNC_TOKEN ||
     ""
   ).trim()
 
@@ -180,6 +192,7 @@ export function resolveHttpSyncConfig(options: {
     saerEnv.ALRAMLAH_SYNC_URL ||
     tfcEnv.ALRAMLAH_SYNC_URL ||
     jinnahEnv.ALRAMLAH_SYNC_URL ||
+    rahimiaEnv.ALRAMLAH_SYNC_URL ||
     ""
   ).trim()
 
@@ -207,11 +220,55 @@ export interface LiveVendorSyncConfigEntry {
   isActive: boolean
 }
 
-export async function fetchLiveVendorSyncConfig(params: {
+export interface LiveVendorSyncConfigEnvelope {
+  vendors: Partial<Record<RunnerVendorKey, LiveVendorSyncConfigEntry>>
+  syncSettings?: LiveVendorSyncSettings
+  serverPktNowIso?: string | null
+  inventoryRevision?: number | null
+}
+
+function parsePktMinutes(raw: string | number | undefined): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const h = Math.floor(raw)
+    return h >= 0 && h <= 24 ? h * 60 : null
+  }
+  if (typeof raw === "string") {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(raw.trim())
+    if (!m) return null
+    const h = Number.parseInt(m[1]!, 10)
+    const min = Number.parseInt(m[2]!, 10)
+    if (min < 0 || min > 59) return null
+    if (h === 24 && min === 0) return 24 * 60
+    return h >= 0 && h <= 23 ? h * 60 + min : null
+  }
+  return null
+}
+
+function formatPktMinutes(totalMinutes: number): string {
+  const h = Math.floor(totalMinutes / 60)
+  const m = totalMinutes % 60
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`
+}
+
+function isWithinPktMinuteWindow(
+  now: Date,
+  window: { startMinutes: number; endMinutes: number }
+): boolean {
+  const { hour, minute } = getPktClock(now)
+  const currentMinutes = hour * 60 + minute
+  const { startMinutes, endMinutes } = window
+  if (startMinutes === endMinutes) return false
+  if (startMinutes < endMinutes) {
+    return currentMinutes >= startMinutes && currentMinutes < endMinutes
+  }
+  return currentMinutes >= startMinutes || currentMinutes < endMinutes
+}
+
+export async function fetchLiveVendorSyncConfigEnvelope(params: {
   syncUrl: string
   syncToken: string
   fetchImpl?: typeof fetch
-}): Promise<Partial<Record<RunnerVendorKey, LiveVendorSyncConfigEntry>>> {
+}): Promise<LiveVendorSyncConfigEnvelope> {
   const token = params.syncToken.trim()
   if (token.length < 24) {
     throw new Error(
@@ -238,37 +295,297 @@ export async function fetchLiveVendorSyncConfig(params: {
     )
   }
 
-  const body = (await res.json()) as {
-    success?: boolean
-    vendors?: Array<{
-      vendor?: string
-      vendorAdapter?: string
-      slug?: string
-      commissionDeductionPkr?: number
-      isActive?: boolean
-    }>
+  let rawBody: unknown
+  try {
+    rawBody = await res.json()
+  } catch (jsonErr: unknown) {
+    throw new Error(
+      `GET /api/admin/vendor-sync/config returned invalid JSON: ${jsonErr instanceof Error ? jsonErr.message : String(jsonErr)}`
+    )
   }
 
-  const out: Partial<Record<RunnerVendorKey, LiveVendorSyncConfigEntry>> = {}
-  for (const entry of body.vendors ?? []) {
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+    throw new Error(
+      "GET /api/admin/vendor-sync/config returned a non-object JSON response."
+    )
+  }
+
+  const body = rawBody as {
+    success?: boolean
+    error?: unknown
+    vendors?: unknown
+    syncSettings?: unknown
+    serverPktNowIso?: unknown
+    inventoryRevision?: unknown
+  }
+
+  if (body.success !== true) {
+    const errMsg =
+      typeof body.error === "string" && body.error.trim()
+        ? body.error.trim()
+        : "server response missing success=true"
+    throw new Error(`GET /api/admin/vendor-sync/config failed: ${errMsg}`)
+  }
+
+  if (!Array.isArray(body.vendors)) {
+    throw new Error(
+      "GET /api/admin/vendor-sync/config returned missing or non-array vendors field."
+    )
+  }
+
+  const vendors: Partial<Record<RunnerVendorKey, LiveVendorSyncConfigEntry>> = {}
+  for (const rawEntry of body.vendors as Array<{
+    vendor?: string
+    vendorAdapter?: string
+    slug?: string
+    commissionDeductionPkr?: number
+    isActive?: boolean
+  }>) {
+    if (!rawEntry || typeof rawEntry !== "object") continue
     const vendorKey =
-      normalizeRunnerVendorKey(entry.vendor) ??
-      normalizeRunnerVendorKey(entry.vendorAdapter) ??
-      normalizeRunnerVendorKey(entry.slug)
+      normalizeRunnerVendorKey(rawEntry.vendor) ??
+      normalizeRunnerVendorKey(rawEntry.vendorAdapter) ??
+      normalizeRunnerVendorKey(rawEntry.slug)
     if (!vendorKey) continue
     const commission =
-      typeof entry.commissionDeductionPkr === "number" &&
-      Number.isFinite(entry.commissionDeductionPkr) &&
-      entry.commissionDeductionPkr >= 0
-        ? Math.floor(entry.commissionDeductionPkr)
+      typeof rawEntry.commissionDeductionPkr === "number" &&
+      Number.isFinite(rawEntry.commissionDeductionPkr) &&
+      rawEntry.commissionDeductionPkr >= 0
+        ? Math.floor(rawEntry.commissionDeductionPkr)
         : 0
-    out[vendorKey] = {
+    vendors[vendorKey] = {
       vendor: vendorKey,
       commissionDeductionPkr: commission,
-      isActive: entry.isActive !== false,
+      isActive: rawEntry.isActive !== false,
     }
   }
-  return out
+
+  let syncSettings: LiveVendorSyncSettings | undefined
+  if (body.syncSettings !== undefined) {
+    if (
+      !body.syncSettings ||
+      typeof body.syncSettings !== "object" ||
+      Array.isArray(body.syncSettings)
+    ) {
+      throw new Error(
+        "GET /api/admin/vendor-sync/config returned invalid syncSettings field (expected object)."
+      )
+    }
+    const parsedSettings = liveVendorSyncSettingsSchema.safeParse(
+      body.syncSettings
+    )
+    if (!parsedSettings.success) {
+      const issues = parsedSettings.error.issues
+        .map((i) => `${i.path.join(".") || "syncSettings"}: ${i.message}`)
+        .join("; ")
+      throw new Error(
+        `GET /api/admin/vendor-sync/config returned invalid syncSettings: ${issues}`
+      )
+    }
+    syncSettings = parsedSettings.data
+  }
+
+  const serverPktNowIso =
+    typeof body.serverPktNowIso === "string" &&
+    body.serverPktNowIso.trim().length > 0
+      ? body.serverPktNowIso.trim()
+      : null
+  const inventoryRevision =
+    typeof body.inventoryRevision === "number" &&
+    Number.isFinite(body.inventoryRevision)
+      ? body.inventoryRevision
+      : null
+
+  return {
+    vendors,
+    ...(syncSettings !== undefined ? { syncSettings } : {}),
+    ...(serverPktNowIso !== null ? { serverPktNowIso } : {}),
+    ...(inventoryRevision !== null ? { inventoryRevision } : {}),
+  }
+}
+
+export async function fetchLiveVendorSyncConfig(params: {
+  syncUrl: string
+  syncToken: string
+  fetchImpl?: typeof fetch
+}): Promise<Partial<Record<RunnerVendorKey, LiveVendorSyncConfigEntry>>> {
+  const envelope = await fetchLiveVendorSyncConfigEnvelope(params)
+  return envelope.vendors
+}
+
+export async function postVendorSyncRunTelemetry(params: {
+  syncUrl: string
+  syncToken: string
+  payload: VendorSyncRunTelemetryPayload
+  fetchImpl?: typeof fetch
+}): Promise<boolean> {
+  const token = params.syncToken.trim()
+  if (token.length < 24 || !params.syncUrl.trim()) {
+    return false
+  }
+  try {
+    const origin = new URL(params.syncUrl).origin
+    const runsUrl = new URL("/api/admin/vendor-sync/runs", origin).toString()
+    const fetchFn = params.fetchImpl ?? fetch
+    const res = await fetchFn(runsUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(params.payload),
+      signal: AbortSignal.timeout(10_000),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+function numField(obj: Record<string, unknown>, key: string): number {
+  const val = obj[key]
+  return typeof val === "number" && Number.isFinite(val) && val > 0
+    ? Math.floor(val)
+    : 0
+}
+
+function buildRunTelemetryPayload(params: {
+  runId: string
+  vendor: RunnerVendorKey
+  triggerKind: VendorSyncRunTriggerKind
+  phaseOverride?: VendorSyncRunPhase
+  outcome: VendorCycleOutcome
+  startedAtIso: string
+  finishedAtIso: string
+  cooldown: VendorCooldownStatus
+  serverPktNowIso?: string | null
+  inventoryRevision?: number | null
+}): VendorSyncRunTelemetryPayload {
+  const { outcome, cooldown } = params
+  const ing = outcome.ingestion
+
+  let itemsPublished = 0
+  let itemsStaged = 0
+  let itemsClosed = 0
+  let itemsQuarantined = Math.max(0, Math.trunc(ing?.quarantinedCount ?? 0))
+
+  if (ing) {
+    let responseQuarantinedSum = 0
+    for (const resp of ing.responses) {
+      const summary =
+        resp.summary &&
+        typeof resp.summary === "object" &&
+        !Array.isArray(resp.summary)
+          ? (resp.summary as Record<string, unknown>)
+          : resp
+      itemsPublished +=
+        numField(summary, "autoPublishedPackages") +
+        numField(summary, "autoUpdatedPackages") +
+        numField(summary, "autoPublishedTickets") +
+        numField(summary, "autoUpdatedTickets")
+      itemsStaged +=
+        numField(summary, "stagedPackages") + numField(summary, "stagedTickets")
+      itemsClosed +=
+        numField(summary, "closedMissingPackages") +
+        numField(summary, "closedMissingTickets")
+      responseQuarantinedSum +=
+        typeof summary.quarantinedCount === "number" &&
+        Number.isFinite(summary.quarantinedCount)
+          ? Math.max(0, Math.trunc(summary.quarantinedCount))
+          : numField(summary, "quarantinedPackages") +
+            numField(summary, "quarantinedTickets")
+    }
+    if (itemsQuarantined === 0 && responseQuarantinedSum > 0) {
+      itemsQuarantined = responseQuarantinedSum
+    }
+  }
+
+  const itemsFetched = outcome.summaryCounts
+    ? outcome.summaryCounts.packages +
+      outcome.summaryCounts.tickets +
+      outcome.summaryCounts.hotels
+    : 0
+  const itemsChanged = ing
+    ? ing.changedPackages +
+      ing.changedTickets +
+      ing.changedHotels +
+      ing.changedVisas +
+      ing.changedTransports
+    : 0
+
+  let status: VendorSyncRunStatus
+  if (outcome.status === "skipped_cooldown") {
+    status = "cooldown"
+  } else if (outcome.status === "error") {
+    status = cooldown.active ? "cooldown" : "failed"
+  } else if (outcome.status === "skipped_empty") {
+    status = "partial"
+  } else if (ing && ing.dropBreakerTripped.length > 0) {
+    status = "drop_breaker"
+  } else if (ing?.abortedByDeadline || itemsQuarantined > 0) {
+    status = "partial"
+  } else {
+    status = "succeeded"
+  }
+
+  const phase: VendorSyncRunPhase =
+    params.phaseOverride ??
+    (ing?.reconciliationAttached
+      ? "reconcile"
+      : (outcome.saerDeepExpandedCount ?? 0) > 0 ||
+          (outcome.jinnahPagesFetched ?? 0) > 0
+        ? "phase2_deep"
+        : "phase1_fast")
+
+  const httpMatch = outcome.reason
+    ? /\bHTTP\s+(\d{3})\b/i.exec(outcome.reason)
+    : null
+  const parsedHttpStatus = httpMatch
+    ? Number.parseInt(httpMatch[1]!, 10)
+    : null
+  const httpStatus =
+    parsedHttpStatus !== null &&
+    parsedHttpStatus >= 100 &&
+    parsedHttpStatus <= 599
+      ? parsedHttpStatus
+      : null
+
+  return {
+    runId: params.runId,
+    vendor: params.vendor,
+    triggerKind: params.triggerKind,
+    phase,
+    status,
+    startedAtIso: params.startedAtIso,
+    finishedAtIso: params.finishedAtIso,
+    httpStatus,
+    cooldownUntilIso: cooldown.active ? cooldown.cooldownUntilIso : null,
+    itemsFetched,
+    itemsChanged,
+    itemsPublished,
+    itemsStaged,
+    itemsQuarantined,
+    itemsClosed,
+    dropRatioPrev: ing?.dropRatioPrev ?? null,
+    dropRatioCurr: ing?.dropRatioCurr ?? null,
+    errorSummary: outcome.reason ? outcome.reason.slice(0, 500) : null,
+    metricsJson: {
+      postsSent: ing?.postsSent ?? 0,
+      reconciliationAttached: ing?.reconciliationAttached ?? false,
+      saerDeepExpandedCount: outcome.saerDeepExpandedCount ?? 0,
+      saerSeatPatchedCount: outcome.saerSeatPatchedCount ?? 0,
+      jinnahPagesFetched: outcome.jinnahPagesFetched ?? 0,
+      jinnahSweepCompleted: outcome.jinnahSweepCompleted ?? false,
+      dropBreakerTripped: ing?.dropBreakerTripped ?? [],
+      ...(params.serverPktNowIso
+        ? { serverPktNowIso: params.serverPktNowIso }
+        : {}),
+      ...(params.inventoryRevision !== undefined &&
+      params.inventoryRevision !== null
+        ? { inventoryRevision: params.inventoryRevision }
+        : {}),
+    },
+  }
 }
 
 export async function triggerNextjsCacheRevalidation(params: {
@@ -379,7 +696,7 @@ export function parseVendorSyncCliArgs(
     const normalized = normalizeRunnerVendorKey(vendorRaw)
     if (!normalized) {
       throw new Error(
-        `Invalid --vendor "${vendorRaw}". Expected one of: upsky, saer, tfc, jinnah.`
+        `Invalid --vendor "${vendorRaw}". Expected one of: ${RUNNER_VENDOR_KEYS.join(", ")}.`
       )
     }
     vendor = normalized
@@ -682,6 +999,17 @@ export function buildVendorSyncStatusReport(options?: {
         hotels: Object.keys(state.vendors.jinnah.itemHashes.hotels).length,
       },
     },
+    rahimia: {
+      vendor: "rahimia",
+      cooldown: getEffectiveVendorCooldown("rahimia", state, transport, nowMs),
+      lastSummaryAtIso: state.vendors.rahimia.lastSummaryAtIso,
+      lastDeepAtIso: state.vendors.rahimia.lastDeepAtIso,
+      hashedCounts: {
+        packages: Object.keys(state.vendors.rahimia.itemHashes.packages).length,
+        tickets: Object.keys(state.vendors.rahimia.itemHashes.tickets).length,
+        hotels: Object.keys(state.vendors.rahimia.itemHashes.hotels).length,
+      },
+    },
   }
 
   let totalActive = 0
@@ -812,7 +1140,11 @@ export interface VendorSyncExecutionResult {
   ok: boolean
   exitCode: number
   skippedReason?:
-    "paused" | "outside_pkt_hours" | "lock_held" | "vendor_disabled"
+    | "paused"
+    | "outside_pkt_hours"
+    | "lock_held"
+    | "vendor_disabled"
+    | "config_unavailable"
   message: string
   outcomes: Partial<Record<RunnerVendorKey, VendorCycleOutcome>>
   cyclesExecuted: number
@@ -834,6 +1166,7 @@ export interface OrchestratorDeps {
   upskyCommissionDeductionPkr?: number
   jinnahCommissionDeductionPkr?: number
   fetchLiveConfig?: boolean
+  reportRunTelemetry?: boolean
   syncUrlOverride?: string
   syncTokenOverride?: string
   publishStagedFn?: (
@@ -874,6 +1207,8 @@ async function runJinnahCycle(params: {
   fetchImpl?: typeof fetch
   sleepFn: (ms: number) => Promise<void>
   jinnahCommissionDeductionPkr: number
+  dropBreakerRatio?: number
+  dropBreakerConfirmations?: number
   jinnahPhase2Only?: boolean
   jinnahPhase1Refs?: readonly string[]
   jinnahPhase1OptionRefs?: Readonly<Record<string, readonly string[]>>
@@ -1220,6 +1555,9 @@ async function runJinnahCycle(params: {
       reconcileTickets: canReconcileTickets,
       forceReconcile: args.forceReconcile,
       forceRevalidate: state.vendors.jinnah.needsRevalidation,
+      dropBreakerRatio: params.dropBreakerRatio,
+      dropBreakerConfirmations: params.dropBreakerConfirmations,
+      stageOnly: args.stageOnly,
       prevConsecutiveDropConfirmations:
         state.vendors.jinnah.consecutiveDropConfirmations,
       deadlineAtMs: params.deadlineAtMs,
@@ -1337,6 +1675,8 @@ async function runSingleVendorCycle(params: {
   sleepFn: (ms: number) => Promise<void>
   upskyCommissionDeductionPkr: number
   jinnahCommissionDeductionPkr?: number
+  dropBreakerRatio?: number
+  dropBreakerConfirmations?: number
   saerPhase2Only?: boolean
   saerSummaryFingerprints?: Readonly<Record<string, string>>
   jinnahPhase2Only?: boolean
@@ -1407,6 +1747,8 @@ async function runSingleVendorCycle(params: {
       jinnahCommissionDeductionPkr:
         params.jinnahCommissionDeductionPkr ??
         DEFAULT_JINNAH_COMMISSION_DEDUCTION_PKR,
+      dropBreakerRatio: params.dropBreakerRatio,
+      dropBreakerConfirmations: params.dropBreakerConfirmations,
       jinnahPhase2Only: params.jinnahPhase2Only,
       jinnahPhase1Refs: params.jinnahPhase1Refs,
       jinnahPhase1OptionRefs: params.jinnahPhase1OptionRefs,
@@ -1635,9 +1977,32 @@ async function runSingleVendorCycle(params: {
           queueOrCacheMutated = true
         }
 
-        // Evict vanished flights absent from healthy Phase 2 deep response (E-077)
+        // Evict vanished flights absent from healthy Phase 2 deep response (E-077),
+        // but NEVER evict on a silent empty HTTP 200 when prior healthy inventory exists.
         const evictedFlightIds = new Set<string>()
-        if (failedFlightSet.size === 0) {
+        const hadPreviousSaerInventory =
+          Object.keys(deepCache).length > 0 ||
+          Object.keys(state.saerQueue.flights).length > 0 ||
+          summaryPackages.length > 0
+        const isSilentEmptyPhase2 =
+          selectedFlightIds.length > 0 &&
+          failedFlightSet.size === 0 &&
+          deepPkgs.length === 0 &&
+          returnedFlightSet.size === 0 &&
+          hadPreviousSaerInventory
+
+        if (isSilentEmptyPhase2) {
+          phase2Failed = true
+          logger.log(
+            "warn",
+            "saer.phase2_silent_empty",
+            `SAER Phase 2 returned 0 packages for ${selectedFlightIds.length} requested flight(s) with HTTP 200; refusing to evict live inventory.`,
+            {
+              selectedFlightCount: selectedFlightIds.length,
+              selectedFlightIds,
+            }
+          )
+        } else if (failedFlightSet.size === 0) {
           for (const requestedFid of selectedFlightIds) {
             if (!returnedFlightSet.has(requestedFid)) {
               evictedFlightIds.add(requestedFid)
@@ -1738,6 +2103,9 @@ async function runSingleVendorCycle(params: {
         reconcileTickets: saerTicketsComplete,
         forceReconcile: args.forceReconcile,
         forceRevalidate: state.vendors.saer.needsRevalidation,
+        dropBreakerRatio: params.dropBreakerRatio,
+        dropBreakerConfirmations: params.dropBreakerConfirmations,
+        stageOnly: args.stageOnly,
         prevConsecutiveDropConfirmations:
           state.vendors.saer.consecutiveDropConfirmations,
         deadlineAtMs: params.deadlineAtMs,
@@ -1926,9 +2294,10 @@ async function runSingleVendorCycle(params: {
             cachedHotelMap.set(h.vendorHotelRef, coalesced)
             state.upskyCursor.hotelRatesCache[h.vendorHotelRef] = coalesced
           }
-          state.upskyCursor.lastHotelRatesAtIso = nowIso
           state.vendors.upsky.lastDeepAtIso = nowIso
         }
+        // Always advance hotel-rates timestamp on successful fetch (even 0 rows) to prevent 45m polling loops
+        state.upskyCursor.lastHotelRatesAtIso = nowIso
       } catch (err: unknown) {
         phase2Failed = true
         const until = recordCooldownOnState(state, "upsky", err, nowMs)
@@ -1994,6 +2363,9 @@ async function runSingleVendorCycle(params: {
         reconcileTickets: true,
         forceReconcile: args.forceReconcile,
         forceRevalidate: state.vendors.upsky.needsRevalidation,
+        dropBreakerRatio: params.dropBreakerRatio,
+        dropBreakerConfirmations: params.dropBreakerConfirmations,
+        stageOnly: args.stageOnly,
         prevConsecutiveDropConfirmations:
           state.vendors.upsky.consecutiveDropConfirmations,
         deadlineAtMs: params.deadlineAtMs,
@@ -2056,171 +2428,308 @@ async function runSingleVendorCycle(params: {
     }
   }
 
-  // Vendor: "tfc"
-  let tfcPackages: AlRamlahVendorSyncPackageV2[] = []
-  let tfcTickets: AlRamlahVendorSyncTicketV2[] = []
-  let tfcCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
-  let tfcExportedAtIso = nowIso
+  if (vendor === "rahimia") {
+    let rahimiaPackages: AlRamlahVendorSyncPackageV2[] = []
+    let rahimiaTickets: AlRamlahVendorSyncTicketV2[] = []
+    let rahimiaCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
+    let rahimiaPortalMeta: AlRamlahVendorSyncPayloadV2["portalMeta"] | undefined
+    let rahimiaExportedAtIso = nowIso
 
-  try {
-    const p1 = await transport.fetchTfcSummary(todayPkt)
-    tfcPackages = p1.packages ?? []
-    tfcTickets = p1.tickets ?? []
-    tfcCatalog = p1.calculatorCatalog
-    tfcExportedAtIso = p1.exportedAtIso || nowIso
-  } catch (err: unknown) {
-    const until = recordCooldownOnState(state, "tfc", err, nowMs)
+    try {
+      const p1 = await transport.fetchRahimiaSummary(todayPkt)
+      rahimiaPackages = p1.packages ?? []
+      rahimiaTickets = p1.tickets ?? []
+      rahimiaCatalog = p1.calculatorCatalog
+      rahimiaPortalMeta = p1.portalMeta
+      rahimiaExportedAtIso = p1.exportedAtIso || nowIso
+    } catch (err: unknown) {
+      const until = recordCooldownOnState(state, "rahimia", err, nowMs)
+      saveState(paths, state)
+      const msg = err instanceof Error ? err.message : String(err)
+      logger.log("error", "rahimia.phase1_error", msg, {
+        cooldownUntilIso: until,
+      })
+      return {
+        deepCache,
+        outcome: { vendor: "rahimia", status: "error", reason: msg },
+      }
+    }
+
+    if (rahimiaPackages.length === 0) {
+      logger.log(
+        "warn",
+        "rahimia.summary_empty",
+        "Rahimia Phase 1 returned 0 packages; skipping reconciliation (possible auth expiry or empty feed)."
+      )
+      return {
+        deepCache,
+        outcome: {
+          vendor: "rahimia",
+          status: "skipped_empty",
+          reason: "Phase 1 returned 0 packages",
+        },
+      }
+    }
+
+    const preservedRahimiaHotelCount =
+      rahimiaCatalog?.hotels?.length ??
+      state.vendors.rahimia.lastSuccessSummaryCounts?.hotels ??
+      0
+    state.vendors.rahimia.lastSummaryAtIso = nowIso
+    state.vendors.rahimia.lastSuccessSummaryCounts = {
+      packages: rahimiaPackages.length,
+      tickets: rahimiaTickets.length,
+      hotels: preservedRahimiaHotelCount,
+    }
     saveState(paths, state)
-    const msg = err instanceof Error ? err.message : String(err)
-    logger.log("error", "tfc.phase1_error", msg, { cooldownUntilIso: until })
+
+    let rahimiaIngestion: VendorDeltaIngestionResult
+    try {
+      rahimiaIngestion = await ingestVendorDelta({
+        vendor: "rahimia",
+        exportedAtIso: rahimiaExportedAtIso,
+        portalMeta: rahimiaPortalMeta,
+        packages: rahimiaPackages,
+        tickets: rahimiaTickets,
+        calculatorCatalog: rahimiaCatalog,
+        prevHashes: state.vendors.rahimia.itemHashes,
+        summaryScanHealthy: true,
+        packageScanHealthy: true,
+        ticketScanHealthy: true,
+        packageScopeComplete: false,
+        ticketScopeComplete: rahimiaTickets.length === 0,
+        reconcileWithFlight: true,
+        reconcileLandOnly: rahimiaPackages.some(
+          (p) => p.packageMode === "land_only"
+        ),
+        reconcileTickets: true,
+        forceReconcile: args.forceReconcile,
+        forceRevalidate: state.vendors.rahimia.needsRevalidation,
+        dropBreakerRatio: params.dropBreakerRatio,
+        dropBreakerConfirmations: params.dropBreakerConfirmations,
+        stageOnly: args.stageOnly,
+        prevConsecutiveDropConfirmations:
+          state.vendors.rahimia.consecutiveDropConfirmations,
+        deadlineAtMs: params.deadlineAtMs,
+        nowFn: params.nowFn,
+        activePackageRefs: rahimiaPackages.map((p) => p.vendorExternalRef),
+        activeTicketRefs: rahimiaTickets.map((t) => t.vendorExternalRef),
+        syncUrl,
+        syncToken,
+        chunkDelayMs: config.chunkDelayMs,
+        autoPublish,
+        dryRun: args.dryRun,
+        fetchImpl: params.fetchImpl,
+        sleepFn: params.sleepFn,
+        onChunkCommitted: (nextHashes) => {
+          state.vendors.rahimia.itemHashes = nextHashes
+          saveState(paths, state)
+        },
+      })
+    } catch (err: unknown) {
+      if (err instanceof DeltaIngestionError && err.needsRevalidation) {
+        state.vendors.rahimia.needsRevalidation = true
+        saveState(paths, state)
+      }
+      const msg = err instanceof Error ? err.message : String(err)
+      logger.log("error", "rahimia.ingest_error", msg)
+      return {
+        deepCache,
+        outcome: { vendor: "rahimia", status: "error", reason: msg },
+      }
+    }
+
+    state.vendors.rahimia.itemHashes = rahimiaIngestion.nextHashes
+    state.vendors.rahimia.consecutiveDropConfirmations =
+      rahimiaIngestion.nextConsecutiveDropConfirmations
+    state.vendors.rahimia.needsRevalidation = rahimiaIngestion.needsRevalidation
+    saveState(paths, state)
+
     return {
       deepCache,
-      outcome: { vendor: "tfc", status: "error", reason: msg },
+      outcome: {
+        vendor: "rahimia",
+        status: "synced",
+        summaryCounts: {
+          packages: rahimiaPackages.length,
+          tickets: rahimiaTickets.length,
+          hotels: preservedRahimiaHotelCount,
+        },
+        ingestion: rahimiaIngestion,
+      },
     }
-  }
+  } else if (vendor === "tfc") {
+    let tfcPackages: AlRamlahVendorSyncPackageV2[] = []
+    let tfcTickets: AlRamlahVendorSyncTicketV2[] = []
+    let tfcCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
+    let tfcExportedAtIso = nowIso
 
-  const tfcHealthy = tfcPackages.length > 0 || tfcTickets.length > 0
-  if (!tfcHealthy) {
-    logger.log(
-      "warn",
-      "tfc.summary_empty",
-      "TFC Phase 1 returned 0 packages and 0 tickets; skipping reconciliation."
-    )
+    try {
+      const p1 = await transport.fetchTfcSummary(todayPkt)
+      tfcPackages = p1.packages ?? []
+      tfcTickets = p1.tickets ?? []
+      tfcCatalog = p1.calculatorCatalog
+      tfcExportedAtIso = p1.exportedAtIso || nowIso
+    } catch (err: unknown) {
+      const until = recordCooldownOnState(state, "tfc", err, nowMs)
+      saveState(paths, state)
+      const msg = err instanceof Error ? err.message : String(err)
+      logger.log("error", "tfc.phase1_error", msg, { cooldownUntilIso: until })
+      return {
+        deepCache,
+        outcome: { vendor: "tfc", status: "error", reason: msg },
+      }
+    }
+
+    const tfcHealthy = tfcPackages.length > 0 || tfcTickets.length > 0
+    if (!tfcHealthy) {
+      logger.log(
+        "warn",
+        "tfc.summary_empty",
+        "TFC Phase 1 returned 0 packages and 0 tickets; skipping reconciliation."
+      )
+      return {
+        deepCache,
+        outcome: {
+          vendor: "tfc",
+          status: "skipped_empty",
+          reason: "Phase 1 returned 0 packages and 0 tickets",
+        },
+      }
+    }
+
+    const preservedHotelCount =
+      tfcCatalog?.hotels?.length ??
+      state.vendors.tfc.lastSuccessSummaryCounts?.hotels ??
+      0
+    state.vendors.tfc.lastSummaryAtIso = nowIso
+    state.vendors.tfc.lastSuccessSummaryCounts = {
+      packages: tfcPackages.length,
+      tickets: tfcTickets.length,
+      hotels: preservedHotelCount,
+    }
+    saveState(paths, state)
+
+    const tfcPlan = planTfcSecondaryWork({
+      cursor: state.tfcCursor,
+      nowMs,
+      catalogTtlHours: config.tfcCatalogTtlHours,
+    })
+    let tfcPhase2Failed = false
+    let tfcCatalogFetchedOk = false
+
+    if (tfcPlan.shouldFetchCalculatorCatalog) {
+      try {
+        const catRes = await transport.fetchTfcCalculatorCatalog()
+        tfcCatalog = catRes.calculatorCatalog
+        tfcCatalogFetchedOk = true
+      } catch (err: unknown) {
+        tfcPhase2Failed = true
+        const until = recordCooldownOnState(state, "tfc", err, nowMs)
+        saveState(paths, state)
+        logger.log(
+          "warn",
+          "tfc.phase2_catalog_error",
+          err instanceof Error ? err.message : String(err),
+          { cooldownUntilIso: until }
+        )
+      }
+    }
+
+    // Phase 1 fetchTfcSummary returns the full package & ticket set; decouple reconciliation from Phase 2 catalog TTL/failure (E-040)
+    const canReconcileTfc = tfcHealthy
+    let tfcIngestion: VendorDeltaIngestionResult
+    try {
+      tfcIngestion = await ingestVendorDelta({
+        vendor: "tfc",
+        exportedAtIso: tfcExportedAtIso,
+        packages: tfcPackages,
+        tickets: tfcTickets,
+        calculatorCatalog: tfcCatalog,
+        prevHashes: state.vendors.tfc.itemHashes,
+        summaryScanHealthy: canReconcileTfc,
+        packageScanHealthy: tfcHealthy,
+        ticketScanHealthy: tfcHealthy,
+        packageScopeComplete: canReconcileTfc && tfcPackages.length === 0,
+        ticketScopeComplete: canReconcileTfc && tfcTickets.length === 0,
+        reconcileWithFlight: true,
+        reconcileLandOnly: tfcPackages.some((p) => p.packageMode === "land_only"),
+        reconcileTickets: true,
+        forceReconcile: args.forceReconcile,
+        forceRevalidate: state.vendors.tfc.needsRevalidation,
+        dropBreakerRatio: params.dropBreakerRatio,
+        dropBreakerConfirmations: params.dropBreakerConfirmations,
+        stageOnly: args.stageOnly,
+        prevConsecutiveDropConfirmations:
+          state.vendors.tfc.consecutiveDropConfirmations,
+        deadlineAtMs: params.deadlineAtMs,
+        nowFn: params.nowFn,
+        activePackageRefs: canReconcileTfc
+          ? tfcPackages.map((p) => p.vendorExternalRef)
+          : undefined,
+        activeTicketRefs: canReconcileTfc
+          ? tfcTickets.map((t) => t.vendorExternalRef)
+          : undefined,
+        syncUrl,
+        syncToken,
+        chunkDelayMs: config.chunkDelayMs,
+        autoPublish,
+        dryRun: args.dryRun,
+        fetchImpl: params.fetchImpl,
+        sleepFn: params.sleepFn,
+        onChunkCommitted: (nextHashes) => {
+          state.vendors.tfc.itemHashes = nextHashes
+          saveState(paths, state)
+        },
+      })
+    } catch (err: unknown) {
+      if (err instanceof DeltaIngestionError && err.needsRevalidation) {
+        state.vendors.tfc.needsRevalidation = true
+        saveState(paths, state)
+      }
+      const msg = err instanceof Error ? err.message : String(err)
+      logger.log("error", "tfc.ingest_error", msg)
+      return {
+        deepCache,
+        outcome: { vendor: "tfc", status: "error", reason: msg },
+      }
+    }
+
+    state.vendors.tfc.itemHashes = tfcIngestion.nextHashes
+    state.vendors.tfc.consecutiveDropConfirmations =
+      tfcIngestion.nextConsecutiveDropConfirmations
+    state.vendors.tfc.needsRevalidation = tfcIngestion.needsRevalidation
+
+    if (tfcCatalogFetchedOk && !args.dryRun && !tfcIngestion.abortedByDeadline) {
+      state.tfcCursor.lastCalculatorCatalogAtIso = nowIso
+      state.vendors.tfc.lastDeepAtIso = nowIso
+      state.vendors.tfc.lastSuccessSummaryCounts = {
+        packages: tfcPackages.length,
+        tickets: tfcTickets.length,
+        hotels: tfcCatalog?.hotels?.length ?? preservedHotelCount,
+      }
+    }
+    saveState(paths, state)
+
     return {
       deepCache,
       outcome: {
         vendor: "tfc",
-        status: "skipped_empty",
-        reason: "Phase 1 returned 0 packages and 0 tickets",
+        status: tfcPhase2Failed ? "error" : "synced",
+        ...(tfcPhase2Failed
+          ? { reason: state.vendors.tfc.cooldownReason ?? "TFC Phase 2 error" }
+          : {}),
+        summaryCounts: {
+          packages: tfcPackages.length,
+          tickets: tfcTickets.length,
+          hotels: tfcCatalog?.hotels?.length ?? preservedHotelCount,
+        },
+        ingestion: tfcIngestion,
       },
     }
-  }
-
-  const preservedHotelCount =
-    tfcCatalog?.hotels?.length ??
-    state.vendors.tfc.lastSuccessSummaryCounts?.hotels ??
-    0
-  state.vendors.tfc.lastSummaryAtIso = nowIso
-  state.vendors.tfc.lastSuccessSummaryCounts = {
-    packages: tfcPackages.length,
-    tickets: tfcTickets.length,
-    hotels: preservedHotelCount,
-  }
-  saveState(paths, state)
-
-  const tfcPlan = planTfcSecondaryWork({
-    cursor: state.tfcCursor,
-    nowMs,
-    catalogTtlHours: config.tfcCatalogTtlHours,
-  })
-  let tfcPhase2Failed = false
-  let tfcCatalogFetchedOk = false
-
-  if (tfcPlan.shouldFetchCalculatorCatalog) {
-    try {
-      const catRes = await transport.fetchTfcCalculatorCatalog()
-      tfcCatalog = catRes.calculatorCatalog
-      tfcCatalogFetchedOk = true
-    } catch (err: unknown) {
-      tfcPhase2Failed = true
-      const until = recordCooldownOnState(state, "tfc", err, nowMs)
-      saveState(paths, state)
-      logger.log(
-        "warn",
-        "tfc.phase2_catalog_error",
-        err instanceof Error ? err.message : String(err),
-        { cooldownUntilIso: until }
-      )
-    }
-  }
-
-  // Phase 1 fetchTfcSummary returns the full package & ticket set; decouple reconciliation from Phase 2 catalog TTL/failure (E-040)
-  const canReconcileTfc = tfcHealthy
-  let tfcIngestion: VendorDeltaIngestionResult
-  try {
-    tfcIngestion = await ingestVendorDelta({
-      vendor: "tfc",
-      exportedAtIso: tfcExportedAtIso,
-      packages: tfcPackages,
-      tickets: tfcTickets,
-      calculatorCatalog: tfcCatalog,
-      prevHashes: state.vendors.tfc.itemHashes,
-      summaryScanHealthy: canReconcileTfc,
-      packageScanHealthy: tfcHealthy,
-      ticketScanHealthy: tfcHealthy,
-      packageScopeComplete: canReconcileTfc && tfcPackages.length === 0,
-      ticketScopeComplete: canReconcileTfc && tfcTickets.length === 0,
-      reconcileWithFlight: true,
-      reconcileLandOnly: tfcPackages.some((p) => p.packageMode === "land_only"),
-      reconcileTickets: true,
-      forceReconcile: args.forceReconcile,
-      forceRevalidate: state.vendors.tfc.needsRevalidation,
-      prevConsecutiveDropConfirmations:
-        state.vendors.tfc.consecutiveDropConfirmations,
-      deadlineAtMs: params.deadlineAtMs,
-      nowFn: params.nowFn,
-      activePackageRefs: canReconcileTfc
-        ? tfcPackages.map((p) => p.vendorExternalRef)
-        : undefined,
-      activeTicketRefs: canReconcileTfc
-        ? tfcTickets.map((t) => t.vendorExternalRef)
-        : undefined,
-      syncUrl,
-      syncToken,
-      chunkDelayMs: config.chunkDelayMs,
-      autoPublish,
-      dryRun: args.dryRun,
-      fetchImpl: params.fetchImpl,
-      sleepFn: params.sleepFn,
-      onChunkCommitted: (nextHashes) => {
-        state.vendors.tfc.itemHashes = nextHashes
-        saveState(paths, state)
-      },
-    })
-  } catch (err: unknown) {
-    if (err instanceof DeltaIngestionError && err.needsRevalidation) {
-      state.vendors.tfc.needsRevalidation = true
-      saveState(paths, state)
-    }
-    const msg = err instanceof Error ? err.message : String(err)
-    logger.log("error", "tfc.ingest_error", msg)
-    return {
-      deepCache,
-      outcome: { vendor: "tfc", status: "error", reason: msg },
-    }
-  }
-
-  state.vendors.tfc.itemHashes = tfcIngestion.nextHashes
-  state.vendors.tfc.consecutiveDropConfirmations =
-    tfcIngestion.nextConsecutiveDropConfirmations
-  state.vendors.tfc.needsRevalidation = tfcIngestion.needsRevalidation
-
-  if (tfcCatalogFetchedOk && !args.dryRun && !tfcIngestion.abortedByDeadline) {
-    state.tfcCursor.lastCalculatorCatalogAtIso = nowIso
-    state.vendors.tfc.lastDeepAtIso = nowIso
-    state.vendors.tfc.lastSuccessSummaryCounts = {
-      packages: tfcPackages.length,
-      tickets: tfcTickets.length,
-      hotels: tfcCatalog?.hotels?.length ?? preservedHotelCount,
-    }
-  }
-  saveState(paths, state)
-
-  return {
-    deepCache,
-    outcome: {
-      vendor: "tfc",
-      status: tfcPhase2Failed ? "error" : "synced",
-      ...(tfcPhase2Failed
-        ? { reason: state.vendors.tfc.cooldownReason ?? "TFC Phase 2 error" }
-        : {}),
-      summaryCounts: {
-        packages: tfcPackages.length,
-        tickets: tfcTickets.length,
-        hotels: tfcCatalog?.hotels?.length ?? preservedHotelCount,
-      },
-      ingestion: tfcIngestion,
-    },
+  } else {
+    const _exhaustive: never = vendor
+    throw new Error(`Unsupported runner vendor: ${String(_exhaustive)}`)
   }
 }
 
@@ -2535,35 +3044,134 @@ export async function executeVendorSyncCommand(
     let liveVendorConfigs: Partial<
       Record<RunnerVendorKey, LiveVendorSyncConfigEntry>
     > = {}
-    const shouldFetchLiveCfg =
-      (deps.fetchLiveConfig === true ||
-        (deps.syncUrlOverride === undefined &&
-          (deps.upskyCommissionDeductionPkr === undefined ||
-            deps.jinnahCommissionDeductionPkr === undefined))) &&
-      syncToken.trim().length >= 24
+    let liveSyncSettings: LiveVendorSyncSettings | undefined
+    let liveServerPktNowIso: string | null = null
+    let liveInventoryRevision: number | null = null
 
-    if (shouldFetchLiveCfg) {
+    const requiresLiveCfg =
+      deps.fetchLiveConfig === true ||
+      (deps.syncUrlOverride === undefined &&
+        (deps.upskyCommissionDeductionPkr === undefined ||
+          deps.jinnahCommissionDeductionPkr === undefined))
+
+    if (requiresLiveCfg && syncToken.trim().length < 24) {
+      const msg =
+        "[vendor:sync] Missing VENDOR_SYNC_TOKEN (>= 24 chars); aborting live vendor scraping (fail-closed)."
+      logger.log("error", "config.live_fetch_failed", msg)
+      out(msg)
+      return {
+        ok: false,
+        exitCode: 1,
+        skippedReason: "config_unavailable",
+        message: msg,
+        outcomes: {},
+        cyclesExecuted: 0,
+      }
+    }
+
+    if (requiresLiveCfg) {
       try {
-        liveVendorConfigs = await fetchLiveVendorSyncConfig({
+        const envelope = await fetchLiveVendorSyncConfigEnvelope({
           syncUrl,
           syncToken,
           fetchImpl: deps.fetchImpl,
         })
-      } catch (cfgErr: unknown) {
+        liveVendorConfigs = envelope.vendors
+        liveSyncSettings = envelope.syncSettings
+        liveServerPktNowIso = envelope.serverPktNowIso ?? null
+        liveInventoryRevision = envelope.inventoryRevision ?? null
         logger.log(
-          "warn",
-          "config.live_fetch_failed",
-          `Could not fetch live /api/admin/vendor-sync/config; falling back to defaults (${cfgErr instanceof Error ? cfgErr.message : String(cfgErr)}).`
+          "info",
+          "config.live_fetch_ok",
+          "Loaded live /api/admin/vendor-sync/config",
+          {
+            vendorCount: Object.keys(liveVendorConfigs).length,
+            globalEnabled: liveSyncSettings?.globalEnabled ?? null,
+            serverPktNowIso: liveServerPktNowIso,
+            inventoryRevision: liveInventoryRevision,
+          }
         )
+      } catch (cfgErr: unknown) {
+        const msg = `[vendor:sync] Fail-closed: could not fetch live /api/admin/vendor-sync/config; aborting vendor scraping (${cfgErr instanceof Error ? cfgErr.message : String(cfgErr)}).`
+        logger.log("error", "config.live_fetch_failed", msg)
+        out(msg)
+        return {
+          ok: false,
+          exitCode: 1,
+          skippedReason: "config_unavailable",
+          message: msg,
+          outcomes: {},
+          cyclesExecuted: 0,
+        }
       }
     }
+
+    if (args.scheduled && liveSyncSettings?.globalEnabled === false) {
+      const msg =
+        "[vendor:sync] Server control plane has vendor sync paused (syncSettings.globalEnabled=false); skipping scheduled run with 0 MCP calls."
+      logger.log("info", "run.skipped_server_paused", msg)
+      out(msg)
+      return {
+        ok: true,
+        exitCode: 0,
+        skippedReason: "paused",
+        message: msg,
+        outcomes: {},
+        cyclesExecuted: 0,
+      }
+    }
+
+    const serverStartMinutes = parsePktMinutes(liveSyncSettings?.windowStartPkt)
+    const serverEndMinutes = parsePktMinutes(liveSyncSettings?.windowEndPkt)
+    const hasServerWindow =
+      serverStartMinutes !== null &&
+      serverEndMinutes !== null &&
+      serverStartMinutes < 24 * 60 &&
+      serverEndMinutes >= 1 &&
+      serverEndMinutes <= 24 * 60
+    const effectiveWindowPkt = hasServerWindow
+      ? { startMinutes: serverStartMinutes, endMinutes: serverEndMinutes }
+      : {
+          startMinutes: config.activeHoursPkt.startHour * 60,
+          endMinutes: config.activeHoursPkt.endHour * 60,
+        }
+
+    if (
+      hasServerWindow &&
+      !args.forceHours &&
+      !isWithinPktMinuteWindow(new Date(nowFn()), effectiveWindowPkt)
+    ) {
+      const pkt = getPktClock(new Date(nowFn()))
+      const msg = `[vendor:sync] Outside server PKT active hours (${formatPktMinutes(effectiveWindowPkt.startMinutes)}-${formatPktMinutes(effectiveWindowPkt.endMinutes)} Asia/Karachi; current ${pkt.timestampPkt}). Skipping with 0 MCP calls.`
+      logger.log("info", "run.skipped_pkt_hours", msg)
+      out(msg)
+      return {
+        ok: true,
+        exitCode: 0,
+        skippedReason: "outside_pkt_hours",
+        message: msg,
+        outcomes: {},
+        cyclesExecuted: 0,
+      }
+    }
+
+    const dropBreakerRatio = liveSyncSettings?.dropBreakerRatio
+    const dropBreakerConfirmations = liveSyncSettings?.dropBreakerConfirmations
+    const shouldReportTelemetry =
+      deps.reportRunTelemetry ?? deps.syncUrlOverride === undefined
+    const triggerKind: VendorSyncRunTriggerKind = args.scheduled
+      ? "scheduled"
+      : args.command === "bootstrap"
+        ? "bootstrap"
+        : "manual"
+    const runId = crypto.randomUUID()
 
     const { state } = loadOrInitState(paths)
     let deepCache = loadDeepCache(paths)
     let jinnahCache = loadJinnahPackagesCache(paths)
     const candidateVendors: RunnerVendorKey[] = args.vendor
       ? [args.vendor]
-      : ["upsky", "tfc", "saer", "jinnah"]
+      : ["upsky", "rahimia", "tfc", "saer", "jinnah"]
     const disabledVendorSet = new Set<RunnerVendorKey>(
       config.disabledVendors ?? []
     )
@@ -2631,7 +3239,7 @@ export async function executeVendorSyncCommand(
       const cycleDate = new Date(cycleNowMs)
       if (
         !args.forceHours &&
-        !isWithinPktActiveHours(cycleDate, config.activeHoursPkt)
+        !isWithinPktMinuteWindow(cycleDate, effectiveWindowPkt)
       ) {
         logger.log(
           "info",
@@ -2670,9 +3278,35 @@ export async function executeVendorSyncCommand(
         sleepFn,
         upskyCommissionDeductionPkr: commissionPkr,
         jinnahCommissionDeductionPkr: jinnahCommissionPkr,
+        dropBreakerRatio,
+        dropBreakerConfirmations,
         saerPhase2Only: false,
         jinnahPhase2Only: false,
       })
+      if (shouldReportTelemetry) {
+        const finishedMs = nowFn()
+        await postVendorSyncRunTelemetry({
+          syncUrl,
+          syncToken,
+          fetchImpl: deps.fetchImpl,
+          payload: buildRunTelemetryPayload({
+            runId,
+            vendor,
+            triggerKind,
+            outcome: res.outcome,
+            startedAtIso: cycleDate.toISOString(),
+            finishedAtIso: new Date(finishedMs).toISOString(),
+            cooldown: getEffectiveVendorCooldown(
+              vendor,
+              state,
+              transport,
+              finishedMs
+            ),
+            serverPktNowIso: liveServerPktNowIso,
+            inventoryRevision: liveInventoryRevision,
+          }),
+        })
+      }
       deepCache = res.deepCache
       if (res.jinnahCache) {
         jinnahCache = res.jinnahCache
@@ -2742,7 +3376,7 @@ export async function executeVendorSyncCommand(
         const waveNow = new Date(nowFn())
         if (
           !args.forceHours &&
-          !isWithinPktActiveHours(waveNow, config.activeHoursPkt)
+          !isWithinPktMinuteWindow(waveNow, effectiveWindowPkt)
         ) {
           logger.log(
             "info",
@@ -2784,9 +3418,36 @@ export async function executeVendorSyncCommand(
             fetchImpl: deps.fetchImpl,
             sleepFn,
             upskyCommissionDeductionPkr: commissionPkr,
+            dropBreakerRatio,
+            dropBreakerConfirmations,
             saerPhase2Only: true,
             saerSummaryFingerprints,
           })
+          if (shouldReportTelemetry) {
+            const finishedMs = nowFn()
+            await postVendorSyncRunTelemetry({
+              syncUrl,
+              syncToken,
+              fetchImpl: deps.fetchImpl,
+              payload: buildRunTelemetryPayload({
+                runId,
+                vendor: "saer",
+                triggerKind,
+                phaseOverride: "phase2_deep",
+                outcome: waveRes.outcome,
+                startedAtIso: waveNow.toISOString(),
+                finishedAtIso: new Date(finishedMs).toISOString(),
+                cooldown: getEffectiveVendorCooldown(
+                  "saer",
+                  state,
+                  transport,
+                  finishedMs
+                ),
+                serverPktNowIso: liveServerPktNowIso,
+                inventoryRevision: liveInventoryRevision,
+              }),
+            })
+          }
           deepCache = waveRes.deepCache
           outcomes.saer = waveRes.outcome
           remainingSaerUnhydrated = waveRes.remainingSaerUnhydrated ?? 0
@@ -2820,10 +3481,39 @@ export async function executeVendorSyncCommand(
             sleepFn,
             upskyCommissionDeductionPkr: commissionPkr,
             jinnahCommissionDeductionPkr: jinnahCommissionPkr,
+            dropBreakerRatio,
+            dropBreakerConfirmations,
             jinnahPhase2Only: true,
             jinnahPhase1Refs,
             jinnahPhase1OptionRefs,
           })
+          if (shouldReportTelemetry) {
+            const finishedMs = nowFn()
+            await postVendorSyncRunTelemetry({
+              syncUrl,
+              syncToken,
+              fetchImpl: deps.fetchImpl,
+              payload: buildRunTelemetryPayload({
+                runId,
+                vendor: "jinnah",
+                triggerKind,
+                phaseOverride: jWaveRes.outcome.jinnahSweepCompleted
+                  ? "reconcile"
+                  : "phase2_deep",
+                outcome: jWaveRes.outcome,
+                startedAtIso: waveNow.toISOString(),
+                finishedAtIso: new Date(finishedMs).toISOString(),
+                cooldown: getEffectiveVendorCooldown(
+                  "jinnah",
+                  state,
+                  transport,
+                  finishedMs
+                ),
+                serverPktNowIso: liveServerPktNowIso,
+                inventoryRevision: liveInventoryRevision,
+              }),
+            })
+          }
           if (jWaveRes.jinnahCache) {
             jinnahCache = jWaveRes.jinnahCache
           }

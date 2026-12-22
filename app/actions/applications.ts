@@ -3,7 +3,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import { revalidatePath } from "next/cache"
 import { headers } from "next/headers"
-import { and, eq, inArray, sql } from "drizzle-orm"
+import { and, eq, gte, inArray, ne, sql } from "drizzle-orm"
 import { z } from "zod"
 import { db, withTransaction, type DbOrTx } from "@/db"
 import * as schema from "@/db/schema"
@@ -12,12 +12,24 @@ import {
   REVISION_REQUESTED_STATUS,
 } from "@/db/schema/applications"
 import {
+  parseInquirySnapshotJsonb,
+  parseRoomOccupancyRulesJsonb,
+  type InquirySnapshot,
+  type StayLeg,
+} from "@/db/schema/jsonb-parsers"
+import {
   ensureApplicationDocumentPortalUnlockedTx,
   type EnsureDocumentPortalTokenResult,
 } from "@/app/actions/pilgrim-documents"
 import { recordAuditLog } from "@/lib/audit-log"
 import { requireAdmin } from "@/lib/auth-guard"
 import { getCompanyInfo } from "@/lib/company-info"
+import {
+  buildCustomInquirySnapshot,
+  captureGroupPackageSnapshotTx,
+  captureGroupTicketSnapshotTx,
+  sanitizeInquirySnapshotForRole,
+} from "@/lib/domain/inquiry-snapshot"
 import {
   computeDefaultDepositRequiredPkr,
   summarizeLedgerEntries,
@@ -30,7 +42,6 @@ import {
 import { calculateVisaTierAndCost } from "@/lib/domain/visa-calc"
 import { calculateVehicleQuantity } from "@/lib/domain/vehicle-capacity"
 import {
-  getMinHotelBedsForRoomType,
   resolveGroupBookingItineraryWithSync,
   type ResolvedGroupBookingItinerary,
 } from "@/lib/domain/voucher-itinerary"
@@ -50,7 +61,12 @@ import {
   strictAttributionSchema,
   type AttributionPayload,
 } from "@/lib/seo/utm"
+import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
 import { resolveServerBookingOptionPricing } from "@/lib/umrah/flight-matrix-engine"
+import {
+  resolveWholeRoomMultipleValidation,
+  type RoomOccupancyRules,
+} from "@/lib/umrah/vendor-winner-comparator"
 
 // ==========================================
 // PUBLIC TYPES & RESULT CONTRACTS
@@ -245,6 +261,7 @@ export interface PublicStatusApplicationDto {
   preferredAirline: { name: string; iataCode: string } | null
   latestQuote: PublicStatusQuoteSummary | null
   quoteAcceptedByCustomer?: boolean
+  inquirySnapshot?: InquirySnapshot | null
   groupHotelSummary?: ResolvedGroupBookingItinerary | null
   voucherUrl: string | null
   voucherGateState: "unlocked" | "awaiting_deposit" | "locked" | "unapproved"
@@ -291,6 +308,16 @@ const GENERIC_STATUS_AUTH_ERROR =
   "Unable to verify inquiry with the provided reference number and phone number."
 
 class CustomApplicationValidationError extends Error {}
+
+class GroupBookingRoomValidationError extends Error {
+  readonly fieldErrors?: Record<string, string>
+
+  constructor(message: string, fieldErrors?: Record<string, string>) {
+    super(message)
+    this.name = "GroupBookingRoomValidationError"
+    this.fieldErrors = fieldErrors
+  }
+}
 
 const CROCKFORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -1238,6 +1265,16 @@ export async function submitCustomApplication(
     resolvedCitySequence && resolvedCitySequence.startsWith("makkah")
   )
 
+  const selectedHotelsSnapshotMap = new Map<
+    string,
+    {
+      name: string | null
+      starRating: number | null
+      distanceMeters: number | null
+      isShuttle: boolean
+    }
+  >()
+
   if (data.includeHotels && data.hotelStays && data.hotelStays.length > 0) {
     if (arrivalIso && departureIso) {
       const expectedStayNights = Math.max(
@@ -1288,7 +1325,11 @@ export async function submitCustomApplication(
     const matchedHotels = await execDb
       .select({
         id: schema.hotels.id,
+        name: schema.hotels.name,
         city: schema.hotels.city,
+        starRating: schema.hotels.starRating,
+        distanceMeters: schema.hotels.distanceMeters,
+        accessType: schema.hotels.accessType,
         isActive: schema.hotels.isActive,
       })
       .from(schema.hotels)
@@ -1319,6 +1360,21 @@ export async function submitCustomApplication(
           },
         }
       }
+      selectedHotelsSnapshotMap.set(dbHotel.id, {
+        name: typeof dbHotel.name === "string" ? dbHotel.name : null,
+        starRating:
+          typeof dbHotel.starRating === "number" &&
+          dbHotel.starRating >= 1 &&
+          dbHotel.starRating <= 5
+            ? Math.round(dbHotel.starRating)
+            : null,
+        distanceMeters:
+          typeof dbHotel.distanceMeters === "number" &&
+          dbHotel.distanceMeters >= 0
+            ? Math.round(dbHotel.distanceMeters)
+            : null,
+        isShuttle: dbHotel.accessType === "shuttle",
+      })
     }
   }
 
@@ -1415,6 +1471,141 @@ export async function submitCustomApplication(
             }) for ${totalPassportCount} passport(s).`
           : null
 
+      const customGatewayRow =
+        data.includeFlights && data.departureCityId
+          ? (
+              await tx
+                .select({
+                  id: schema.departureCities.id,
+                  airportCode: schema.departureCities.airportCode,
+                })
+                .from(schema.departureCities)
+                .where(eq(schema.departureCities.id, data.departureCityId))
+                .limit(1)
+            ).find(
+              (c) =>
+                c?.id === data.departureCityId &&
+                typeof c.airportCode === "string"
+            ) ?? null
+          : null
+
+      const customAirlineRow =
+        data.includeFlights && data.preferredAirlineId
+          ? (
+              await tx
+                .select({
+                  id: schema.airlines.id,
+                  iataCode: schema.airlines.iataCode,
+                  name: schema.airlines.name,
+                })
+                .from(schema.airlines)
+                .where(eq(schema.airlines.id, data.preferredAirlineId))
+                .limit(1)
+            ).find(
+              (a) =>
+                a?.id === data.preferredAirlineId &&
+                typeof a.iataCode === "string"
+            ) ?? null
+          : null
+
+      const customStayLegs: StayLeg[] =
+        data.includeHotels && data.hotelStays && data.hotelStays.length > 0
+          ? [...data.hotelStays]
+              .sort((a, b) => a.stayOrder - b.stayOrder)
+              .map((stay, idx) => {
+                const meta = selectedHotelsSnapshotMap.get(stay.hotelId)
+                return {
+                  leg: idx + 1,
+                  city: stay.city,
+                  hotelId: stay.hotelId,
+                  name:
+                    meta?.name && meta.name.trim().length > 0
+                      ? meta.name.trim()
+                      : stay.city === "makkah"
+                        ? "Makkah Hotel"
+                        : "Madinah Hotel",
+                  stars: meta?.starRating ?? null,
+                  distanceMeters: meta?.distanceMeters ?? null,
+                  isShuttle: Boolean(meta?.isShuttle),
+                  orSimilar: false,
+                  nights: Math.max(0, Math.round(stay.nights)),
+                  checkInDate: stay.checkInDate ?? null,
+                  checkOutDate: stay.checkOutDate ?? null,
+                }
+              })
+          : []
+
+      const firstMealPlanRaw =
+        data.includeHotels && data.hotelStays?.[0]?.mealPlan
+          ? data.hotelStays[0].mealPlan
+          : "room_only"
+      const customMealPlan:
+        "room_only" | "breakfast" | "half_board" | "full_board" =
+        firstMealPlanRaw === "breakfast" ||
+        firstMealPlanRaw === "half_board" ||
+        firstMealPlanRaw === "full_board"
+          ? firstMealPlanRaw
+          : "room_only"
+
+      const customSnapshot = buildCustomInquirySnapshot({
+        capturedAtIso: now.toISOString(),
+        bookingKind: "custom_builder",
+        flight:
+          data.includeFlights || arrivalIso || departureIso
+            ? {
+                canonicalFlightKey: null,
+                batchCode: null,
+                gatewayCode: customGatewayRow?.airportCode ?? null,
+                arrivalAirportCode: resolvedEntryAirport,
+                airlineIata: customAirlineRow?.iataCode ?? null,
+                airlineName: customAirlineRow?.name ?? null,
+                outboundFlightNumber: null,
+                outboundDate: arrivalIso,
+                outboundTime: null,
+                returnFlightNumber: null,
+                returnDate: departureIso,
+                returnTime: null,
+                baggageAllowance: null,
+                mealIncluded: null,
+                seatsRemainingAtInquiry: null,
+              }
+            : null,
+        hotels:
+          customStayLegs.length > 0 ||
+          data.includeVisa ||
+          data.includeTransport ||
+          data.includeZiyarat
+            ? {
+                stays: customStayLegs,
+                inclusions: {
+                  visa: data.includeVisa,
+                  transport: data.includeTransport,
+                  ziyarat: data.includeZiyarat,
+                  giftedInclusions: [],
+                  hotelMealPlan: customMealPlan,
+                },
+                roomOccupancyRule: null,
+              }
+            : null,
+        pricing: {
+          selectedRoomType: null,
+          pax: {
+            adults,
+            childrenWithBed: children,
+            childrenWithoutBed: 0,
+            infants,
+          },
+          unitRetailPkr: isVisaOnly ? lockedVisaPerPersonPkr : null,
+          unitNetPkr: null,
+          cwbRetailPkr: null,
+          cwbNetPkr: null,
+          infantRetailPkr: null,
+          infantNetPkr: null,
+          totalRetailPkr: initialAgreedTotal,
+          totalNetPkr: null,
+        },
+      })
+
       const [insertedApp] = await tx
         .insert(schema.applications)
         .values({
@@ -1437,6 +1628,7 @@ export async function submitCustomApplication(
           httpReferrer: resolvedAttribution.httpReferrer,
           adults,
           children,
+          childrenWithoutBed: 0,
           infants,
           totalPassportCount,
           bedAndSeatCount,
@@ -1478,6 +1670,7 @@ export async function submitCustomApplication(
           calculatedVisaTier,
           lockedVisaRatePerPersonPkr: lockedVisaPerPersonPkr,
           calculatedVisaTotalPkr,
+          inquirySnapshotJson: customSnapshot,
           agreedTotalPkr: initialAgreedTotal,
           depositRequiredPkr: initialDepositRequired,
           paymentStatus: "unpaid",
@@ -1765,8 +1958,25 @@ export async function submitGroupBookingApplication(
         throw new Error("Selected group Umrah package is not available.")
       }
 
+      const getDepartureValidationError = (
+        dep: typeof schema.groupDepartures.$inferSelect
+      ): string | null => {
+        if (dep.status !== "open" && dep.status !== "filling_fast") {
+          return "This departure batch is closed or sold out. Please select another departure."
+        }
+        if (dep.departureDate < todayPktIso) {
+          return "This departure date has already passed. Please choose an upcoming departure."
+        }
+        const remainingSeats = dep.totalSeats - dep.bookedSeats
+        if (remainingSeats < bedAndSeatCount) {
+          return `Only ${Math.max(0, remainingSeats)} seat(s) remain on batch ${dep.batchCode}, which cannot accommodate ${bedAndSeatCount} seated pilgrim(s).`
+        }
+        return null
+      }
+
       let selectedDeparture: typeof schema.groupDepartures.$inferSelect | null =
         null
+      let deferredVendorADepartureError: string | null = null
 
       if (data.groupDepartureId) {
         const [dep] = await tx
@@ -1786,23 +1996,13 @@ export async function submitGroupBookingApplication(
           )
         }
 
-        if (dep.status !== "open" && dep.status !== "filling_fast") {
-          throw new Error(
-            "This departure batch is closed or sold out. Please select another departure."
-          )
-        }
-
-        if (dep.departureDate < todayPktIso) {
-          throw new Error(
-            "This departure date has already passed. Please choose an upcoming departure."
-          )
-        }
-
-        const remainingSeats = dep.totalSeats - dep.bookedSeats
-        if (remainingSeats < bedAndSeatCount) {
-          throw new Error(
-            `Only ${Math.max(0, remainingSeats)} seat(s) remain on batch ${dep.batchCode}, which cannot accommodate ${bedAndSeatCount} seated pilgrim(s).`
-          )
+        const depErr = getDepartureValidationError(dep)
+        if (depErr) {
+          if (requestedHotelOptionCode) {
+            deferredVendorADepartureError = depErr
+          } else {
+            throw new Error(depErr)
+          }
         }
 
         selectedDeparture = dep
@@ -1823,11 +2023,22 @@ export async function submitGroupBookingApplication(
             .sort((a, b) => a.departureDate.localeCompare(b.departureDate))
 
           if (validOpen.length === 0) {
-            throw new Error(
+            const noOpenMsg =
               "No open upcoming departure batches with sufficient seats are available for this package."
-            )
+            if (!requestedHotelOptionCode) {
+              throw new Error(noOpenMsg)
+            }
+            const fallbackDep = [...allDeps].sort((a, b) => {
+              const aClosed = a.status === "closed" ? 1 : 0
+              const bClosed = b.status === "closed" ? 1 : 0
+              if (aClosed !== bClosed) return aClosed - bClosed
+              return a.departureDate.localeCompare(b.departureDate)
+            })[0]!
+            selectedDeparture = fallbackDep
+            deferredVendorADepartureError = noOpenMsg
+          } else {
+            selectedDeparture = validOpen[0]!
           }
-          selectedDeparture = validOpen[0]!
         }
       }
 
@@ -1835,6 +2046,36 @@ export async function submitGroupBookingApplication(
       let resolvedHotelOptionCode: string | null = null
       let ratePerPersonPkr = 0
       let netUnitCostPkr: number | null = null
+      let resolvedPackageRow: typeof schema.groupPackages.$inferSelect = pkg
+      let resolvedDepartureRow:
+        | typeof schema.groupDepartures.$inferSelect
+        | null = selectedDeparture
+      let snapshotPackageId = pkg.id
+      let snapshotDepartureId: string | null = selectedDeparture?.id ?? null
+      let snapshotSupplierId: string | null = pkg.supplierId ?? null
+      let snapshotAirlineId: string | null = pkg.airlineId ?? null
+      let snapshotIncludesVisa = pkg.includesVisa
+      let snapshotIncludesTransport = pkg.includesTransport
+      let snapshotIncludesZiyarat = pkg.includesZiyarat
+      let matrixResolvedInclusions: {
+        giftedInclusions: string[]
+        mealIncluded: boolean | null
+        baggageAllowance: string | null
+      } | null = null
+      let snapshotMakkahName: string | null = pkg.makkahHotelNameSnapshot ?? null
+      let snapshotMadinahName: string | null =
+        pkg.madinahHotelNameSnapshot ?? null
+      let snapshotMakkahNights: number = pkg.makkahNights
+      let snapshotMadinahNights: number = pkg.madinahNights
+      let snapshotBatchCode: string | null = selectedDeparture?.batchCode ?? null
+      let snapshotOutboundFlightNumber: string | null =
+        selectedDeparture?.outboundFlightNumber ?? null
+      let snapshotReturnFlightNumber: string | null =
+        selectedDeparture?.returnFlightNumber ?? null
+      let snapshotDepartureDate: string | null =
+        selectedDeparture?.departureDate ?? null
+      let snapshotReturnDate: string | null =
+        selectedDeparture?.returnDate ?? null
       let effectiveChildWithoutBedRetailPkr = Math.max(
         0,
         Math.floor(Number(pkg.childWithoutBedPricePkr ?? 0))
@@ -1859,12 +2100,17 @@ export async function submitGroupBookingApplication(
             : undefined
 
         if (matchedOpt) {
+          if (deferredVendorADepartureError) {
+            throw new Error(deferredVendorADepartureError)
+          }
           selectedHotelOptionLabel = `${matchedOpt.label} (${matchedOpt.makkahHotelName} / ${matchedOpt.madinahHotelName})`
           resolvedHotelOptionCode = (
             matchedOpt.pkgCode ||
             matchedOpt.vendorExternalRef ||
             requestedHotelOptionCode
           ).slice(0, 160)
+          snapshotMakkahName = matchedOpt.makkahHotelName
+          snapshotMadinahName = matchedOpt.madinahHotelName
 
           if (roomOccupancyTier === "sharing") {
             ratePerPersonPkr = matchedOpt.sharingPricePkr
@@ -1915,6 +2161,41 @@ export async function submitGroupBookingApplication(
             : matrixOption.makkahHotelName
           selectedHotelOptionLabel = matrixHotelPair
           resolvedHotelOptionCode = matrixOption.optionCode.slice(0, 160)
+          snapshotPackageId = matrixOption.packageId
+          snapshotDepartureId =
+            matrixOption.packageId !== pkg.id
+              ? matrixOption.departureId
+              : (matrixOption.departureId ?? selectedDeparture?.id ?? null)
+          snapshotIncludesVisa = matrixOption.includesVisa
+          snapshotIncludesTransport = matrixOption.includesTransport
+          snapshotIncludesZiyarat = matrixOption.includesZiyarat
+          matrixResolvedInclusions = {
+            giftedInclusions: matrixOption.giftedInclusions ?? [],
+            mealIncluded: matrixOption.mealIncluded ?? null,
+            baggageAllowance: matrixOption.baggageAllowance ?? null,
+          }
+          snapshotSupplierId = matrixOption.supplierId ?? pkg.supplierId ?? null
+          snapshotAirlineId = matrixOption.airlineId ?? pkg.airlineId ?? null
+          snapshotMakkahName = matrixOption.makkahHotelName
+          snapshotMadinahName = matrixOption.madinahHotelName
+          snapshotMakkahNights = matrixOption.makkahNights
+          snapshotMadinahNights = matrixOption.madinahNights
+          snapshotBatchCode =
+            matrixOption.batchCode ?? selectedDeparture?.batchCode ?? null
+          snapshotOutboundFlightNumber =
+            matrixOption.outboundFlightNumber ??
+            selectedDeparture?.outboundFlightNumber ??
+            null
+          snapshotReturnFlightNumber =
+            matrixOption.returnFlightNumber ??
+            selectedDeparture?.returnFlightNumber ??
+            null
+          snapshotDepartureDate =
+            matrixOption.departureDate ??
+            selectedDeparture?.departureDate ??
+            null
+          snapshotReturnDate =
+            matrixOption.returnDate ?? selectedDeparture?.returnDate ?? null
           ratePerPersonPkr = matrixOption.unitRetailPkr
           netUnitCostPkr = matrixOption.unitNetPkr
           effectiveChildWithoutBedRetailPkr = Math.max(
@@ -1927,6 +2208,130 @@ export async function submitGroupBookingApplication(
             Math.floor(Number(matrixOption.infantRetailPkr ?? 0))
           )
           effectiveInfantNetPkr = matrixOption.infantNetPkr
+
+          const resolvedDifferentPackage = snapshotPackageId !== pkg.id
+          const resolvedDifferentDeparture =
+            snapshotDepartureId !== null &&
+            snapshotDepartureId !== (selectedDeparture?.id ?? null)
+
+          if (resolvedDifferentPackage) {
+            const [siblingPkg] = await tx
+              .select()
+              .from(schema.groupPackages)
+              .where(
+                and(
+                  eq(schema.groupPackages.id, snapshotPackageId),
+                  eq(schema.groupPackages.isActive, true)
+                )
+              )
+              .limit(1)
+            if (!siblingPkg) {
+              throw new Error(
+                "Selected hotel package tier option is invalid or no longer available. Please refresh and pick an active hotel tier."
+              )
+            }
+            resolvedPackageRow = siblingPkg
+            snapshotSupplierId =
+              siblingPkg.supplierId ?? matrixOption.supplierId ?? null
+            snapshotAirlineId =
+              siblingPkg.airlineId ?? matrixOption.airlineId ?? null
+
+            if (snapshotDepartureId) {
+              const [siblingDep] = await tx
+                .select()
+                .from(schema.groupDepartures)
+                .where(
+                  and(
+                    eq(schema.groupDepartures.id, snapshotDepartureId),
+                    eq(schema.groupDepartures.packageId, siblingPkg.id)
+                  )
+                )
+                .limit(1)
+              if (!siblingDep) {
+                throw new Error(
+                  "Selected departure batch is no longer available for this option. Please refresh and select another option."
+                )
+              }
+              const siblingDepErr = getDepartureValidationError(siblingDep)
+              if (siblingDepErr) {
+                throw new Error(siblingDepErr)
+              }
+              resolvedDepartureRow = siblingDep
+            } else {
+              const siblingDeps = await tx
+                .select()
+                .from(schema.groupDepartures)
+                .where(eq(schema.groupDepartures.packageId, siblingPkg.id))
+              if (siblingDeps.length > 0) {
+                const validSiblingOpen = siblingDeps
+                  .filter(
+                    (d) =>
+                      (d.status === "open" || d.status === "filling_fast") &&
+                      d.departureDate >= todayPktIso &&
+                      d.totalSeats - d.bookedSeats >= bedAndSeatCount
+                  )
+                  .sort((a, b) =>
+                    a.departureDate.localeCompare(b.departureDate)
+                  )
+                if (validSiblingOpen.length === 0) {
+                  throw new Error(
+                    "No open upcoming departure batches with sufficient seats are available for this option."
+                  )
+                }
+                resolvedDepartureRow = validSiblingOpen[0]!
+                snapshotDepartureId = resolvedDepartureRow.id
+              } else {
+                resolvedDepartureRow = null
+              }
+            }
+
+            snapshotBatchCode =
+              resolvedDepartureRow?.batchCode ?? matrixOption.batchCode ?? null
+            snapshotOutboundFlightNumber =
+              resolvedDepartureRow?.outboundFlightNumber ??
+              matrixOption.outboundFlightNumber ??
+              null
+            snapshotReturnFlightNumber =
+              resolvedDepartureRow?.returnFlightNumber ??
+              matrixOption.returnFlightNumber ??
+              null
+            snapshotDepartureDate =
+              resolvedDepartureRow?.departureDate ??
+              matrixOption.departureDate ??
+              null
+            snapshotReturnDate =
+              resolvedDepartureRow?.returnDate ??
+              matrixOption.returnDate ??
+              null
+          } else if (resolvedDifferentDeparture && snapshotDepartureId) {
+            const [resolvedDep] = await tx
+              .select()
+              .from(schema.groupDepartures)
+              .where(
+                and(
+                  eq(schema.groupDepartures.id, snapshotDepartureId),
+                  eq(schema.groupDepartures.packageId, pkg.id)
+                )
+              )
+              .limit(1)
+            if (!resolvedDep) {
+              throw new Error(
+                "Selected departure batch does not belong to this group package."
+              )
+            }
+            const resolvedDepErr = getDepartureValidationError(resolvedDep)
+            if (resolvedDepErr) {
+              throw new Error(resolvedDepErr)
+            }
+            resolvedDepartureRow = resolvedDep
+            snapshotBatchCode = resolvedDep.batchCode
+            snapshotOutboundFlightNumber = resolvedDep.outboundFlightNumber
+            snapshotReturnFlightNumber = resolvedDep.returnFlightNumber
+            snapshotDepartureDate = resolvedDep.departureDate
+            snapshotReturnDate = resolvedDep.returnDate
+          } else if (deferredVendorADepartureError) {
+            throw new Error(deferredVendorADepartureError)
+          }
         }
       } else {
         if (roomOccupancyTier === "sharing") {
@@ -1968,6 +2373,24 @@ export async function submitGroupBookingApplication(
         throw new Error(
           "Child-Without-Bed pricing is not available for this option. Please add children with bed or request a custom quote."
         )
+      }
+
+      const effectiveRoomRules: RoomOccupancyRules = parseRoomOccupancyRulesJsonb(
+        resolvedPackageRow.roomOccupancyRulesJson
+      )
+
+      const roomValidation = resolveWholeRoomMultipleValidation(
+        roomOccupancyTier,
+        hotelBedCount,
+        effectiveRoomRules
+      )
+      if (!roomValidation.valid) {
+        const message =
+          roomValidation.message ??
+          `Selected ${roomOccupancyTier.toUpperCase()} room does not match required occupancy rules.`
+        throw new GroupBookingRoomValidationError(message, {
+          roomOccupancyTier: message,
+        })
       }
 
       const hasUnpricedInfant = infants > 0 && effectiveInfantRetailPkr <= 0
@@ -2015,16 +2438,14 @@ export async function submitGroupBookingApplication(
 
       const now = new Date()
       const totalDays =
-        selectedDeparture?.departureDate && selectedDeparture?.returnDate
+        resolvedDepartureRow?.departureDate && resolvedDepartureRow?.returnDate
           ? computeInclusiveDaysStrict(
-              selectedDeparture.departureDate,
-              selectedDeparture.returnDate
+              resolvedDepartureRow.departureDate,
+              resolvedDepartureRow.returnDate
             )
-          : pkg.durationDays
+          : resolvedPackageRow.durationDays
 
-      const minBedsRequired = getMinHotelBedsForRoomType(roomOccupancyTier)
-      const requiresSupplementReview = hotelBedCount < minBedsRequired
-      const requiresPendingQuote = requiresSupplementReview || hasUnpricedInfant
+      const requiresPendingQuote = hasUnpricedInfant
       const infantNoteSuffix = hasUnpricedInfant
         ? " Excl. On-Request Infant Fare — concierge confirmation required."
         : ""
@@ -2044,13 +2465,77 @@ export async function submitGroupBookingApplication(
         infants > 0 ? `${infants} infant(s)` : null,
       ].filter(Boolean)
 
-      const customerPriceNotes = requiresSupplementReview
-        ? `Group Package: ${pkg.title}${optionNoteToken} (${roomOccupancyTier.toUpperCase()} tier) — Under-occupied private room supplement review required (${hotelBedCount} hotel bed(s), ${bedAndSeatCount} flight seat(s), minimum ${minBedsRequired} hotel beds; ${paxBreakdownParts.join(", ")}). Indicative room rate reference: PKR ${estimatedTotalPkr.toLocaleString()}.${infantNoteSuffix}`
-        : `Group Package: ${pkg.title}${optionNoteToken} (${roomOccupancyTier.toUpperCase()} tier) — ${paxBreakdownParts.join(", ")} (${hotelBedCount} hotel bed(s), ${bedAndSeatCount} flight seat(s)).${
-            hasUnpricedInfant
-              ? infantNoteSuffix
-              : " Seats are soft-held pending deposit verification."
-          }`
+      const customerPriceNotes = `Group Package: ${resolvedPackageRow.title}${optionNoteToken} (${roomOccupancyTier.toUpperCase()} tier) — ${paxBreakdownParts.join(", ")} (${hotelBedCount} hotel bed(s), ${bedAndSeatCount} flight seat(s)).${
+        hasUnpricedInfant
+          ? infantNoteSuffix
+          : " Seats are soft-held pending deposit verification."
+      }`
+
+      const packageRowForSnapshot: typeof schema.groupPackages.$inferSelect =
+        matrixResolvedInclusions && resolvedPackageRow.id !== pkg.id
+          ? {
+              ...resolvedPackageRow,
+              giftedInclusions:
+                matrixResolvedInclusions.giftedInclusions.length > 0
+                  ? [...matrixResolvedInclusions.giftedInclusions]
+                  : resolvedPackageRow.giftedInclusions,
+              inFlightMealIncluded:
+                matrixResolvedInclusions.mealIncluded !== null
+                  ? matrixResolvedInclusions.mealIncluded
+                  : resolvedPackageRow.inFlightMealIncluded,
+            }
+          : resolvedPackageRow
+      const departureRowForSnapshot:
+        | typeof schema.groupDepartures.$inferSelect
+        | null =
+        resolvedDepartureRow && matrixResolvedInclusions?.baggageAllowance
+          ? {
+              ...resolvedDepartureRow,
+              baggageAllowance:
+                resolvedDepartureRow.baggageAllowance ??
+                matrixResolvedInclusions.baggageAllowance,
+            }
+          : resolvedDepartureRow
+
+      const groupSnapshotBundle = await captureGroupPackageSnapshotTx(tx, {
+        packageRow: packageRowForSnapshot,
+        departureRow: departureRowForSnapshot,
+        supplierId: resolvedPackageRow.supplierId ?? snapshotSupplierId,
+        airlineId: resolvedPackageRow.airlineId ?? snapshotAirlineId,
+        departureCityId: resolvedDepartureRow?.departureCityId ?? null,
+        optionCode: resolvedHotelOptionCode,
+        fallbackMakkahHotelName: snapshotMakkahName,
+        fallbackMadinahHotelName: snapshotMadinahName,
+        fallbackMakkahNights: snapshotMakkahNights,
+        fallbackMadinahNights: snapshotMadinahNights,
+        fallbackBatchCode: snapshotBatchCode,
+        fallbackOutboundFlightNumber: snapshotOutboundFlightNumber,
+        fallbackReturnFlightNumber: snapshotReturnFlightNumber,
+        fallbackDepartureDate: snapshotDepartureDate,
+        fallbackReturnDate: snapshotReturnDate,
+        includesVisa: snapshotIncludesVisa,
+        includesTransport: snapshotIncludesTransport,
+        includesZiyarat: snapshotIncludesZiyarat,
+        roomType: roomOccupancyTier,
+        pax: {
+          adults,
+          childrenWithBed,
+          childrenWithoutBed,
+          infants,
+        },
+        pricing: {
+          unitRetailPkr: ratePerPersonPkr,
+          unitNetPkr: netUnitCostPkr,
+          cwbRetailPkr: effectiveChildWithoutBedRetailPkr,
+          cwbNetPkr: effectiveChildWithoutBedNetPkr,
+          infantRetailPkr: effectiveInfantRetailPkr,
+          infantNetPkr: effectiveInfantNetPkr,
+          totalRetailPkr: estimatedTotalPkr,
+          totalNetPkr: supplierNetCostPkr > 0 ? supplierNetCostPkr : null,
+        },
+        todayPktIso,
+        now,
+      })
 
       // OD-09d: Do NOT increment bookedSeats on unverified web inquiry; deferred to admin 'approved'
       const [insertedApp] = await tx
@@ -2075,30 +2560,37 @@ export async function submitGroupBookingApplication(
           httpReferrer: resolvedAttribution.httpReferrer,
           adults,
           children: totalChildren,
+          childrenWithoutBed,
           infants,
           totalPassportCount,
           bedAndSeatCount,
-          includeVisa: pkg.includesVisa,
-          includeFlights: pkg.packageMode !== "land_only",
+          includeVisa: snapshotIncludesVisa,
+          includeFlights: resolvedPackageRow.packageMode !== "land_only",
           includeHotels: true,
-          includeTransport: pkg.includesTransport,
-          includeZiyarat: pkg.includesZiyarat,
-          ksaArrivalDate: selectedDeparture?.departureDate ?? null,
-          ksaDepartureDate: selectedDeparture?.returnDate ?? null,
+          includeTransport: snapshotIncludesTransport,
+          includeZiyarat: snapshotIncludesZiyarat,
+          ksaArrivalDate: resolvedDepartureRow?.departureDate ?? null,
+          ksaDepartureDate: resolvedDepartureRow?.returnDate ?? null,
           totalKsaDays: totalDays,
-          departureCityId: selectedDeparture?.departureCityId ?? null,
-          preferredAirlineId: pkg.airlineId ?? null,
-          groupPackageId: pkg.id,
-          groupDepartureId: selectedDeparture?.id ?? null,
+          departureCityId: resolvedDepartureRow?.departureCityId ?? null,
+          preferredAirlineId:
+            resolvedPackageRow.airlineId ?? snapshotAirlineId ?? null,
+          groupPackageId: resolvedPackageRow.id,
+          groupDepartureId: resolvedDepartureRow?.id ?? null,
           selectedRoomType: roomOccupancyTier,
           selectedHotelOptionCode: resolvedHotelOptionCode,
-          supplierId: pkg.supplierId ?? null,
-          agreedTotalPkr: requiresSupplementReview ? 0 : estimatedTotalPkr,
+          supplierId: resolvedPackageRow.supplierId ?? snapshotSupplierId ?? null,
+          inquirySnapshotJson: groupSnapshotBundle.inquirySnapshotJson,
+          vendorExternalRefSnapshot:
+            groupSnapshotBundle.vendorExternalRefSnapshot,
+          rawOptionRefSnapshot: groupSnapshotBundle.rawOptionRefSnapshot,
+          upstreamSourceSnapshot: groupSnapshotBundle.upstreamSourceSnapshot,
+          agreedTotalPkr: estimatedTotalPkr,
           depositRequiredPkr: requiresPendingQuote
             ? 0
             : computeDefaultDepositRequiredPkr(estimatedTotalPkr),
-          supplierNetCostPkr: requiresSupplementReview ? 0 : supplierNetCostPkr,
-          commissionPkr: requiresSupplementReview ? 0 : commissionPkr,
+          supplierNetCostPkr,
+          commissionPkr,
           paymentStatus: "unpaid",
           customerPriceNotes,
           specialRequests: combinedRequests || null,
@@ -2119,8 +2611,8 @@ export async function submitGroupBookingApplication(
 
       return {
         insertedApp,
-        pkg,
-        selectedDeparture,
+        pkg: resolvedPackageRow,
+        selectedDeparture: resolvedDepartureRow,
         estimatedTotalPkr,
         hasUnpricedInfant,
       }
@@ -2164,6 +2656,13 @@ export async function submitGroupBookingApplication(
             `Assalam-o-Alaikum Al Ramlah Travels! I have submitted a Group Umrah Reservation.\nReference: *${existing.referenceNumber}*\nPilgrim: ${existing.customerName}`
           ),
         }
+      }
+    }
+    if (err instanceof GroupBookingRoomValidationError) {
+      return {
+        success: false,
+        error: err.message,
+        fieldErrors: err.fieldErrors,
       }
     }
     return {
@@ -2295,10 +2794,38 @@ export async function submitGroupTicketApplication(
         )
       }
 
-      const remainingSeats = ticket.totalSeats - ticket.bookedSeats
+      const remainingSeats = Math.max(0, ticket.totalSeats - ticket.bookedSeats)
       if (remainingSeats < bedAndSeatCount) {
+        let backupHint = ""
+        if (ticket.canonicalTicketKey) {
+          const siblingTickets = await tx
+            .select({
+              totalSeats: schema.groupTickets.totalSeats,
+              bookedSeats: schema.groupTickets.bookedSeats,
+            })
+            .from(schema.groupTickets)
+            .where(
+              and(
+                eq(schema.groupTickets.isActive, true),
+                ne(schema.groupTickets.id, ticket.id),
+                eq(
+                  schema.groupTickets.canonicalTicketKey,
+                  ticket.canonicalTicketKey
+                ),
+                inArray(schema.groupTickets.status, ["open", "filling_fast"]),
+                gte(schema.groupTickets.outboundDate, todayPktIso)
+              )
+            )
+          const hasLargerBackup = siblingTickets.some(
+            (s) => Math.max(0, s.totalSeats - s.bookedSeats) >= bedAndSeatCount
+          )
+          if (hasLargerBackup) {
+            backupHint =
+              " Another offer on this flight has enough seats — please close and re-select that allotment option to review its exact fare."
+          }
+        }
         throw new Error(
-          `Only ${Math.max(0, remainingSeats)} seat(s) remain on ${ticket.sector} (${ticket.outboundFlightNumber}), which cannot accommodate ${bedAndSeatCount} seated passenger(s).`
+          `Only ${remainingSeats} seat(s) remain on this ticket offer (${ticket.sector} · ${ticket.outboundFlightNumber}), which cannot accommodate ${bedAndSeatCount} seated passenger(s).${backupHint}`
         )
       }
 
@@ -2357,6 +2884,21 @@ export async function submitGroupTicketApplication(
           : ""
       }`
 
+      const ticketSnapshotBundle = await captureGroupTicketSnapshotTx(tx, {
+        ticket,
+        pax: { adults, children, infants },
+        pricing: {
+          unitRetailPkr: ticket.adultPricePkr,
+          unitNetPkr: ticket.netAdultPkr ?? null,
+          infantRetailPkr: infantUnitPkr,
+          infantNetPkr: ticket.netInfantPkr ?? null,
+          totalRetailPkr: estimatedTotalPkr,
+          totalNetPkr: supplierNetCostPkr > 0 ? supplierNetCostPkr : null,
+        },
+        todayPktIso,
+        now,
+      })
+
       const [insertedApp] = await tx
         .insert(schema.applications)
         .values({
@@ -2379,6 +2921,7 @@ export async function submitGroupTicketApplication(
           httpReferrer: resolvedAttribution.httpReferrer,
           adults,
           children,
+          childrenWithoutBed: 0,
           infants,
           totalPassportCount,
           bedAndSeatCount,
@@ -2401,6 +2944,11 @@ export async function submitGroupTicketApplication(
           preferredAirlineId: ticket.airlineId ?? null,
           groupTicketId: ticket.id,
           supplierId: ticket.supplierId ?? null,
+          inquirySnapshotJson: ticketSnapshotBundle.inquirySnapshotJson,
+          vendorExternalRefSnapshot:
+            ticketSnapshotBundle.vendorExternalRefSnapshot,
+          rawOptionRefSnapshot: ticketSnapshotBundle.rawOptionRefSnapshot,
+          upstreamSourceSnapshot: ticketSnapshotBundle.upstreamSourceSnapshot,
           agreedTotalPkr: estimatedTotalPkr,
           depositRequiredPkr: hasUnpricedInfant
             ? 0
@@ -2636,6 +3184,46 @@ export async function submitHajjInquiryApplication(
   try {
     const insertedApp = await withTransaction(async (tx) => {
       const referenceNumber = await allocateUniqueReferenceNumber(tx)
+      const now = new Date()
+      const unitRetailIndicative =
+        typeof resolvedIndicativePrice === "number" &&
+        Number.isFinite(resolvedIndicativePrice) &&
+        resolvedIndicativePrice >= 0
+          ? Math.round(resolvedIndicativePrice)
+          : null
+      const hajjSnapshot = buildCustomInquirySnapshot({
+        capturedAtIso: now.toISOString(),
+        bookingKind: "hajj_inquiry",
+        flight: null,
+        hotels: {
+          stays: [],
+          inclusions: {
+            visa: true,
+            transport: true,
+            ziyarat: true,
+            giftedInclusions: [],
+            hotelMealPlan: "room_only",
+          },
+          roomOccupancyRule: null,
+        },
+        pricing: {
+          selectedRoomType: roomType,
+          pax: {
+            adults,
+            childrenWithBed: children,
+            childrenWithoutBed: 0,
+            infants,
+          },
+          unitRetailPkr: unitRetailIndicative,
+          unitNetPkr: null,
+          cwbRetailPkr: null,
+          cwbNetPkr: null,
+          infantRetailPkr: null,
+          infantNetPkr: null,
+          totalRetailPkr: 0,
+          totalNetPkr: null,
+        },
+      })
       const [row] = await tx
         .insert(schema.applications)
         .values({
@@ -2670,6 +3258,7 @@ export async function submitHajjInquiryApplication(
           hajjPackageId: matchedDbPkg?.id ?? null,
           hajjConsultationType: data.hajjConsultationType.slice(0, 160),
           hajjInquiryJson: structuredHajjJson,
+          inquirySnapshotJson: hajjSnapshot,
           specialRequests: conciseSpecialRequests || null,
         })
         .returning()
@@ -2922,9 +3511,19 @@ export async function lookupApplicationStatus(
     }
   }
 
+  const publicSnapshot = sanitizeInquirySnapshotForRole(
+    parseInquirySnapshotJsonb(app.inquirySnapshotJson),
+    "public"
+  )
+
   const groupHotelSummary =
-    app.groupPackage || app.groupDeparture || app.groupTicket
+    app.groupPackage ||
+    app.groupDeparture ||
+    app.groupTicket ||
+    ((app.source === "group_booking" || app.source === "group_ticket") &&
+      publicSnapshot !== null)
       ? await resolveGroupBookingItineraryWithSync({
+          inquirySnapshotJson: publicSnapshot,
           groupPackage: app.groupPackage,
           selectedHotelOptionCode: app.selectedHotelOptionCode,
           selectedRoomType: app.selectedRoomType,
@@ -3100,34 +3699,118 @@ export async function lookupApplicationStatus(
           durationDays: app.groupPackage.durationDays,
           makkahNights: app.groupPackage.makkahNights,
           madinahNights: app.groupPackage.madinahNights,
-          giftedInclusions: app.groupPackage.giftedInclusions ?? [],
+          giftedInclusions:
+            publicSnapshot?.bookingKind === "group_package" &&
+            publicSnapshot.hotels?.inclusions
+              ? publicSnapshot.hotels.inclusions.giftedInclusions
+              : (app.groupPackage.giftedInclusions ?? []),
         }
       : null,
     groupDeparture: app.groupDeparture
       ? {
-          batchCode: app.groupDeparture.batchCode,
-          departureDate: app.groupDeparture.departureDate,
-          returnDate: app.groupDeparture.returnDate,
-          outboundFlightNumber: app.groupDeparture.outboundFlightNumber,
-          returnFlightNumber: app.groupDeparture.returnFlightNumber,
-          flightScheduleSummary: app.groupDeparture.flightScheduleSummary,
-          baggageAllowance: app.groupDeparture.baggageAllowance,
+          batchCode:
+            publicSnapshot?.bookingKind === "group_package" &&
+            publicSnapshot.flight?.batchCode
+              ? publicSnapshot.flight.batchCode
+              : maskPublicVendorCode(app.groupDeparture.batchCode),
+          departureDate:
+            publicSnapshot?.bookingKind === "group_package" &&
+            publicSnapshot.flight?.outboundDate
+              ? publicSnapshot.flight.outboundDate
+              : app.groupDeparture.departureDate,
+          returnDate:
+            publicSnapshot?.bookingKind === "group_package" &&
+            publicSnapshot.flight?.returnDate
+              ? publicSnapshot.flight.returnDate
+              : app.groupDeparture.returnDate,
+          outboundFlightNumber:
+            publicSnapshot?.bookingKind === "group_package" &&
+            publicSnapshot.flight?.outboundFlightNumber !== undefined
+              ? publicSnapshot.flight.outboundFlightNumber
+              : app.groupDeparture.outboundFlightNumber,
+          returnFlightNumber:
+            publicSnapshot?.bookingKind === "group_package" &&
+            publicSnapshot.flight?.returnFlightNumber !== undefined
+              ? publicSnapshot.flight.returnFlightNumber
+              : app.groupDeparture.returnFlightNumber,
+          flightScheduleSummary:
+            publicSnapshot?.bookingKind === "group_package" &&
+            publicSnapshot.flight &&
+            (publicSnapshot.flight.outboundDate ||
+              publicSnapshot.flight.outboundFlightNumber ||
+              publicSnapshot.flight.returnDate ||
+              publicSnapshot.flight.returnFlightNumber)
+              ? null
+              : app.groupDeparture.flightScheduleSummary,
+          baggageAllowance:
+            publicSnapshot?.bookingKind === "group_package" &&
+            publicSnapshot.flight?.baggageAllowance !== undefined
+              ? publicSnapshot.flight.baggageAllowance
+              : app.groupDeparture.baggageAllowance,
         }
       : null,
     groupTicket: app.groupTicket
       ? {
-          ticketCode: app.groupTicket.ticketCode,
-          sector: app.groupTicket.sector,
-          originCode: app.groupTicket.originCode,
-          destinationCode: app.groupTicket.destinationCode,
-          airlineName: app.groupTicket.airlineNameSnapshot,
-          outboundFlightNumber: app.groupTicket.outboundFlightNumber,
-          outboundDate: app.groupTicket.outboundDate,
-          outboundTime: app.groupTicket.outboundTime,
-          returnFlightNumber: app.groupTicket.returnFlightNumber,
-          returnDate: app.groupTicket.returnDate,
-          returnTime: app.groupTicket.returnTime,
-          baggageAllowance: app.groupTicket.baggageAllowance,
+          ticketCode:
+            publicSnapshot?.bookingKind === "group_ticket" &&
+            publicSnapshot.flight?.batchCode
+              ? publicSnapshot.flight.batchCode
+              : maskPublicVendorCode(app.groupTicket.ticketCode),
+          sector:
+            publicSnapshot?.bookingKind === "group_ticket" &&
+            groupHotelSummary?.flight?.sector
+              ? groupHotelSummary.flight.sector
+              : app.groupTicket.sector,
+          originCode:
+            publicSnapshot?.bookingKind === "group_ticket" &&
+            publicSnapshot.flight?.gatewayCode
+              ? publicSnapshot.flight.gatewayCode
+              : app.groupTicket.originCode,
+          destinationCode:
+            publicSnapshot?.bookingKind === "group_ticket" &&
+            publicSnapshot.flight?.arrivalAirportCode
+              ? publicSnapshot.flight.arrivalAirportCode
+              : app.groupTicket.destinationCode,
+          airlineName:
+            publicSnapshot?.bookingKind === "group_ticket" &&
+            publicSnapshot.flight?.airlineName
+              ? publicSnapshot.flight.airlineName
+              : app.groupTicket.airlineNameSnapshot,
+          outboundFlightNumber:
+            publicSnapshot?.bookingKind === "group_ticket" &&
+            publicSnapshot.flight?.outboundFlightNumber
+              ? publicSnapshot.flight.outboundFlightNumber
+              : app.groupTicket.outboundFlightNumber,
+          outboundDate:
+            publicSnapshot?.bookingKind === "group_ticket" &&
+            publicSnapshot.flight?.outboundDate
+              ? publicSnapshot.flight.outboundDate
+              : app.groupTicket.outboundDate,
+          outboundTime:
+            publicSnapshot?.bookingKind === "group_ticket" &&
+            publicSnapshot.flight?.outboundTime !== undefined
+              ? publicSnapshot.flight.outboundTime
+              : app.groupTicket.outboundTime,
+          returnFlightNumber:
+            publicSnapshot?.bookingKind === "group_ticket" &&
+            publicSnapshot.flight?.returnFlightNumber !== undefined
+              ? publicSnapshot.flight.returnFlightNumber
+              : app.groupTicket.returnFlightNumber,
+          returnDate:
+            publicSnapshot?.bookingKind === "group_ticket" &&
+            publicSnapshot.flight?.returnDate !== undefined
+              ? publicSnapshot.flight.returnDate
+              : app.groupTicket.returnDate,
+          returnTime:
+            publicSnapshot?.bookingKind === "group_ticket" &&
+            publicSnapshot.flight?.returnTime !== undefined
+              ? publicSnapshot.flight.returnTime
+              : app.groupTicket.returnTime,
+          baggageAllowance:
+            publicSnapshot?.bookingKind === "group_ticket" &&
+            publicSnapshot.flight?.baggageAllowance !== undefined
+              ? publicSnapshot.flight.baggageAllowance
+              : app.groupTicket.baggageAllowance,
         }
       : null,
     departureCity: app.departureCity
@@ -3144,6 +3827,7 @@ export async function lookupApplicationStatus(
       : null,
     latestQuote: sanitizedQuote,
     quoteAcceptedByCustomer,
+    inquirySnapshot: publicSnapshot,
     groupHotelSummary,
     voucherUrl:
       unlocked && app.voucherToken

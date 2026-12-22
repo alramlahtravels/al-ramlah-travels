@@ -1,0 +1,6 @@
+ALTER TABLE "hotels" ALTER COLUMN "is_verified" SET DEFAULT false;--> statement-breakpoint
+CREATE UNIQUE INDEX "uq_hotel_aliases_supplier_vendor_ref" ON "hotel_aliases" USING btree ("supplier_id","vendor_hotel_ref") WHERE "hotel_aliases"."supplier_id" IS NOT NULL AND "hotel_aliases"."vendor_hotel_ref" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "idx_vsi_supplier_status_kind_upstream" ON "vendor_sync_items" USING btree ("supplier_id","status","item_kind","upstream_source");--> statement-breakpoint
+CREATE INDEX "idx_vsi_published_departure" ON "vendor_sync_items" USING btree ("published_departure_id") WHERE "vendor_sync_items"."published_departure_id" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "idx_vendor_sync_runs_run_supplier_phase" ON "vendor_sync_runs" USING btree ("run_id","supplier_id","phase");--> statement-breakpoint
+ALTER TABLE "vendor_sync_settings" ADD CONSTRAINT "chk_vendor_sync_settings_drop_ratio_bounds" CHECK ("vendor_sync_settings"."drop_breaker_ratio" > 0 AND "vendor_sync_settings"."drop_breaker_ratio" <= 1);

@@ -134,7 +134,12 @@ import {
   formatHotelDisplayName,
   formatPublicHotelDistanceLabel,
   formatPublicUmrahTitle,
+  maskPublicVendorCode,
 } from "@/lib/umrah/display-formatters"
+import type {
+  PublicFlightHotelStayLegDto,
+  PublicTierWinnerAttributionDto,
+} from "@/lib/umrah/vendor-winner-comparator"
 import {
   diffDaysIso,
   formatCompactPkrFare,
@@ -348,6 +353,74 @@ interface MobileFlightOptionCardProps {
   ) => void
 }
 
+function formatSplitStaySummary(
+  stays: ReadonlyArray<PublicFlightHotelStayLegDto> | undefined
+): string | null {
+  if (!stays || stays.length <= 2) return null
+  return `Split Stay · ${stays
+    .map(
+      (leg) => `${leg.nights}N ${leg.city === "makkah" ? "Makkah" : "Madinah"}`
+    )
+    .join(" → ")}`
+}
+
+function resolveOptionTierWinner(
+  option: PublicFlightHotelOptionDto,
+  room: UmrahRoomTypeFilter | UmrahRoomOccupancyKey | undefined
+): PublicTierWinnerAttributionDto | null {
+  if (!room || room === "any") return null
+  return option.tierWinners?.[room] ?? null
+}
+
+function formatMaskedOptionRef(
+  flight: Pick<PublicFlightGroupCardDto, "batchCode" | "slug">,
+  option: Pick<PublicFlightHotelOptionDto, "optionCode">
+): string {
+  const maskedBatch = maskPublicVendorCode(flight.batchCode) || flight.slug
+  return option.optionCode ? `${maskedBatch} / ${option.optionCode}` : maskedBatch
+}
+
+function getOptionScopedMeta(
+  flight: PublicFlightGroupCardDto,
+  option: PublicFlightHotelOptionDto,
+  focusRoom: UmrahRoomTypeFilter
+): {
+  seatsRemaining: number
+  inclusionsLabel: string | null
+  splitStaySummary: string | null
+} {
+  const winner = resolveOptionTierWinner(option, focusRoom)
+  const seatsRemaining =
+    winner?.seatsRemaining ?? option.seatsRemaining ?? flight.seatsRemaining
+  const includesVisa = winner?.includesVisa ?? option.includesVisa
+  const includesTransport =
+    winner?.includesTransport ?? option.includesTransport
+  const includesZiyarat = winner?.includesZiyarat ?? option.includesZiyarat
+  const mealIncluded =
+    winner?.mealIncluded !== undefined
+      ? winner.mealIncluded
+      : option.mealIncluded
+  const gifted =
+    winner?.giftedInclusions !== undefined
+      ? winner.giftedInclusions
+      : option.giftedInclusions
+
+  const parts: string[] = []
+  if (includesVisa === true) parts.push("Visa")
+  if (includesTransport === true) parts.push("Transfers")
+  if (includesZiyarat === true) parts.push("Ziyarat")
+  if (mealIncluded === true) parts.push("Meal")
+  if (gifted && gifted.length > 0) {
+    parts.push(...gifted.slice(0, 2).map((g) => g.trim()).filter(Boolean))
+  }
+
+  return {
+    seatsRemaining,
+    inclusionsLabel: parts.length > 0 ? Array.from(new Set(parts)).join(" · ") : null,
+    splitStaySummary: formatSplitStaySummary(option.stays),
+  }
+}
+
 const MobileFlightOptionCard = React.memo(function MobileFlightOptionCard({
   flight,
   option,
@@ -359,7 +432,13 @@ const MobileFlightOptionCard = React.memo(function MobileFlightOptionCard({
   onPreviewOption,
   onSelectRoom,
 }: MobileFlightOptionCardProps): React.ReactElement {
+  const isLandOnly = flight.packageMode === "land_only"
   const cheapestTier = option.lowestPositiveRoomType
+  const optionMeta = getOptionScopedMeta(flight, option, focusRoom)
+  const preferredBookingRoom: UmrahRoomOccupancyKey =
+    focusRoom !== "any" && getRoomPrice(option, focusRoom) > 0
+      ? focusRoom
+      : (option.lowestPositiveRoomType ?? "quad")
   const makkahDisplay = formatHotelDisplayName(option.makkahHotelName)
   const displayTitle = formatPublicUmrahTitle({
     title: flight.title,
@@ -369,7 +448,9 @@ const MobileFlightOptionCard = React.memo(function MobileFlightOptionCard({
   })
   const activeMobileColumns = ROOM_OCCUPANCY_COLUMNS.filter(
     (col) =>
-      col.key !== "quint" || option.quintPricePkr > 0 || focusRoom === "quint"
+      col.key !== "quint" ||
+      getRoomPrice(option, "quint") > 0 ||
+      focusRoom === "quint"
   )
 
   return (
@@ -394,7 +475,7 @@ const MobileFlightOptionCard = React.memo(function MobileFlightOptionCard({
             hotelSlug={option.makkahHotelSlug}
             hotelImageUrl={option.makkahHotelImageUrl}
             googleMapsUrl={option.makkahGoogleMapsUrl}
-            orSimilar={option.orSimilar}
+            orSimilar={option.makkahOrSimilar ?? option.orSimilar}
             isPinned={isPinned}
           />
         </div>
@@ -417,11 +498,45 @@ const MobileFlightOptionCard = React.memo(function MobileFlightOptionCard({
               hotelSlug={option.madinahHotelSlug}
               hotelImageUrl={option.madinahHotelImageUrl}
               googleMapsUrl={option.madinahGoogleMapsUrl}
+              orSimilar={option.madinahOrSimilar ?? option.orSimilar}
             />
           ) : (
             <span className="text-xs text-muted-foreground">Makkah Only</span>
           )}
         </div>
+
+        {optionMeta.splitStaySummary ||
+        !isLandOnly ||
+        optionMeta.inclusionsLabel ? (
+          <div className="flex flex-col gap-1.5 border-t border-dashed border-border pt-2 text-xs">
+            {optionMeta.splitStaySummary ? (
+              <span className="inline-flex w-fit rounded-md bg-secondary px-2 py-0.5 font-medium text-primary tabular-nums">
+                {optionMeta.splitStaySummary}
+              </span>
+            ) : null}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground">
+              {!isLandOnly ? (
+                <span
+                  className={cn(
+                    "font-mono font-semibold tabular-nums",
+                    optionMeta.seatsRemaining <= 0
+                      ? "text-status-danger"
+                      : optionMeta.seatsRemaining <= 5
+                        ? "text-status-warning"
+                        : "text-status-success"
+                  )}
+                >
+                  {optionMeta.seatsRemaining <= 0
+                    ? "Sold out"
+                    : `${optionMeta.seatsRemaining} ${optionMeta.seatsRemaining === 1 ? "seat" : "seats"} left`}
+                </span>
+              ) : null}
+              {optionMeta.inclusionsLabel ? (
+                <span>{optionMeta.inclusionsLabel}</span>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <div className="grid grid-cols-2 gap-2">
@@ -505,9 +620,7 @@ const MobileFlightOptionCard = React.memo(function MobileFlightOptionCard({
           {option.lowestPositiveRoomType ? (
             <Button
               type="button"
-              onClick={() =>
-                onSelectRoom(option, option.lowestPositiveRoomType ?? "quad")
-              }
+              onClick={() => onSelectRoom(option, preferredBookingRoom)}
               className="min-h-11 flex-1 rounded-xl bg-primary px-4 text-xs font-bold text-primary-foreground hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 disabled:pointer-events-none disabled:opacity-50"
             >
               Reserve
@@ -516,7 +629,7 @@ const MobileFlightOptionCard = React.memo(function MobileFlightOptionCard({
             <a
               href={toWaMeUrl(
                 agencyWhatsapp,
-                `Assalam-o-Alaikum, please quote ${displayTitle} (${makkahDisplay}).`
+                `Assalam-o-Alaikum, please quote ${displayTitle} (${makkahDisplay}). [Ref: ${formatMaskedOptionRef(flight, option)}]`
               )}
               target="_blank"
               rel="noopener noreferrer"
@@ -714,6 +827,10 @@ function getRoomPrice(
   opt: PublicFlightHotelOptionDto,
   room: UmrahRoomOccupancyKey
 ): number {
+  const winnerPrice = opt.tierWinners?.[room]?.retailPkr
+  if (typeof winnerPrice === "number" && winnerPrice > 0) {
+    return Math.round(winnerPrice)
+  }
   if (room === "sharing") return opt.sharingPricePkr
   if (room === "quint") return opt.quintPricePkr
   if (room === "quad") return opt.quadPricePkr
@@ -721,11 +838,28 @@ function getRoomPrice(
   return opt.doublePricePkr
 }
 
+function normalizeLockedDurations(
+  lockedDurations?: ReadonlyArray<number>
+): number[] {
+  if (!lockedDurations || lockedDurations.length === 0) return []
+  const unique = new Set<number>()
+  for (const raw of lockedDurations) {
+    if (Number.isFinite(raw) && raw > 0) {
+      unique.add(Math.trunc(raw))
+    }
+  }
+  return Array.from(unique).sort((a, b) => a - b)
+}
+
 function serializeBoardFiltersToQueryString(
   filters: UmrahBoardFilterInput,
-  lockedGatewayCode?: string
+  lockedGatewayCode?: string,
+  lockedDurations?: ReadonlyArray<number>
 ): string {
   const params = new URLSearchParams()
+  const hasLockedDurations = Boolean(
+    lockedDurations && lockedDurations.length > 0
+  )
 
   if (!lockedGatewayCode && filters.departureCities.length > 0) {
     params.set("departureCities", filters.departureCities.join(","))
@@ -769,7 +903,7 @@ function serializeBoardFiltersToQueryString(
   if (filters.departureTimes.length > 0) {
     params.set("departureTimes", filters.departureTimes.join(","))
   }
-  if (filters.durations.length > 0) {
+  if (!hasLockedDurations && filters.durations.length > 0) {
     params.set("durations", filters.durations.join(","))
   }
   if (filters.packageMode !== "all") {
@@ -1426,6 +1560,16 @@ export function ExpandedFlightMatrixPanel({
               <TableBody>
                 {visibleOptions.map((opt) => {
                   const cheapestTier = opt.lowestPositiveRoomType
+                  const optionMeta = getOptionScopedMeta(
+                    flight,
+                    opt,
+                    filters.roomType
+                  )
+                  const preferredBookingRoom: UmrahRoomOccupancyKey =
+                    filters.roomType !== "any" &&
+                    getRoomPrice(opt, filters.roomType) > 0
+                      ? filters.roomType
+                      : (opt.lowestPositiveRoomType ?? "quad")
                   return (
                     <TableRow
                       key={opt.optionCode}
@@ -1441,8 +1585,37 @@ export function ExpandedFlightMatrixPanel({
                           hotelSlug={opt.makkahHotelSlug}
                           hotelImageUrl={opt.makkahHotelImageUrl}
                           googleMapsUrl={opt.makkahGoogleMapsUrl}
-                          orSimilar={opt.orSimilar}
+                          orSimilar={opt.makkahOrSimilar ?? opt.orSimilar}
                         />
+                        {optionMeta.splitStaySummary ? (
+                          <div className="mt-1.5 inline-flex rounded-md bg-secondary px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums">
+                            {optionMeta.splitStaySummary}
+                          </div>
+                        ) : null}
+                        {flight.packageMode !== "land_only" ||
+                        optionMeta.inclusionsLabel ? (
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                            {flight.packageMode !== "land_only" ? (
+                              <span
+                                className={cn(
+                                  "font-mono font-semibold tabular-nums",
+                                  optionMeta.seatsRemaining <= 0
+                                    ? "text-status-danger"
+                                    : optionMeta.seatsRemaining <= 5
+                                      ? "text-status-warning"
+                                      : "text-status-success"
+                                )}
+                              >
+                                {optionMeta.seatsRemaining <= 0
+                                  ? "Sold out"
+                                  : `${optionMeta.seatsRemaining} ${optionMeta.seatsRemaining === 1 ? "seat" : "seats"}`}
+                              </span>
+                            ) : null}
+                            {optionMeta.inclusionsLabel ? (
+                              <span>{optionMeta.inclusionsLabel}</span>
+                            ) : null}
+                          </div>
+                        ) : null}
                       </TableCell>
 
                       <TableCell className="px-2.5 py-2.5 align-top whitespace-normal">
@@ -1456,6 +1629,7 @@ export function ExpandedFlightMatrixPanel({
                             hotelSlug={opt.madinahHotelSlug}
                             hotelImageUrl={opt.madinahHotelImageUrl}
                             googleMapsUrl={opt.madinahGoogleMapsUrl}
+                            orSimilar={opt.madinahOrSimilar ?? opt.orSimilar}
                           />
                         ) : (
                           <span className="text-muted-foreground">
@@ -1517,7 +1691,7 @@ export function ExpandedFlightMatrixPanel({
                                 onOpenBookingDrawer(
                                   flight,
                                   opt,
-                                  opt.lowestPositiveRoomType ?? "quad"
+                                  preferredBookingRoom
                                 )
                               }
                               className="min-h-8 bg-primary px-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none disabled:opacity-50"
@@ -1535,7 +1709,7 @@ export function ExpandedFlightMatrixPanel({
                                     gatewayCityName: flight.gatewayCityName,
                                     packageMode: flight.packageMode,
                                   }
-                                )} (${formatHotelDisplayName(opt.makkahHotelName)}).`
+                                )} (${formatHotelDisplayName(opt.makkahHotelName)}). [Ref: ${formatMaskedOptionRef(flight, opt)}]`
                               )}
                               target="_blank"
                               rel="noopener noreferrer"
@@ -2214,12 +2388,14 @@ export interface UmrahFlightBoardPresetWindow {
 function UmrahBoardUrlHydrator({
   baseFilters,
   lockedGatewayCode,
+  lockedDurations,
   presetDateWindows,
   lastSyncedQsRef,
   onHydrate,
 }: {
   baseFilters: UmrahBoardFilterInput
   lockedGatewayCode?: string
+  lockedDurations?: ReadonlyArray<number>
   presetDateWindows?: ReadonlyArray<UmrahFlightBoardPresetWindow>
   lastSyncedQsRef: React.RefObject<string | null>
   onHydrate: (hydrated: UmrahBoardFilterInput) => void
@@ -2228,6 +2404,15 @@ function UmrahBoardUrlHydrator({
   const serialized = searchParams?.toString() ?? ""
   const didHydrateInitialRef = useRef(false)
   const lastHandledExternalQsRef = useRef<string | null>(null)
+  const lockedDurationsKey = normalizeLockedDurations(lockedDurations).join(",")
+  const normalizedLockedDurations = useMemo(
+    () =>
+      lockedDurationsKey
+        ? lockedDurationsKey.split(",").map((v) => Number.parseInt(v, 10))
+        : [],
+    [lockedDurationsKey]
+  )
+  const hasLockedDurations = normalizedLockedDurations.length > 0
 
   useEffect(() => {
     const wasHydrated = didHydrateInitialRef.current
@@ -2255,7 +2440,11 @@ function UmrahBoardUrlHydrator({
       : {}
     if (!effectiveQs || !hasAnyParamKey(rawRecord, BOARD_URL_PARAM_KEYS)) {
       if (wasHydrated && lastSyncedQsRef.current) {
-        onHydrate(baseFilters)
+        onHydrate(
+          hasLockedDurations
+            ? { ...baseFilters, durations: [...normalizedLockedDurations] }
+            : baseFilters
+        )
       }
       return
     }
@@ -2344,8 +2533,9 @@ function UmrahBoardUrlHydrator({
       departureTimes: hasAnyParamKey(rawRecord, ["departureTimes", "time"])
         ? parsed.departureTimes
         : baseFilters.departureTimes,
-      durations:
-        baseFilters.durations.length > 0
+      durations: hasLockedDurations
+        ? [...normalizedLockedDurations]
+        : baseFilters.durations.length > 0
           ? baseFilters.durations
           : hasAnyParamKey(rawRecord, ["durations", "duration"])
             ? parsed.durations
@@ -2373,8 +2563,10 @@ function UmrahBoardUrlHydrator({
     onHydrate(hydrated)
   }, [
     baseFilters,
+    hasLockedDurations,
     lastSyncedQsRef,
     lockedGatewayCode,
+    normalizedLockedDurations,
     onHydrate,
     presetDateWindows,
     searchParams,
@@ -2453,25 +2645,36 @@ export function UmrahFlightBoardCard({
     flight.returnArrivalTime,
     flight.returnArrivesNextDay
   )
+  const hasScopedGifts = Boolean(flight.hasOptionScopedGiftedInclusions)
   const serviceInclusions = [
     flight.includesVisa ? "Saudi E-Visa" : null,
     flight.includesTransport ? "Ground Transfers" : null,
-    flight.includesZiyarat ? "Ziyarat" : null,
+    !hasScopedGifts && flight.includesZiyarat ? "Ziyarat" : null,
   ].filter((item): item is string => Boolean(item))
-  const giftedInclusions = (flight.giftedInclusions ?? [])
-    .map((item) => item.trim())
-    .filter(Boolean)
+  const giftedInclusions = hasScopedGifts
+    ? []
+    : (flight.giftedInclusions ?? [])
+        .map((item) => item.trim())
+        .filter(Boolean)
   const combinedInclusions = [
     ...serviceInclusions.map((label) => ({
       key: `svc:${label}`,
       label,
       isGift: false,
     })),
-    ...giftedInclusions.map((label) => ({
-      key: `gift:${label}`,
-      label,
-      isGift: true,
-    })),
+    ...(hasScopedGifts
+      ? [
+          {
+            key: "gift:scoped",
+            label: "Free Ziyarat on select hotels",
+            isGift: true,
+          },
+        ]
+      : giftedInclusions.map((label) => ({
+          key: `gift:${label}`,
+          label,
+          isGift: true,
+        }))),
   ]
   const visibleInclusions = combinedInclusions.slice(0, 3)
   const extraInclusionCount = Math.max(0, combinedInclusions.length - 3)
@@ -2714,6 +2917,11 @@ export function UmrahFlightBoardCard({
                       <span>{previewMakkahDistance}</span>
                     </span>
                   ) : null}
+                  {formatSplitStaySummary(previewOption.stays) ? (
+                    <span className="inline-flex shrink-0 items-center rounded bg-secondary px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums">
+                      {formatSplitStaySummary(previewOption.stays)}
+                    </span>
+                  ) : null}
                 </div>
               ) : null}
             </>
@@ -2766,6 +2974,11 @@ export function UmrahFlightBoardCard({
                         aria-hidden="true"
                       />
                       <span>{previewMakkahDistance}</span>
+                    </span>
+                  ) : null}
+                  {formatSplitStaySummary(previewOption.stays) ? (
+                    <span className="inline-flex shrink-0 items-center rounded bg-background px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums">
+                      {formatSplitStaySummary(previewOption.stays)}
                     </span>
                   ) : null}
                 </div>
@@ -2893,6 +3106,7 @@ export interface UmrahFlightBoardProps {
   agencyWhatsapp: string
   lockedGatewayCode?: string
   lockedGatewayName?: string
+  lockedDurations?: ReadonlyArray<number>
   basePath?: string
   presetDateWindows?: ReadonlyArray<UmrahFlightBoardPresetWindow>
 }
@@ -2903,19 +3117,46 @@ export function UmrahFlightBoard({
   agencyWhatsapp,
   lockedGatewayCode,
   lockedGatewayName,
+  lockedDurations,
   basePath = "/umrah-packages",
   presetDateWindows,
 }: UmrahFlightBoardProps): React.ReactElement {
   const [isPending, startTransition] = useTransition()
   const lastSyncedQsRef = useRef<string | null>(null)
 
+  const lockedDurationsKey = normalizeLockedDurations(lockedDurations).join(",")
+  const normalizedLockedDurations = useMemo(
+    () =>
+      lockedDurationsKey
+        ? lockedDurationsKey.split(",").map((v) => Number.parseInt(v, 10))
+        : [],
+    [lockedDurationsKey]
+  )
+  const hasLockedDurations = normalizedLockedDurations.length > 0
+
+  const effectiveInitialFilters = useMemo<UmrahBoardFilterInput>(
+    () =>
+      hasLockedDurations
+        ? { ...initialFilters, durations: normalizedLockedDurations }
+        : initialFilters,
+    [hasLockedDurations, initialFilters, normalizedLockedDurations]
+  )
+
   const baseRouteKey = useMemo(
     () =>
-      `${basePath}|${lockedGatewayCode ?? ""}|${serializeBoardFiltersToQueryString(
-        initialFilters,
-        lockedGatewayCode
+      `${basePath}|${lockedGatewayCode ?? ""}|${lockedDurationsKey}|${serializeBoardFiltersToQueryString(
+        effectiveInitialFilters,
+        lockedGatewayCode,
+        hasLockedDurations ? normalizedLockedDurations : undefined
       )}`,
-    [basePath, initialFilters, lockedGatewayCode]
+    [
+      basePath,
+      effectiveInitialFilters,
+      hasLockedDurations,
+      lockedDurationsKey,
+      lockedGatewayCode,
+      normalizedLockedDurations,
+    ]
   )
 
   const [filterState, setFilterState] = useState<{
@@ -2923,10 +3164,19 @@ export function UmrahFlightBoard({
     filters: UmrahBoardFilterInput
   }>(() => ({
     baseKey: baseRouteKey,
-    filters: initialFilters,
+    filters: effectiveInitialFilters,
   }))
-  const filters =
-    filterState.baseKey === baseRouteKey ? filterState.filters : initialFilters
+  const rawFilters =
+    filterState.baseKey === baseRouteKey
+      ? filterState.filters
+      : effectiveInitialFilters
+  const filters = useMemo<UmrahBoardFilterInput>(
+    () =>
+      hasLockedDurations
+        ? { ...rawFilters, durations: normalizedLockedDurations }
+        : rawFilters,
+    [hasLockedDurations, normalizedLockedDurations, rawFilters]
+  )
 
   const [hotelInputState, setHotelInputState] = useState<{
     baseKey: string
@@ -2989,20 +3239,28 @@ export function UmrahFlightBoard({
 
   const buildPageHref = useCallback(
     (nextFilters: UmrahBoardFilterInput) => {
+      const enforcedFilters = hasLockedDurations
+        ? { ...nextFilters, durations: normalizedLockedDurations }
+        : nextFilters
       const qs = serializeBoardFiltersToQueryString(
-        nextFilters,
-        lockedGatewayCode
+        enforcedFilters,
+        lockedGatewayCode,
+        hasLockedDurations ? normalizedLockedDurations : undefined
       )
       return qs ? `${basePath}?${qs}` : basePath
     },
-    [basePath, lockedGatewayCode]
+    [basePath, hasLockedDurations, lockedGatewayCode, normalizedLockedDurations]
   )
 
   const pushFilterUpdate = useCallback(
     (nextFilters: UmrahBoardFilterInput) => {
+      const enforcedFilters = hasLockedDurations
+        ? { ...nextFilters, durations: normalizedLockedDurations }
+        : nextFilters
       const qs = serializeBoardFiltersToQueryString(
-        nextFilters,
-        lockedGatewayCode
+        enforcedFilters,
+        lockedGatewayCode,
+        hasLockedDurations ? normalizedLockedDurations : undefined
       )
       const target = qs ? `${basePath}?${qs}` : basePath
       lastSyncedQsRef.current = qs
@@ -3013,22 +3271,34 @@ export function UmrahFlightBoard({
         window.history.replaceState(null, "", target)
       }
       startTransition(() => {
-        setFilterState({ baseKey: baseRouteKey, filters: nextFilters })
+        setFilterState({ baseKey: baseRouteKey, filters: enforcedFilters })
       })
     },
-    [basePath, baseRouteKey, lockedGatewayCode]
+    [
+      basePath,
+      baseRouteKey,
+      hasLockedDurations,
+      lockedGatewayCode,
+      normalizedLockedDurations,
+    ]
   )
 
   const handleHydrateFromUrl = useCallback(
     (hydrated: UmrahBoardFilterInput) => {
-      setHotelInputState({ baseKey: baseRouteKey, value: hydrated.hotelSearch })
+      const enforcedHydrated = hasLockedDurations
+        ? { ...hydrated, durations: normalizedLockedDurations }
+        : hydrated
+      setHotelInputState({
+        baseKey: baseRouteKey,
+        value: enforcedHydrated.hotelSearch,
+      })
       setActiveMonthKey(null)
       setCalendarMonth(undefined)
       startTransition(() => {
-        setFilterState({ baseKey: baseRouteKey, filters: hydrated })
+        setFilterState({ baseKey: baseRouteKey, filters: enforcedHydrated })
       })
     },
-    [baseRouteKey]
+    [baseRouteKey, hasLockedDurations, normalizedLockedDurations]
   )
 
   const updateFilters = useCallback(
@@ -3068,7 +3338,7 @@ export function UmrahFlightBoard({
   const needsFullInventorySync = useMemo(() => {
     if (
       deferredFilters.roomType !== "any" &&
-      deferredFilters.roomType !== initialFilters.roomType &&
+      deferredFilters.roomType !== effectiveInitialFilters.roomType &&
       initialBoard.flights.some((f) => f.totalOptionsCount > 1)
     ) {
       return true
@@ -3077,26 +3347,29 @@ export function UmrahFlightBoard({
       return false
     }
     return (
-      !areBoardFiltersEqual(deferredFilters, initialFilters) ||
+      !areBoardFiltersEqual(deferredFilters, effectiveInitialFilters) ||
       deferredFilters.page > 1
     )
   }, [
     initialBoard.totalAllFlights,
     initialBoard.flights,
     deferredFilters,
-    initialFilters,
+    effectiveInitialFilters,
   ])
 
   const activeApiQueryString = useMemo(() => {
+    const baseApiFilters: UmrahBoardFilterInput = hasLockedDurations
+      ? { ...deferredFilters, durations: normalizedLockedDurations }
+      : deferredFilters
     const apiFilters: UmrahBoardFilterInput =
-      deferredFilters.pageSize > 50 || deferredFilters.pageSize < 1
+      baseApiFilters.pageSize > 50 || baseApiFilters.pageSize < 1
         ? {
-            ...deferredFilters,
-            pageSize: Math.min(50, Math.max(1, deferredFilters.pageSize)),
+            ...baseApiFilters,
+            pageSize: Math.min(50, Math.max(1, baseApiFilters.pageSize)),
           }
-        : deferredFilters
+        : baseApiFilters
     return serializeBoardFiltersToQueryString(apiFilters)
-  }, [deferredFilters])
+  }, [deferredFilters, hasLockedDurations, normalizedLockedDurations])
 
   const activeSyncKey = `${baseRouteKey}::${activeApiQueryString}`
 
@@ -3184,8 +3457,12 @@ export function UmrahFlightBoard({
 
   const optimisticBoard = useMemo(
     () =>
-      filterAndSortBoardFlights(initialBoard, initialFilters, deferredFilters),
-    [initialBoard, initialFilters, deferredFilters]
+      filterAndSortBoardFlights(
+        initialBoard,
+        effectiveInitialFilters,
+        deferredFilters
+      ),
+    [initialBoard, effectiveInitialFilters, deferredFilters]
   )
 
   const displayedBoard = useMemo(() => {
@@ -3208,9 +3485,10 @@ export function UmrahFlightBoard({
     activeServerBoard?.totalAllFlights ?? initialBoard.totalAllFlights
   const isRouteScoped = Boolean(
     lockedGatewayCode ||
-    initialFilters.departureDateFrom ||
-    initialFilters.departureDateTo ||
-    initialFilters.durations.length > 0
+    hasLockedDurations ||
+    effectiveInitialFilters.departureDateFrom ||
+    effectiveInitialFilters.departureDateTo ||
+    effectiveInitialFilters.durations.length > 0
   )
   const routeBaselineFlights = isRouteScoped
     ? initialBoard.totalFlights
@@ -3500,8 +3778,14 @@ export function UmrahFlightBoard({
       })
     }
 
-    if (!areNumberArraysEqual(filters.durations, initialFilters.durations)) {
-      if (initialFilters.durations.length === 0) {
+    if (
+      !hasLockedDurations &&
+      !areNumberArraysEqual(
+        filters.durations,
+        effectiveInitialFilters.durations
+      )
+    ) {
+      if (effectiveInitialFilters.durations.length === 0) {
         for (const dur of filters.durations) {
           chips.push({
             key: `dur:${dur}`,
@@ -3648,11 +3932,12 @@ export function UmrahFlightBoard({
     filters.maxPricePkr,
     filters.packageMode,
     filters.roomType,
+    effectiveInitialFilters.durations,
+    hasLockedDurations,
     initialBoard.facets.airlines,
     initialBoard.facets.departureCities,
     initialFilters.departureDateFrom,
     initialFilters.departureDateTo,
-    initialFilters.durations,
     lockedGatewayCode,
     presetDateWindows,
     ribbonMonths,
@@ -3688,6 +3973,7 @@ export function UmrahFlightBoard({
         updateFilters((prev) => ({ ...prev, roomType: "any" }))
         return
       case "duration":
+        if (hasLockedDurations) return
         updateFilters((prev) => ({
           ...prev,
           durations: prev.durations.filter((d) => d !== chip.value),
@@ -3696,7 +3982,9 @@ export function UmrahFlightBoard({
       case "durationsReset":
         updateFilters((prev) => ({
           ...prev,
-          durations: initialFilters.durations,
+          durations: hasLockedDurations
+            ? [...normalizedLockedDurations]
+            : effectiveInitialFilters.durations,
         }))
         return
       case "hotelSearch":
@@ -3788,7 +4076,9 @@ export function UmrahFlightBoard({
       airlines: [],
       arrivalAirports: [],
       departureTimes: [],
-      durations: initialFilters.durations,
+      durations: hasLockedDurations
+        ? [...normalizedLockedDurations]
+        : effectiveInitialFilters.durations,
       packageMode: "all",
       hotelSearch: "",
       maxPricePkr: null,
@@ -4044,8 +4334,8 @@ export function UmrahFlightBoard({
           </ToggleGroup>
         </div>
 
-        {/* Core 3. Package length (Always open) */}
-        {initialBoard.facets.durations.length > 0 ? (
+        {/* Core 3. Package length (Always open unless locked by spoke route) */}
+        {!hasLockedDurations && initialBoard.facets.durations.length > 0 ? (
           <div className="flex flex-col gap-2 py-3.5">
             <h3
               id="umrah-package-length-heading"
@@ -4479,8 +4769,11 @@ export function UmrahFlightBoard({
     <div className="flex flex-col gap-4 pb-16 lg:pb-0">
       <Suspense fallback={null}>
         <UmrahBoardUrlHydrator
-          baseFilters={initialFilters}
+          baseFilters={effectiveInitialFilters}
           lockedGatewayCode={lockedGatewayCode}
+          lockedDurations={
+            hasLockedDurations ? normalizedLockedDurations : undefined
+          }
           presetDateWindows={presetDateWindows}
           lastSyncedQsRef={lastSyncedQsRef}
           onHydrate={handleHydrateFromUrl}
@@ -6273,6 +6566,16 @@ export function UmrahFlightOptionsMatrix({
                   opt.optionCode === activePreviewOptionCode
                 )
                 const cheapestTier = opt.lowestPositiveRoomType
+                const optionMeta = getOptionScopedMeta(
+                  activeFlight,
+                  opt,
+                  deferredFocusRoom
+                )
+                const preferredBookingRoom: UmrahRoomOccupancyKey =
+                  deferredFocusRoom !== "any" &&
+                  getRoomPrice(opt, deferredFocusRoom) > 0
+                    ? deferredFocusRoom
+                    : (opt.lowestPositiveRoomType ?? "quad")
                 const makkahDisplay = formatHotelDisplayName(
                   opt.makkahHotelName
                 )
@@ -6296,9 +6599,38 @@ export function UmrahFlightOptionsMatrix({
                         hotelSlug={opt.makkahHotelSlug}
                         hotelImageUrl={opt.makkahHotelImageUrl}
                         googleMapsUrl={opt.makkahGoogleMapsUrl}
-                        orSimilar={opt.orSimilar}
+                        orSimilar={opt.makkahOrSimilar ?? opt.orSimilar}
                         isPinned={isPinned}
                       />
+                      {optionMeta.splitStaySummary ? (
+                        <div className="mt-1.5 inline-flex rounded-md bg-secondary px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums">
+                          {optionMeta.splitStaySummary}
+                        </div>
+                      ) : null}
+                      {activeFlight.packageMode !== "land_only" ||
+                      optionMeta.inclusionsLabel ? (
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                          {activeFlight.packageMode !== "land_only" ? (
+                            <span
+                              className={cn(
+                                "font-mono font-semibold tabular-nums",
+                                optionMeta.seatsRemaining <= 0
+                                  ? "text-status-danger"
+                                  : optionMeta.seatsRemaining <= 5
+                                    ? "text-status-warning"
+                                    : "text-status-success"
+                              )}
+                            >
+                              {optionMeta.seatsRemaining <= 0
+                                ? "Sold out"
+                                : `${optionMeta.seatsRemaining} ${optionMeta.seatsRemaining === 1 ? "seat" : "seats"}`}
+                            </span>
+                          ) : null}
+                          {optionMeta.inclusionsLabel ? (
+                            <span>{optionMeta.inclusionsLabel}</span>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </TableCell>
 
                     <TableCell className="px-2.5 py-3 align-top whitespace-normal lg:px-3.5">
@@ -6312,6 +6644,7 @@ export function UmrahFlightOptionsMatrix({
                           hotelSlug={opt.madinahHotelSlug}
                           hotelImageUrl={opt.madinahHotelImageUrl}
                           googleMapsUrl={opt.madinahGoogleMapsUrl}
+                          orSimilar={opt.madinahOrSimilar ?? opt.orSimilar}
                         />
                       ) : (
                         <span className="text-xs text-muted-foreground">
@@ -6381,10 +6714,7 @@ export function UmrahFlightOptionsMatrix({
                             type="button"
                             size="sm"
                             onClick={() =>
-                              openDrawer(
-                                opt,
-                                opt.lowestPositiveRoomType ?? "quad"
-                              )
+                              openDrawer(opt, preferredBookingRoom)
                             }
                             className="min-h-8 bg-primary px-2.5 text-xs font-semibold text-primary-foreground hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none disabled:opacity-50"
                           >
@@ -6394,7 +6724,7 @@ export function UmrahFlightOptionsMatrix({
                           <a
                             href={toWaMeUrl(
                               agencyWhatsapp,
-                              `Assalam-o-Alaikum, please quote ${activeDisplayTitle} (${makkahDisplay}).`
+                              `Assalam-o-Alaikum, please quote ${activeDisplayTitle} (${makkahDisplay}). [Ref: ${formatMaskedOptionRef(activeFlight, opt)}]`
                             )}
                             target="_blank"
                             rel="noopener noreferrer"

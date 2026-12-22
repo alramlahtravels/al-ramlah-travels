@@ -6,6 +6,7 @@ import {
   index,
   integer,
   jsonb,
+  numeric,
   pgEnum,
   pgTable,
   text,
@@ -15,11 +16,30 @@ import {
   varchar,
 } from "drizzle-orm/pg-core"
 import { applications } from "./applications"
+import { user } from "./auth"
 import { cityNameEnum, hotels } from "./catalog"
 import { groupDepartures, groupPackages, groupTickets } from "./packages"
-import { markupModeEnum, type MarkupMode } from "./shared-enums"
+import {
+  inventoryVisibilityModeEnum,
+  markupModeEnum,
+  supplierTierEnum,
+  vendorPriceBasisEnum,
+  type InventoryVisibilityMode,
+  type MarkupMode,
+  type SupplierTier,
+  type VendorPriceBasis,
+} from "./shared-enums"
 
-export { markupModeEnum, type MarkupMode }
+export {
+  inventoryVisibilityModeEnum,
+  markupModeEnum,
+  supplierTierEnum,
+  vendorPriceBasisEnum,
+  type InventoryVisibilityMode,
+  type MarkupMode,
+  type SupplierTier,
+  type VendorPriceBasis,
+}
 
 // ==========================================
 // 1. SUPPLIER & VENDOR SYNC ENUMS (`OD-12`)
@@ -31,6 +51,7 @@ export const vendorAdapterEnum = pgEnum("vendor_adapter", [
   "saer_mcp",
   "tfc_mcp",
   "jinnah_mcp",
+  "rahimia_mcp",
 ])
 
 export const vendorSyncKindEnum = pgEnum("vendor_sync_kind", [
@@ -43,6 +64,7 @@ export const vendorSyncStatusEnum = pgEnum("vendor_sync_status", [
   "published",
   "dismissed",
   "removed_upstream",
+  "quarantined",
 ])
 
 export const vendorCatalogRateKindEnum = pgEnum("vendor_catalog_rate_kind", [
@@ -71,6 +93,22 @@ export const suppliers = pgTable(
     vendorAdapter: vendorAdapterEnum("vendor_adapter")
       .notNull()
       .default("manual"),
+    supplierTier: supplierTierEnum("supplier_tier").notNull().default("direct"),
+    priorityRank: integer("priority_rank").notNull().default(100),
+    defaultPriceBasis: vendorPriceBasisEnum("default_price_basis")
+      .notNull()
+      .default("b2b_net"),
+    supportsCommissionDeduction: boolean("supports_commission_deduction")
+      .notNull()
+      .default(false),
+    autoPublishNewItems: boolean("auto_publish_new_items")
+      .notNull()
+      .default(true),
+    infantMarkupMode: markupModeEnum("infant_markup_mode")
+      .notNull()
+      .default("fixed_pkr"),
+    infantMarkupValue: integer("infant_markup_value").notNull().default(0),
+    cwbMarkupValue: integer("cwb_markup_value"),
     umrahMarkupMode: markupModeEnum("umrah_markup_mode")
       .notNull()
       .default("fixed_pkr"),
@@ -106,6 +144,14 @@ export const suppliers = pgTable(
     check(
       "chk_suppliers_markups_non_negative",
       sql`${table.umrahMarkupValue} >= 0 AND ${table.ticketMarkupValue} >= 0 AND ${table.commissionDeductionPkr} >= 0`
+    ),
+    check(
+      "chk_suppliers_priority_rank_positive",
+      sql`${table.priorityRank} >= 1`
+    ),
+    check(
+      "chk_suppliers_infant_cwb_markups_non_negative",
+      sql`${table.infantMarkupValue} >= 0 AND (${table.cwbMarkupValue} IS NULL OR ${table.cwbMarkupValue} >= 0)`
     ),
   ]
 )
@@ -166,6 +212,15 @@ export const vendorSyncItems = pgTable(
     ),
     index("idx_vsi_published_pkg").on(table.publishedPackageId),
     index("idx_vsi_published_tkt").on(table.publishedTicketId),
+    index("idx_vsi_supplier_status_kind_upstream").on(
+      table.supplierId,
+      table.status,
+      table.itemKind,
+      table.upstreamSource
+    ),
+    index("idx_vsi_published_departure")
+      .on(table.publishedDepartureId)
+      .where(sql`${table.publishedDepartureId} IS NOT NULL`),
   ]
 )
 
@@ -206,6 +261,11 @@ export const hotelAliases = pgTable(
       table.supplierId,
       table.vendorHotelRef
     ),
+    uniqueIndex("uq_hotel_aliases_supplier_vendor_ref")
+      .on(table.supplierId, table.vendorHotelRef)
+      .where(
+        sql`${table.supplierId} IS NOT NULL AND ${table.vendorHotelRef} IS NOT NULL`
+      ),
   ]
 )
 
@@ -259,7 +319,102 @@ export const vendorCatalogRates = pgTable(
 )
 
 // ==========================================
-// 5. DRIZZLE RELATIONS & INFERENCES
+// 5. SERVER-SIDE SYNC OBSERVABILITY & CONTROL PLANE (`Spec 0062`)
+// ==========================================
+
+export const vendorSyncRuns = pgTable(
+  "vendor_sync_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    runId: varchar("run_id", { length: 64 }).notNull(),
+    supplierId: uuid("supplier_id")
+      .notNull()
+      .references(() => suppliers.id, { onDelete: "restrict" }),
+    triggerKind: varchar("trigger_kind", { length: 24 }).notNull(), // scheduled | manual | bootstrap | publish_staged
+    phase: varchar("phase", { length: 24 }).notNull(), // phase1_fast | phase2_deep | reconcile
+    status: varchar("status", { length: 32 }).notNull(), // running | succeeded | partial | cooldown | drop_breaker | failed
+    startedAt: timestamp("started_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    httpStatus: integer("http_status"),
+    cooldownUntil: timestamp("cooldown_until", { withTimezone: true }),
+    itemsFetched: integer("items_fetched").notNull().default(0),
+    itemsChanged: integer("items_changed").notNull().default(0),
+    itemsPublished: integer("items_published").notNull().default(0),
+    itemsStaged: integer("items_staged").notNull().default(0),
+    itemsQuarantined: integer("items_quarantined").notNull().default(0),
+    itemsClosed: integer("items_closed").notNull().default(0),
+    dropRatioPrev: integer("drop_ratio_prev"),
+    dropRatioCurr: integer("drop_ratio_curr"),
+    errorSummary: text("error_summary"),
+    metricsJson: jsonb("metrics_json")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+  },
+  (table) => [
+    index("idx_vendor_sync_runs_supplier_started").on(
+      table.supplierId,
+      table.startedAt.desc()
+    ),
+    index("idx_vendor_sync_runs_run_supplier_phase").on(
+      table.runId,
+      table.supplierId,
+      table.phase
+    ),
+  ]
+)
+
+export const vendorSyncSettings = pgTable(
+  "vendor_sync_settings",
+  {
+    id: varchar("id", { length: 32 }).primaryKey().default("default"),
+    globalEnabled: boolean("global_enabled").notNull().default(false),
+    windowStartPkt: varchar("window_start_pkt", { length: 5 })
+      .notNull()
+      .default("09:00"),
+    windowEndPkt: varchar("window_end_pkt", { length: 5 })
+      .notNull()
+      .default("23:00"),
+    cadenceMinutes: integer("cadence_minutes").notNull().default(45),
+    dropBreakerRatio: numeric("drop_breaker_ratio", {
+      precision: 4,
+      scale: 2,
+      mode: "number",
+    })
+      .notNull()
+      .default(0.5),
+    dropBreakerConfirmations: integer("drop_breaker_confirmations")
+      .notNull()
+      .default(2),
+    updatedByUserId: text("updated_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [
+    check("chk_vendor_sync_settings_singleton", sql`${table.id} = 'default'`),
+    check(
+      "chk_vendor_sync_settings_cadence_bounds",
+      sql`${table.cadenceMinutes} BETWEEN 15 AND 720`
+    ),
+    check(
+      "chk_vendor_sync_settings_drop_confirmations_bounds",
+      sql`${table.dropBreakerConfirmations} BETWEEN 1 AND 5`
+    ),
+    check(
+      "chk_vendor_sync_settings_drop_ratio_bounds",
+      sql`${table.dropBreakerRatio} > 0 AND ${table.dropBreakerRatio} <= 1`
+    ),
+  ]
+)
+
+// ==========================================
+// 6. DRIZZLE RELATIONS & INFERENCES
 // ==========================================
 
 export const hotelsRelations = relations(hotels, ({ many }) => ({
@@ -294,12 +449,30 @@ export const vendorCatalogRatesRelations = relations(
 
 export const suppliersRelations = relations(suppliers, ({ many }) => ({
   syncItems: many(vendorSyncItems),
+  syncRuns: many(vendorSyncRuns),
   catalogRates: many(vendorCatalogRates),
   hotelAliases: many(hotelAliases),
   packages: many(groupPackages),
   tickets: many(groupTickets),
   applications: many(applications),
 }))
+
+export const vendorSyncRunsRelations = relations(vendorSyncRuns, ({ one }) => ({
+  supplier: one(suppliers, {
+    fields: [vendorSyncRuns.supplierId],
+    references: [suppliers.id],
+  }),
+}))
+
+export const vendorSyncSettingsRelations = relations(
+  vendorSyncSettings,
+  ({ one }) => ({
+    updatedByUser: one(user, {
+      fields: [vendorSyncSettings.updatedByUserId],
+      references: [user.id],
+    }),
+  })
+)
 
 export const vendorSyncItemsRelations = relations(
   vendorSyncItems,
@@ -334,3 +507,9 @@ export type NewHotelAlias = typeof hotelAliases.$inferInsert
 
 export type VendorCatalogRate = typeof vendorCatalogRates.$inferSelect
 export type NewVendorCatalogRate = typeof vendorCatalogRates.$inferInsert
+
+export type VendorSyncRun = typeof vendorSyncRuns.$inferSelect
+export type NewVendorSyncRun = typeof vendorSyncRuns.$inferInsert
+
+export type VendorSyncSettings = typeof vendorSyncSettings.$inferSelect
+export type NewVendorSyncSettings = typeof vendorSyncSettings.$inferInsert

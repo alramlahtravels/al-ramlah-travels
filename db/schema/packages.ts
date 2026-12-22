@@ -16,8 +16,13 @@ import {
   varchar,
 } from "drizzle-orm/pg-core"
 import { applications } from "./applications"
-import { airlines, departureCities, hotels } from "./catalog"
-import { markupModeEnum } from "./shared-enums"
+import { airlines, departureCities, hotels, mealPlanTypeEnum } from "./catalog"
+import type { RoomOccupancyRules, StayLeg } from "./jsonb-parsers"
+import {
+  inventoryVisibilityModeEnum,
+  markupModeEnum,
+  vendorPriceBasisEnum,
+} from "./shared-enums"
 import { suppliers, vendorSyncItems } from "./suppliers"
 
 // ==========================================
@@ -95,10 +100,29 @@ export const groupPackages = pgTable(
     makkahDistanceMeters: integer("makkah_distance_meters"),
     makkahStars: integer("makkah_stars"),
     makkahIsShuttle: boolean("makkah_is_shuttle").notNull().default(false),
+    makkahOrSimilar: boolean("makkah_or_similar").notNull().default(false),
     madinahHotelNameSnapshot: text("madinah_hotel_name_snapshot"),
     madinahDistanceMeters: integer("madinah_distance_meters"),
     madinahStars: integer("madinah_stars"),
     madinahIsShuttle: boolean("madinah_is_shuttle").notNull().default(false),
+    madinahOrSimilar: boolean("madinah_or_similar").notNull().default(false),
+    stayLegsJson: jsonb("stay_legs_json")
+      .$type<StayLeg[]>()
+      .notNull()
+      .default([]),
+    hotelMealPlan: mealPlanTypeEnum("hotel_meal_plan")
+      .notNull()
+      .default("room_only"),
+    inFlightMealIncluded: boolean("in_flight_meal_included"),
+    roomOccupancyRulesJson: jsonb("room_occupancy_rules_json")
+      .$type<RoomOccupancyRules>()
+      .notNull()
+      .default({
+        doubleMultiple: 1,
+        tripleMultiple: 1,
+        quadMultiple: 1,
+        quintMultiple: 1,
+      }),
     includesVisa: boolean("includes_visa").notNull().default(true),
     includesTransport: boolean("includes_transport").notNull().default(true),
     includesZiyarat: boolean("includes_ziyarat").notNull().default(true),
@@ -107,7 +131,7 @@ export const groupPackages = pgTable(
     doublePricePkr: bigint("double_price_pkr", { mode: "number" }).notNull(),
     sharingPricePkr: bigint("sharing_price_pkr", { mode: "number" })
       .notNull()
-      .default(258299),
+      .default(0),
     quintPricePkr: bigint("quint_price_pkr", { mode: "number" })
       .notNull()
       .default(0),
@@ -118,11 +142,20 @@ export const groupPackages = pgTable(
       .default(0),
     infantPricePkr: bigint("infant_price_pkr", { mode: "number" })
       .notNull()
-      .default(65000),
+      .default(0),
     supplierId: uuid("supplier_id").references(() => suppliers.id, {
       onDelete: "restrict",
     }),
     vendorExternalRef: varchar("vendor_external_ref", { length: 160 }),
+    upstreamSource: varchar("upstream_source", { length: 64 }),
+    priceBasis: vendorPriceBasisEnum("price_basis")
+      .notNull()
+      .default("b2b_net"),
+    visibilityMode: inventoryVisibilityModeEnum("visibility_mode")
+      .notNull()
+      .default("live"),
+    lockRetailPrices: boolean("lock_retail_prices").notNull().default(false),
+    lockCuratedHotels: boolean("lock_curated_hotels").notNull().default(false),
     netSharingPkr: bigint("net_sharing_pkr", { mode: "number" }),
     netQuintPkr: bigint("net_quint_pkr", { mode: "number" }),
     netQuadPkr: bigint("net_quad_pkr", { mode: "number" }),
@@ -185,6 +218,14 @@ export const groupPackages = pgTable(
     index("idx_package_supplier").on(table.supplierId),
     index("idx_package_active").on(table.isActive),
     index("idx_package_featured").on(table.isFeatured),
+    index("idx_group_packages_supplier_upstream").on(
+      table.supplierId,
+      table.upstreamSource
+    ),
+    index("idx_group_packages_visibility_active").on(
+      table.visibilityMode,
+      table.isActive
+    ),
     uniqueIndex("uq_group_packages_supplier_ref")
       .on(table.supplierId, table.vendorExternalRef)
       .where(
@@ -233,14 +274,28 @@ export const groupDepartures = pgTable(
       mode: "number",
     }),
     vendorExternalRef: varchar("vendor_external_ref", { length: 160 }),
+    canonicalFlightKey: varchar("canonical_flight_key", { length: 160 }),
+    arrivalAirportCode: varchar("arrival_airport_code", { length: 8 })
+      .notNull()
+      .default("JED"),
     lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
     outboundFlightNumber: text("outbound_flight_number"),
+    outboundTime: varchar("outbound_time", { length: 16 }),
+    outboundArrivalTime: varchar("outbound_arrival_time", { length: 16 }),
+    outboundArrivesNextDay: boolean("outbound_arrives_next_day")
+      .notNull()
+      .default(false),
     returnFlightNumber: text("return_flight_number"),
+    returnTime: varchar("return_time", { length: 16 }),
+    returnArrivalTime: varchar("return_arrival_time", { length: 16 }),
+    returnArrivesNextDay: boolean("return_arrives_next_day")
+      .notNull()
+      .default(false),
     flightScheduleSummary: text("flight_schedule_summary"),
     routingNote: text("routing_note"),
-    baggageAllowance: text("baggage_allowance").default(
-      "23-KG Outbound / 46-KG Return"
-    ),
+    baggageAllowance: text("baggage_allowance"),
+    outboundBaggageKg: integer("outbound_baggage_kg"),
+    returnBaggageKg: integer("return_baggage_kg"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -253,9 +308,26 @@ export const groupDepartures = pgTable(
     index("idx_departure_package").on(table.packageId),
     index("idx_departure_date").on(table.departureDate),
     index("idx_departure_status").on(table.status),
+    index("idx_group_departures_canonical_status_date").on(
+      table.canonicalFlightKey,
+      table.status,
+      table.departureDate
+    ),
+    index("idx_group_departures_status_date").on(
+      table.status,
+      table.departureDate
+    ),
     check(
       "chk_group_departures_seats_and_dates",
       sql`${table.totalSeats} > 0 AND ${table.bookedSeats} >= 0 AND ${table.bookedSeats} <= ${table.totalSeats} AND (${table.vendorReportedSeats} IS NULL OR ${table.vendorReportedSeats} >= 0) AND ${table.returnDate} >= ${table.departureDate}`
+    ),
+    check(
+      "chk_group_departures_baggage_non_negative",
+      sql`(${table.outboundBaggageKg} IS NULL OR ${table.outboundBaggageKg} >= 0) AND (${table.returnBaggageKg} IS NULL OR ${table.returnBaggageKg} >= 0)`
+    ),
+    check(
+      "chk_group_departures_overrides_non_negative",
+      sql`(${table.sharingPriceOverridePkr} IS NULL OR ${table.sharingPriceOverridePkr} >= 0) AND (${table.quintPriceOverridePkr} IS NULL OR ${table.quintPriceOverridePkr} >= 0) AND (${table.quadPriceOverridePkr} IS NULL OR ${table.quadPriceOverridePkr} >= 0) AND (${table.triplePriceOverridePkr} IS NULL OR ${table.triplePriceOverridePkr} >= 0) AND (${table.doublePriceOverridePkr} IS NULL OR ${table.doublePriceOverridePkr} >= 0)`
     ),
   ]
 )
@@ -288,10 +360,18 @@ export const groupTickets = pgTable(
     }).notNull(),
     outboundDate: date("outbound_date").notNull(),
     outboundTime: varchar("outbound_time", { length: 16 }),
+    outboundArrivesNextDay: boolean("outbound_arrives_next_day")
+      .notNull()
+      .default(false),
     returnFlightNumber: varchar("return_flight_number", { length: 32 }),
     returnDate: date("return_date"),
     returnTime: varchar("return_time", { length: 16 }),
+    returnArrivesNextDay: boolean("return_arrives_next_day")
+      .notNull()
+      .default(false),
     baggageAllowance: text("baggage_allowance"),
+    outboundBaggageKg: integer("outbound_baggage_kg"),
+    returnBaggageKg: integer("return_baggage_kg"),
     mealIncluded: boolean("meal_included").notNull().default(false),
     totalSeats: integer("total_seats").notNull(),
     bookedSeats: integer("booked_seats").notNull().default(0),
@@ -309,7 +389,12 @@ export const groupTickets = pgTable(
       onDelete: "restrict",
     }),
     vendorExternalRef: varchar("vendor_external_ref", { length: 160 }),
+    canonicalTicketKey: varchar("canonical_ticket_key", { length: 160 }),
     upstreamSource: varchar("upstream_source", { length: 64 }),
+    visibilityMode: inventoryVisibilityModeEnum("visibility_mode")
+      .notNull()
+      .default("live"),
+    lockRetailPrices: boolean("lock_retail_prices").notNull().default(false),
     netAdultPkr: bigint("net_adult_pkr", { mode: "number" }),
     netChildPkr: bigint("net_child_pkr", { mode: "number" }),
     netInfantPkr: bigint("net_infant_pkr", { mode: "number" }),
@@ -336,6 +421,16 @@ export const groupTickets = pgTable(
     index("idx_group_tickets_outbound_date").on(table.outboundDate),
     index("idx_group_tickets_status").on(table.status),
     index("idx_group_tickets_supplier").on(table.supplierId),
+    index("idx_group_tickets_active_status_date").on(
+      table.isActive,
+      table.status,
+      table.outboundDate
+    ),
+    index("idx_group_tickets_canonical_active").on(
+      table.canonicalTicketKey,
+      table.isActive,
+      table.status
+    ),
     uniqueIndex("uq_group_tickets_supplier_ref")
       .on(table.supplierId, table.vendorExternalRef)
       .where(
@@ -348,6 +443,10 @@ export const groupTickets = pgTable(
     check(
       "chk_group_tickets_net_non_negative",
       sql`(${table.netAdultPkr} IS NULL OR ${table.netAdultPkr} >= 0) AND (${table.netChildPkr} IS NULL OR ${table.netChildPkr} >= 0) AND (${table.netInfantPkr} IS NULL OR ${table.netInfantPkr} >= 0)`
+    ),
+    check(
+      "chk_group_tickets_baggage_non_negative",
+      sql`(${table.outboundBaggageKg} IS NULL OR ${table.outboundBaggageKg} >= 0) AND (${table.returnBaggageKg} IS NULL OR ${table.returnBaggageKg} >= 0)`
     ),
   ]
 )

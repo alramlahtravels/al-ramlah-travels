@@ -288,7 +288,10 @@ function makeTicket(
     outboundDate: options?.outboundDate ?? "2026-12-20",
     outboundTime: "03:00",
     returnFlightNumber: category === "umrah" ? "PF-717" : null,
-    returnDate: category === "umrah" ? "2027-01-03" : null,
+    returnDate:
+      category === "umrah"
+        ? addDays(options?.outboundDate ?? "2026-12-20", 14)
+        : null,
     returnTime: category === "umrah" ? "11:00" : null,
     baggage: "20 KG",
     mealIncluded: true,
@@ -349,6 +352,7 @@ function createFakeTransport(
         total: 0,
       },
     }),
+    fetchRahimiaSummary: async () => emptyPayload("rahimia"),
     ...overrides,
   }
 }
@@ -1051,8 +1055,14 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
     expect(calledVendors).toEqual(["upsky"])
   })
 
-  it("E-036 & E-085 & E-089 & E-093 & E-097 & E-102: coalesces UpSky hotelRatesCache, sets summary flags, adds bahrain_one_way, enforces ticket precedence & prunes expired cache", async () => {
-    expect(UPSKY_TICKET_ROTATION_CATEGORIES).toContain("bahrain_one_way")
+  it("E-036 & E-085 & E-089 & E-093 & E-097 & E-102: coalesces UpSky hotelRatesCache, sets summary flags, omits dead bahrain_one_way (Spec 0064), enforces ticket precedence & prunes expired cache", async () => {
+    expect(UPSKY_TICKET_ROTATION_CATEGORIES).toEqual([
+      "umrah",
+      "ksa_one_way",
+      "uae_one_way",
+      "oman_one_way",
+      "uk_one_way",
+    ])
 
     const merged = mergeUpskyCategoryTickets(
       [makeTicket("T-BOTH", "uk_other")],
@@ -1205,7 +1215,7 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
       return new Response(JSON.stringify({ ok: true }), { status: 200 })
     }
 
-    // First run: if fetchUpskyHotelRates returns 0 hotels, lastHotelRatesAtIso MUST stay null!
+    // First run: Spec 0063 AC-1 stamps lastHotelRatesAtIso even on 0 hotels to eliminate 45m polling loops
     hotelRatesEmpty = true
     await executeVendorSyncCommand(
       parseVendorSyncCliArgs(["run", "--manual", "--vendor=upsky"]),
@@ -1221,11 +1231,11 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
         logOutput: () => undefined,
       }
     )
-    expect(
-      loadOrInitState(paths).state.upskyCursor.lastHotelRatesAtIso
-    ).toBeNull()
+    expect(loadOrInitState(paths).state.upskyCursor.lastHotelRatesAtIso).toBe(
+      "2026-12-08T08:00:00.000Z"
+    )
 
-    // Second run: fetchUpskyHotelRates returns populated hotel -> lastHotelRatesAtIso set + hotelRatesCache populated
+    // Second run after 12h TTL (> 12h, inside 09:00-23:00 PKT window): fetchUpskyHotelRates returns populated hotel -> lastHotelRatesAtIso updated + hotelRatesCache populated
     hotelRatesEmpty = false
     await executeVendorSyncCommand(
       parseVendorSyncCliArgs(["run", "--manual", "--vendor=upsky"]),
@@ -1235,14 +1245,14 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
         transport: uTransport,
         fetchImpl: mockPostFetch,
         sleepFn: async () => undefined,
-        nowFn: () => Date.parse("2026-12-08T08:45:00.000Z"),
+        nowFn: () => Date.parse("2026-12-09T08:00:00.000Z"),
         syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
         syncTokenOverride: "audit_mock_vendor_sync_token_0123456789",
         logOutput: () => undefined,
       }
     )
     expect(loadOrInitState(paths).state.upskyCursor.lastHotelRatesAtIso).toBe(
-      "2026-12-08T08:45:00.000Z"
+      "2026-12-09T08:00:00.000Z"
     )
     const postsAfterEnrichment = postedCounts.length
 
@@ -1255,7 +1265,7 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
         transport: uTransport,
         fetchImpl: mockPostFetch,
         sleepFn: async () => undefined,
-        nowFn: () => Date.parse("2026-12-08T09:30:00.000Z"),
+        nowFn: () => Date.parse("2026-12-09T08:45:00.000Z"),
         syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
         syncTokenOverride: "audit_mock_vendor_sync_token_0123456789",
         logOutput: () => undefined,
@@ -1347,6 +1357,7 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
     expect(breakerScan1.nextConsecutiveDropConfirmations.packages).toEqual({
       signature: "12->3",
       count: 1,
+      consecutiveLowRatioRuns: 1, // Spec 0063 AC-2 band-based drop counter
     })
 
     const breakerScan2 = computeVendorDelta({
@@ -1756,8 +1767,14 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
         },
       ],
       tickets: [
-        makeTicket("tfc-tkt-upsky", "umrah", { upstreamSource: "upsky" }),
-        makeTicket("tfc-tkt-native", "umrah", { upstreamSource: "tfctours" }),
+        makeTicket("tfc-tkt-upsky", "umrah", {
+          outboundDate: "2027-01-20", // Spec 0063 AC-3: keep fixture in future PKT window
+          upstreamSource: "upsky",
+        }),
+        makeTicket("tfc-tkt-native", "umrah", {
+          outboundDate: "2027-01-20", // Spec 0063 AC-3: keep fixture in future PKT window
+          upstreamSource: "tfctours",
+        }),
       ],
     }
     const parsedTfc = alRamlahVendorSyncPayloadV2Schema.safeParse(tfcPayloadRaw)

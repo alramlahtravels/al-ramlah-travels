@@ -42,6 +42,8 @@ export function resolveVendorMcpConfigs(options?: {
   const jinnahHome =
     process.env.JINNAH_MCP_HOME?.trim() ||
     path.join(homeDir, ".jinnah-travels-mcp")
+  const rahimiaHome =
+    process.env.RAHIMIA_MCP_HOME?.trim() || path.join(homeDir, ".rahimia-mcp")
 
   return {
     upsky: {
@@ -89,7 +91,7 @@ export function resolveVendorMcpConfigs(options?: {
         path.join(tfcHome, "cooldown.json"),
       tokenHeader: "x-tfc-token",
       healthName: "tfctours-mcp",
-      exportMethod: "export_alramlah",
+      exportMethod: "exportAlramlah",
       loginHint: "cd C:\\dev\\tfctours-mcp && npm run login",
     },
     jinnah: {
@@ -109,6 +111,24 @@ export function resolveVendorMcpConfigs(options?: {
       exportMethod: "exportAlramlah",
       loginHint:
         "Public API (no login needed); check C:\\dev\\jinnah-travels-mcp && npm run cli -- status",
+    },
+    rahimia: {
+      vendor: "rahimia",
+      label: "Rahimia Group (rahimia-mcp)",
+      mcpDir: process.env.RAHIMIA_MCP_DIR?.trim() || "C:/dev/rahimia-mcp",
+      mcpHomeDir: rahimiaHome,
+      port:
+        Number.parseInt(process.env.RAHIMIA_MCP_PORT?.trim() || "8792", 10) ||
+        8792,
+      tokenFile: path.join(rahimiaHome, "token"),
+      cooldownFile:
+        process.env.RAHIMIA_MCP_COOLDOWN_FILE?.trim() ||
+        path.join(rahimiaHome, "cooldown.json"),
+      tokenHeader: "x-rahimia-token",
+      healthName: "rahimia-mcp",
+      exportMethod: "exportAlramlah",
+      loginHint:
+        "Configure ~/.rahimia-mcp/.env (RAHIMIA_USERNAME / RAHIMIA_PASSWORD)",
     },
   }
 }
@@ -244,11 +264,18 @@ export function detectAntiBanOrChallengeError(err: unknown): {
       : typeof errObj?.httpStatus === "number"
         ? errObj.httpStatus
         : undefined
+  const rawCode =
+    err && typeof err === "object" && "code" in err && typeof err.code === "string"
+      ? err.code
+      : ""
   const explicitCooldownIso =
     typeof errObj?.cooldownUntilIso === "string" &&
     Number.isFinite(Date.parse(errObj.cooldownUntilIso))
       ? errObj.cooldownUntilIso
       : null
+
+  const httpStatusErrorPattern =
+    /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s+|status(?:code|\s+code)?[\s:=]+|(?:status|http|err(?:or)?)[\s_-]*code[\s:=]+)(?:429|403|500|502|503|504|52\d|530)\b|\b(?:403\s+forbidden|429\s+too\s+many\s+requests|500\s+internal\s+server\s+error|502\s+bad\s+gateway|503\s+service\s+unavailable|504\s+gateway\s+time[\s-]*out)\b/i
 
   const statusHit =
     rawStatus === 429 ||
@@ -258,10 +285,12 @@ export function detectAntiBanOrChallengeError(err: unknown): {
     rawStatus === 503 ||
     rawStatus === 504 ||
     (rawStatus !== undefined && rawStatus >= 520 && rawStatus <= 530) ||
-    /\b(?:HTTP\s*)?(?:429|403|500|502|503|504|52\d|530)\b/i.test(msg)
+    rawCode === "ECONNRESET" ||
+    rawCode === "ETIMEDOUT" ||
+    httpStatusErrorPattern.test(msg)
 
   const challengeHit =
-    /\b(?:cooldown|circuit\s*breaker|rate[\s_-]*limit|too\s+many\s+requests|captcha|turnstile|recaptcha|hcaptcha|2fa|two[\s_-]*factor|authenticator)\b/i.test(
+    /\b(?:cooldown|circuit\s*breaker|rate[\s_-]*limit|too\s+many\s+requests|cloudflare|cf-ray|captcha|turnstile|recaptcha|hcaptcha|2fa|two[\s_-]*factor|authenticator|econnreset|etimedout|waf)\b/i.test(
       msg
     ) ||
     /(?:just\s+a\s+moment|_cf_chl_opt|cf-mitigated|challenge-platform)/i.test(
@@ -293,16 +322,25 @@ function unwrapExportPayload(raw: unknown): AlRamlahVendorSyncPayloadV2 {
   return alRamlahVendorSyncPayloadV2Schema.parse(candidate)
 }
 
-function filterPayloadDepartureDates(
+export function filterPayloadDepartureDates(
   payload: AlRamlahVendorSyncPayloadV2,
   todayPkt: string
 ): AlRamlahVendorSyncPayloadV2 {
-  if (!todayPkt) return payload
   return {
     ...payload,
     packages: payload.packages.filter((pkg) => {
       const dep = pkg.outboundFlight?.departureDate
-      return !dep || dep >= todayPkt
+      const ret = pkg.returnFlight?.departureDate
+      if (todayPkt && dep && dep < todayPkt) return false
+      if (dep && ret && ret < dep) return false
+      return true
+    }),
+    tickets: payload.tickets.filter((ticket) => {
+      const dep = ticket.outboundDate
+      const ret = ticket.returnDate
+      if (todayPkt && dep && dep < todayPkt) return false
+      if (dep && ret && ret < dep) return false
+      return true
     }),
   }
 }
@@ -462,6 +500,37 @@ async function defaultLocalCoreLoader(
   return new mod.LocalCore(port)
 }
 
+async function raceWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const safePromise = promise.then(
+    (value) => value,
+    (err: unknown) => {
+      throw err
+    }
+  )
+  safePromise.catch(() => undefined)
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        Object.assign(new Error(`${label} timed out after ${timeoutMs}ms`), {
+          code: "ETIMEDOUT",
+        })
+      )
+    }, timeoutMs)
+  })
+  try {
+    return await Promise.race([safePromise, timeoutPromise])
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+    }
+  }
+}
+
 export async function invokeMcpEndpoint(
   cfg: VendorMcpEndpointConfig,
   method: string,
@@ -560,12 +629,21 @@ export async function invokeMcpEndpoint(
     }
   }
 
-  const core = await loader(cfg.mcpDir, cfg.port)
+  const deadlineMs = Date.now() + timeoutMs
+  const core = await raceWithTimeout(
+    loader(cfg.mcpDir, cfg.port),
+    Math.max(1, deadlineMs - Date.now()),
+    `MCP LocalCore load for ${cfg.vendor}`
+  )
   const fn = core[method]
   if (typeof fn !== "function") {
     throw new Error(`MCP LocalCore in ${cfg.mcpDir} does not expose "${method}".`)
   }
-  return fn.call(core, args)
+  return raceWithTimeout(
+    Promise.resolve().then(() => fn.call(core, args)),
+    Math.max(1, deadlineMs - Date.now()),
+    `MCP LocalCore ${cfg.vendor}.${method}`
+  )
 }
 
 export interface JinnahPackagesPageResult {
@@ -604,6 +682,9 @@ export interface VendorMcpTransport {
     todayPkt: string,
     commissionDeductionPkr?: number
   ) => Promise<JinnahPackagesPageResult>
+  fetchRahimiaSummary: (
+    todayPkt?: string
+  ) => Promise<AlRamlahVendorSyncPayloadV2>
 }
 
 export function createMcpTransport(
@@ -641,7 +722,10 @@ export function createMcpTransport(
         },
         options
       )
-      const payload = unwrapExportPayload(raw)
+      const payload = filterPayloadDepartureDates(
+        unwrapExportPayload(raw),
+        todayPkt
+      )
       const meta = extractSaerExportMetadata(raw)
       return {
         ...payload,
@@ -685,7 +769,10 @@ export function createMcpTransport(
         },
         options
       )
-      const payload = unwrapExportPayload(raw)
+      const payload = filterPayloadDepartureDates(
+        unwrapExportPayload(raw),
+        todayPkt
+      )
       const meta = extractSaerExportMetadata(raw)
       return {
         ...payload,
@@ -741,11 +828,14 @@ export function createMcpTransport(
       )
       const tktPayload = unwrapExportPayload(tktRaw)
 
-      return {
-        ...pkgPayload,
-        exportedAtIso: tktPayload.exportedAtIso || pkgPayload.exportedAtIso,
-        tickets: tktPayload.tickets ?? [],
-      }
+      return filterPayloadDepartureDates(
+        {
+          ...pkgPayload,
+          exportedAtIso: tktPayload.exportedAtIso || pkgPayload.exportedAtIso,
+          tickets: tktPayload.tickets ?? [],
+        },
+        todayPkt
+      )
     },
 
     async fetchUpskyCategoryTickets(category, todayPkt) {
@@ -765,7 +855,7 @@ export function createMcpTransport(
         },
         options
       )
-      return unwrapExportPayload(raw)
+      return filterPayloadDepartureDates(unwrapExportPayload(raw), todayPkt)
     },
 
     async fetchUpskyHotelRates(todayPkt, commissionPerPersonPkr) {
@@ -789,7 +879,7 @@ export function createMcpTransport(
     async fetchTfcSummary(todayPkt) {
       const raw = await invokeMcpEndpoint(
         configs.tfc,
-        "export_alramlah",
+        configs.tfc.exportMethod,
         {
           includePackages: true,
           includeTickets: true,
@@ -808,7 +898,7 @@ export function createMcpTransport(
     async fetchTfcCalculatorCatalog() {
       const raw = await invokeMcpEndpoint(
         configs.tfc,
-        "export_alramlah",
+        configs.tfc.exportMethod,
         {
           includePackages: false,
           includeTickets: false,
@@ -862,6 +952,23 @@ export function createMcpTransport(
       )
       const pagination = extractJinnahPagination(raw, safePage)
       return { payload, pagination }
+    },
+
+    async fetchRahimiaSummary(todayPkt = "") {
+      const raw = await invokeMcpEndpoint(
+        configs.rahimia,
+        configs.rahimia.exportMethod,
+        {
+          includePackages: true,
+          includeTickets: true,
+          groupByFlightMatrix: true,
+          ...(todayPkt ? { departureDateFrom: todayPkt } : {}),
+          limit: 0,
+          refresh: true,
+        },
+        options
+      )
+      return filterPayloadDepartureDates(unwrapExportPayload(raw), todayPkt)
     },
   }
 }

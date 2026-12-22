@@ -77,7 +77,13 @@ import {
   formatAirlineShortName,
   formatHotelDisplayName,
   formatPublicHotelDistanceLabel,
+  maskPublicVendorCode,
 } from "@/lib/umrah/display-formatters"
+import {
+  resolveWholeRoomMultipleValidation,
+  type PublicFlightHotelStayLegDto,
+  type PublicTierWinnerAttributionDto,
+} from "@/lib/umrah/vendor-winner-comparator"
 import { cn } from "@/lib/utils"
 
 export interface UmrahOptionBookingDrawerProps {
@@ -255,10 +261,28 @@ function getOptionTiers(
     triple: option.triplePricePkr,
     double: option.doublePricePkr,
   }
-  return ROOM_TIER_META.map((m) => ({
-    ...m,
-    pricePkr: Math.max(0, Math.round(map[m.key] ?? 0)),
-  }))
+  return ROOM_TIER_META.map((m) => {
+    const winnerPrice = option.tierWinners?.[m.key]?.retailPkr
+    const rawPrice =
+      typeof winnerPrice === "number" && winnerPrice > 0
+        ? winnerPrice
+        : (map[m.key] ?? 0)
+    return {
+      ...m,
+      pricePkr: Math.max(0, Math.round(rawPrice)),
+    }
+  })
+}
+
+function formatSplitStayLabel(
+  stays: ReadonlyArray<PublicFlightHotelStayLegDto> | undefined
+): string | null {
+  if (!stays || stays.length <= 2) return null
+  return `Split Stay · ${stays
+    .map(
+      (leg) => `${leg.nights}N ${leg.city === "makkah" ? "Makkah" : "Madinah"}`
+    )
+    .join(" → ")}`
 }
 
 function resolveDefaultRoomTier(
@@ -464,8 +488,9 @@ function UmrahOptionBookingForm({
   const queryClient = useSafeQueryClient()
   const tiers = useMemo(() => getOptionTiers(option), [option])
 
+  const initialOptionSeats = option.seatsRemaining ?? flight.seatsRemaining
   const defaultAdults =
-    flight.packageMode === "with_flight" && flight.seatsRemaining === 1 ? 1 : 2
+    flight.packageMode === "with_flight" && initialOptionSeats === 1 ? 1 : 2
   const hasInitialPassengers = Boolean(
     initialPassengers &&
     (initialPassengers.adults !== undefined ||
@@ -553,11 +578,16 @@ function UmrahOptionBookingForm({
   const sameAsPhone = useWatch({ control: form.control, name: "sameAsPhone" })
 
   const activeTier = tiers.find((t) => t.key === roomType) ?? tiers[2]!
+  const activeTierWinner: PublicTierWinnerAttributionDto | null =
+    option.tierWinners?.[roomType] ?? null
   const sharingTier = tiers.find((t) => t.key === "sharing")
   const hasBookableTier = tiers.some((t) => t.pricePkr > 0)
   const isTierBookable = activeTier.pricePkr > 0
   const isLandOnly = flight.packageMode === "land_only"
-  const seatsRemaining = flight.seatsRemaining
+  const seatsRemaining =
+    activeTierWinner?.seatsRemaining ??
+    option.seatsRemaining ??
+    flight.seatsRemaining
 
   React.useEffect(() => {
     trackPublicEvent("booking_drawer_opened", {
@@ -570,12 +600,25 @@ function UmrahOptionBookingForm({
   }, [flight.slug, option.optionCode, activeTier.key, activeTier.pricePkr])
   const isSoldOut = Boolean(
     !isLandOnly &&
-    (seatsRemaining <= 0 || flight.departureStatus === "sold_out")
+      (activeTierWinner
+        ? activeTierWinner.seatsRemaining <= 0
+        : seatsRemaining <= 0 || flight.departureStatus === "sold_out")
   )
+
+  const effectiveRoomOccupancyRules =
+    activeTierWinner?.roomOccupancyRules ?? option.roomOccupancyRules
+  const effectiveChildWithoutBedPricePkr =
+    activeTierWinner?.childWithoutBedPricePkr ??
+    option.childWithoutBedPricePkr
+  const effectiveInfantPricePkr =
+    activeTierWinner?.infantPricePkr ??
+    option.infantPricePkr ??
+    flight.infantPricePkr ??
+    0
 
   const childWithoutBedUnitPkr = Math.max(
     0,
-    Math.round(option.childWithoutBedPricePkr ?? 0)
+    Math.round(effectiveChildWithoutBedPricePkr ?? 0)
   )
   const effectiveChildrenWithoutBed =
     childWithoutBedUnitPkr > 0 ? childrenWithoutBed : 0
@@ -587,8 +630,15 @@ function UmrahOptionBookingForm({
   )
 
   const minBedsForRoom = MIN_HOTEL_BEDS_BY_ROOM_TYPE[roomType]
+  const roomValidation = resolveWholeRoomMultipleValidation(
+    roomType,
+    hotelBedCount,
+    effectiveRoomOccupancyRules
+  )
   const isUnderMinRoomOccupancy =
     isTierBookable && hotelBedCount < minBedsForRoom
+  const isInvalidRoomMultiple =
+    isTierBookable && !isUnderMinRoomOccupancy && !roomValidation.valid
   const canSwitchToSharing = Boolean(
     sharingTier && sharingTier.pricePkr > 0 && roomType !== "sharing"
   )
@@ -598,7 +648,7 @@ function UmrahOptionBookingForm({
     targetAdultsForMinBeds + children + effectiveChildrenWithoutBed <=
       seatsRemaining
 
-  const infantUnitPkr = option.infantPricePkr ?? flight.infantPricePkr ?? 0
+  const infantUnitPkr = Math.max(0, effectiveInfantPricePkr)
   const hasUnpricedInfant = infants > 0 && infantUnitPkr <= 0
   const bedsSubtotalPkr = isTierBookable
     ? hotelBedCount * activeTier.pricePkr
@@ -678,11 +728,16 @@ function UmrahOptionBookingForm({
     }
   }
 
-  const targetPackageId = option.sourcePackageId ?? flight.packageId
-  const targetDepartureId =
-    option.sourcePackageId && option.sourcePackageId !== flight.packageId
+  const targetPackageId =
+    activeTierWinner?.sourcePackageId ??
+    option.sourcePackageId ??
+    flight.packageId
+  const targetDepartureId = activeTierWinner
+    ? activeTierWinner.sourceDepartureId
+    : option.sourcePackageId && option.sourcePackageId !== flight.packageId
       ? (option.sourceDepartureId ?? null)
       : (option.sourceDepartureId ?? flight.departureId)
+  const targetOptionCode = activeTierWinner?.optionCode ?? option.optionCode
 
   const bookingMutation = useMutation(
     {
@@ -695,7 +750,7 @@ function UmrahOptionBookingForm({
           kind: "umrah_package",
           packageId: targetPackageId,
           departureId: targetDepartureId,
-          optionCode: option.optionCode,
+          optionCode: targetOptionCode,
           roomType: values.roomType,
           adults: values.adults,
           children: values.children,
@@ -786,7 +841,7 @@ function UmrahOptionBookingForm({
       bookingMutation.isPending ||
       isSoldOut ||
       isOverCapacity ||
-      isUnderMinRoomOccupancy ||
+      !roomValidation.valid ||
       !isTierBookable
     ) {
       return
@@ -807,25 +862,65 @@ function UmrahOptionBookingForm({
     flight.airlineIataCode,
     shortAirline
   )
+  const drawerIncludesVisa =
+    activeTierWinner?.includesVisa ?? option.includesVisa ?? flight.includesVisa
+  const drawerIncludesTransport =
+    activeTierWinner?.includesTransport ??
+    option.includesTransport ??
+    flight.includesTransport
+  const drawerIncludesZiyarat =
+    activeTierWinner?.includesZiyarat ??
+    option.includesZiyarat ??
+    flight.includesZiyarat
+  const drawerMealIncluded =
+    activeTierWinner?.mealIncluded !== undefined
+      ? activeTierWinner.mealIncluded
+      : option.mealIncluded !== undefined
+        ? option.mealIncluded
+        : null
+  const drawerBaggageAllowance =
+    activeTierWinner?.baggageAllowance ??
+    option.baggageAllowance ??
+    flight.baggageAllowance
   const drawerServiceInclusions = [
-    flight.includesVisa ? "Saudi E-Visa" : null,
-    flight.includesTransport ? "Ground Transfers" : null,
-    flight.includesZiyarat ? "Ziyarat" : null,
+    drawerIncludesVisa ? "Saudi E-Visa" : null,
+    drawerIncludesTransport ? "Ground Transfers" : null,
+    drawerIncludesZiyarat ? "Ziyarat" : null,
+    drawerMealIncluded === true
+      ? "In-Flight Meal"
+      : drawerMealIncluded === false
+        ? "No Meal Included"
+        : null,
   ].filter((item): item is string => Boolean(item))
-  const drawerGiftedInclusions = (flight.giftedInclusions ?? [])
+  const rawDrawerGifts =
+    activeTierWinner?.giftedInclusions !== undefined
+      ? activeTierWinner.giftedInclusions
+      : option.giftedInclusions !== undefined
+        ? option.giftedInclusions
+        : (flight.giftedInclusions ?? [])
+  const drawerGiftedInclusions = rawDrawerGifts
     .map((item) => item.trim())
     .filter(Boolean)
+  const splitStaySummary = formatSplitStayLabel(option.stays)
+  const splitStayLegs =
+    option.stays && option.stays.length > 2 ? option.stays : null
 
   const inquiryWhatsappHref = useMemo(() => {
     const hotelLabel = madinahHotelLabel
       ? `${makkahHotelLabel} & ${madinahHotelLabel}`
       : makkahHotelLabel
+    const maskedBatch = maskPublicVendorCode(flight.batchCode) || flight.slug
+    const compactRef = [maskedBatch, targetOptionCode, roomType]
+      .filter(Boolean)
+      .join(" / ")
     return toWaMeUrl(
       agencyWhatsapp,
-      `Assalam-o-Alaikum Al Ramlah Travels! I would like a live PKR rate for ${flight.title} (${hotelLabel}, ${activeTier.label} tier) for ${adults} Adults, ${children} Children, ${infants} Infants.`
+      `Assalam-o-Alaikum Al Ramlah Travels! I would like a live PKR rate for ${flight.title} (${hotelLabel}, ${activeTier.label} tier) for ${adults} Adults, ${children} Children, ${infants} Infants. [Ref: ${compactRef}]`
     )
   }, [
     agencyWhatsapp,
+    flight.batchCode,
+    flight.slug,
     flight.title,
     makkahHotelLabel,
     madinahHotelLabel,
@@ -833,6 +928,8 @@ function UmrahOptionBookingForm({
     adults,
     children,
     infants,
+    roomType,
+    targetOptionCode,
   ])
 
   return (
@@ -1138,7 +1235,7 @@ function UmrahOptionBookingForm({
                 hotelSlug={option.makkahHotelSlug}
                 hotelImageUrl={option.makkahHotelImageUrl}
                 googleMapsUrl={option.makkahGoogleMapsUrl}
-                orSimilar={option.orSimilar}
+                orSimilar={option.makkahOrSimilar ?? option.orSimilar}
               />
 
               {option.madinahHotelName ? (
@@ -1152,9 +1249,37 @@ function UmrahOptionBookingForm({
                   hotelSlug={option.madinahHotelSlug}
                   hotelImageUrl={option.madinahHotelImageUrl}
                   googleMapsUrl={option.madinahGoogleMapsUrl}
+                  orSimilar={option.madinahOrSimilar ?? option.orSimilar}
                 />
               ) : null}
             </div>
+
+            {splitStayLegs && splitStaySummary ? (
+              <div className="flex flex-col gap-1.5 rounded-xl border border-gold-border/60 bg-card px-3 py-2 text-xs">
+                <span className="font-semibold text-primary tabular-nums">
+                  {splitStaySummary}
+                </span>
+                <ol className="flex flex-col gap-0.5 text-muted-foreground">
+                  {splitStayLegs.map((leg) => (
+                    <li key={`${leg.leg}-${leg.city}-${leg.hotelName}`}>
+                      Leg {leg.leg}: {leg.nights}N{" "}
+                      {leg.city === "makkah" ? "Makkah" : "Madinah"}:{" "}
+                      {formatHotelDisplayName(leg.hotelName)}
+                      {leg.orSimilar ? " (or similar)" : ""}
+                    </li>
+                  ))}
+                </ol>
+                <span className="font-medium text-gold-text">
+                  Includes mid-trip hotel re-check-in.
+                </span>
+              </div>
+            ) : null}
+
+            {drawerBaggageAllowance ? (
+              <div className="text-xs font-medium text-muted-foreground">
+                Baggage: {drawerBaggageAllowance}
+              </div>
+            ) : null}
 
             {drawerServiceInclusions.length > 0 ||
             drawerGiftedInclusions.length > 0 ? (
@@ -1559,6 +1684,34 @@ function UmrahOptionBookingForm({
               </Alert>
             ) : null}
 
+            {isInvalidRoomMultiple ? (
+              <Alert className="border-status-warning-border bg-status-warning-bg text-status-warning">
+                <AlertCircle aria-hidden="true" />
+                <AlertTitle>Room Occupancy Multiple Required</AlertTitle>
+                <AlertDescription className="flex flex-col gap-2 text-xs text-status-warning">
+                  <span>{roomValidation.message}</span>
+                  {canSwitchToSharing ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          form.setValue("roomType", "sharing", {
+                            shouldValidate: true,
+                          })
+                          setSubmissionId(createSubmissionId())
+                        }}
+                        className="min-h-8 border-border bg-card text-xs font-semibold text-foreground hover:border-primary"
+                      >
+                        Switch to Sharing
+                      </Button>
+                    </div>
+                  ) : null}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
             {isOverCapacity ? (
               <Alert
                 variant="destructive"
@@ -1842,7 +1995,7 @@ function UmrahOptionBookingForm({
                 disabled={
                   bookingMutation.isPending ||
                   isOverCapacity ||
-                  isUnderMinRoomOccupancy ||
+                  !roomValidation.valid ||
                   !isTierBookable ||
                   isSoldOut
                 }

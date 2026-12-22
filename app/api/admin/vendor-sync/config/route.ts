@@ -1,13 +1,26 @@
 import crypto from "node:crypto"
-import { asc, ne } from "drizzle-orm"
+import { asc, eq, ne } from "drizzle-orm"
 import { NextResponse } from "next/server"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
 import { getAuthenticatedAdminOrNull } from "@/lib/auth-guard"
+import { getCurrentInventoryRevision } from "@/lib/domain/inventory-revision"
 import { adapterToVendorKey } from "@/lib/domain/vendor-sync"
 import { enforceRateLimit, extractClientIp } from "@/lib/rate-limit"
 
 export const dynamic = "force-dynamic"
+export const maxDuration = 60
+
+function formatPktNowIso(now: Date = new Date()): string {
+  const pkt = new Date(now.getTime() + 5 * 60 * 60 * 1000)
+  const y = String(pkt.getUTCFullYear()).padStart(4, "0")
+  const m = String(pkt.getUTCMonth() + 1).padStart(2, "0")
+  const d = String(pkt.getUTCDate()).padStart(2, "0")
+  const hh = String(pkt.getUTCHours()).padStart(2, "0")
+  const mm = String(pkt.getUTCMinutes()).padStart(2, "0")
+  const ss = String(pkt.getUTCSeconds()).padStart(2, "0")
+  return `${y}-${m}-${d}T${hh}:${mm}:${ss}+05:00`
+}
 
 function constantTimeTokenMatch(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, "utf8")
@@ -135,22 +148,39 @@ export async function GET(request: Request) {
   }
 
   try {
-    const rows = await db
-      .select({
-        id: schema.suppliers.id,
-        slug: schema.suppliers.slug,
-        vendorAdapter: schema.suppliers.vendorAdapter,
-        commissionDeductionPkr: schema.suppliers.commissionDeductionPkr,
-        umrahMarkupMode: schema.suppliers.umrahMarkupMode,
-        umrahMarkupValue: schema.suppliers.umrahMarkupValue,
-        ticketMarkupMode: schema.suppliers.ticketMarkupMode,
-        ticketMarkupValue: schema.suppliers.ticketMarkupValue,
-        autoUpdatePublishedOnSync: schema.suppliers.autoUpdatePublishedOnSync,
-        isActive: schema.suppliers.isActive,
-      })
-      .from(schema.suppliers)
-      .where(ne(schema.suppliers.vendorAdapter, "manual"))
-      .orderBy(asc(schema.suppliers.slug))
+    const [rows, settingsRows, inventoryRevision] = await Promise.all([
+      db
+        .select({
+          id: schema.suppliers.id,
+          slug: schema.suppliers.slug,
+          vendorAdapter: schema.suppliers.vendorAdapter,
+          commissionDeductionPkr: schema.suppliers.commissionDeductionPkr,
+          umrahMarkupMode: schema.suppliers.umrahMarkupMode,
+          umrahMarkupValue: schema.suppliers.umrahMarkupValue,
+          ticketMarkupMode: schema.suppliers.ticketMarkupMode,
+          ticketMarkupValue: schema.suppliers.ticketMarkupValue,
+          autoUpdatePublishedOnSync: schema.suppliers.autoUpdatePublishedOnSync,
+          isActive: schema.suppliers.isActive,
+        })
+        .from(schema.suppliers)
+        .where(ne(schema.suppliers.vendorAdapter, "manual"))
+        .orderBy(asc(schema.suppliers.slug)),
+      db
+        .select({
+          id: schema.vendorSyncSettings.id,
+          globalEnabled: schema.vendorSyncSettings.globalEnabled,
+          windowStartPkt: schema.vendorSyncSettings.windowStartPkt,
+          windowEndPkt: schema.vendorSyncSettings.windowEndPkt,
+          cadenceMinutes: schema.vendorSyncSettings.cadenceMinutes,
+          dropBreakerRatio: schema.vendorSyncSettings.dropBreakerRatio,
+          dropBreakerConfirmations:
+            schema.vendorSyncSettings.dropBreakerConfirmations,
+        })
+        .from(schema.vendorSyncSettings)
+        .where(eq(schema.vendorSyncSettings.id, "default"))
+        .limit(1),
+      getCurrentInventoryRevision(db),
+    ])
 
     const vendors = rows
       .map((r) => {
@@ -172,8 +202,37 @@ export async function GET(request: Request) {
       })
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
 
+    const settingsRow = settingsRows[0]
+    const syncSettings = settingsRow
+      ? {
+          id: settingsRow.id,
+          globalEnabled: settingsRow.globalEnabled,
+          windowStartPkt: settingsRow.windowStartPkt,
+          windowEndPkt: settingsRow.windowEndPkt,
+          cadenceMinutes: settingsRow.cadenceMinutes,
+          dropBreakerRatio: settingsRow.dropBreakerRatio,
+          dropBreakerConfirmations: settingsRow.dropBreakerConfirmations,
+        }
+      : {
+          id: "default",
+          globalEnabled: false,
+          windowStartPkt: "09:00",
+          windowEndPkt: "23:00",
+          cadenceMinutes: 45,
+          dropBreakerRatio: 0.5,
+          dropBreakerConfirmations: 2,
+        }
+
+    const serverPktNowIso = formatPktNowIso()
+
     return NextResponse.json(
-      { success: true, vendors },
+      {
+        success: true,
+        vendors,
+        serverPktNowIso,
+        inventoryRevision,
+        syncSettings,
+      },
       { status: 200, headers: { "Cache-Control": "no-store" } }
     )
   } catch (err: unknown) {

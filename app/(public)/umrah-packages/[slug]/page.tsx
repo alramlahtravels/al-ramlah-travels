@@ -1,6 +1,6 @@
 import type { Metadata } from "next"
 import Link from "next/link"
-import { notFound, permanentRedirect } from "next/navigation"
+import { notFound, permanentRedirect, redirect } from "next/navigation"
 import { ArrowRight } from "lucide-react"
 import { HaramainSectionReveal } from "@/components/motion"
 import { UmrahFlightOptionsMatrix } from "@/components/public/umrah/umrah-flight-board"
@@ -23,13 +23,15 @@ import {
 import { buildPublicMetadata, CANONICAL_ORIGIN } from "@/lib/seo/metadata"
 import {
   getCachedCompanyInfo,
-  getInactiveUmrahPackageRedirectBySlug,
   getPublicGroupPackageBySlug,
   getPublicGroupPackageSlugs,
+  getPublicHotelsCatalog,
   resolveEvergreenSpokeWithMatrixCheck,
   resolveUmrahPackageSeoIndexing,
   type PublicGroupPackageDto,
 } from "@/lib/seo/public-queries"
+import { getTodayPktIso } from "@/lib/domain/date-formatters"
+import { resolveInactiveUmrahPackageRedirectBySlug } from "@/lib/seo/package-redirects"
 import {
   ALL_PAKISTAN_GATEWAY_CITY_SLUGS,
   isEphemeralDateHashPackageSlug,
@@ -162,9 +164,9 @@ export async function generateMetadata({
   const pkg = await getPublicGroupPackageBySlug(normalizedSlug)
   if (!pkg || !pkg.isActive) {
     const inactiveRedirect =
-      await getInactiveUmrahPackageRedirectBySlug(normalizedSlug)
+      await resolveInactiveUmrahPackageRedirectBySlug(normalizedSlug)
     return buildPublicMetadata({
-      path: inactiveRedirect ?? "/umrah-packages",
+      path: inactiveRedirect?.targetPath ?? "/umrah-packages",
       title: inactiveRedirect
         ? "Umrah Departures & Packages | Al Ramlah Travels"
         : "Umrah Package Not Found | Al Ramlah Travels",
@@ -245,6 +247,14 @@ function buildFallbackOptionAndFlight(pkg: PublicGroupPackageDto): {
     pkg.makkahHotel?.accessType === "shuttle" || pkg.makkahIsShuttle
   const madinahShuttle =
     pkg.madinahHotel?.accessType === "shuttle" || pkg.madinahIsShuttle
+  const fallbackMealIncluded =
+    typeof pkg.inFlightMealIncluded === "boolean"
+      ? pkg.inFlightMealIncluded
+      : null
+  const fallbackStays =
+    Array.isArray(pkg.stayLegsJson) && pkg.stayLegsJson.length > 0
+      ? pkg.stayLegsJson
+      : undefined
 
   const lowest = computeLowestPositivePackagePrice(pkg)
   const firstDep = pkg.departures[0] ?? null
@@ -280,6 +290,19 @@ function buildFallbackOptionAndFlight(pkg: PublicGroupPackageDto): {
     madinahHotelId: pkg.madinahHotel?.id ?? null,
     madinahHotelImageUrl: pkg.madinahHotel?.imageUrl ?? null,
     madinahGoogleMapsUrl: pkg.madinahHotel?.googleMapsUrl ?? null,
+    makkahOrSimilar: Boolean(pkg.makkahOrSimilar),
+    madinahOrSimilar: Boolean(pkg.madinahOrSimilar),
+    seatsRemaining: firstDep?.seatsRemaining ?? 0,
+    includesVisa: pkg.includesVisa,
+    includesTransport: pkg.includesTransport,
+    includesZiyarat: pkg.includesZiyarat,
+    giftedInclusions: pkg.giftedInclusions,
+    mealIncluded: fallbackMealIncluded,
+    baggageAllowance: firstDep?.baggageAllowance ?? null,
+    ...(fallbackStays ? { stays: fallbackStays } : {}),
+    ...(pkg.roomOccupancyRulesJson
+      ? { roomOccupancyRules: pkg.roomOccupancyRulesJson }
+      : {}),
     sourcePackageId: pkg.id,
     sourceDepartureId: firstDep?.id ?? null,
     sharingPricePkr: pkg.sharingPricePkr,
@@ -341,7 +364,7 @@ function buildFallbackOptionAndFlight(pkg: PublicGroupPackageDto): {
     returnDepartureTime: null,
     returnArrivalTime: null,
     baggageAllowance: firstDep?.baggageAllowance ?? null,
-    mealIncluded: true,
+    mealIncluded: Boolean(pkg.inFlightMealIncluded),
     isDirect: pkg.airline?.isDirectAvailable ?? true,
     seatsRemaining: firstDep?.seatsRemaining ?? 0,
     totalSeats: firstDep?.totalSeats ?? 0,
@@ -391,8 +414,20 @@ export default async function UmrahPackageDetailPage({
     if (!nationalData) {
       notFound()
     }
+    const [makkahHotels, madinahHotels] =
+      nationalData.stats.matchingFlightsCount === 0
+        ? await Promise.all([
+            getPublicHotelsCatalog("makkah"),
+            getPublicHotelsCatalog("madinah"),
+          ])
+        : [undefined, undefined]
     return (
-      <UmrahNationalDurationSpokeView data={nationalData} company={company} />
+      <UmrahNationalDurationSpokeView
+        data={nationalData}
+        company={company}
+        makkahHotels={makkahHotels}
+        madinahHotels={madinahHotels}
+      />
     )
   }
 
@@ -439,15 +474,49 @@ export default async function UmrahPackageDetailPage({
 
   if (!pkg || !pkg.isActive) {
     const inactiveRedirect =
-      await getInactiveUmrahPackageRedirectBySlug(normalizedSlug)
+      await resolveInactiveUmrahPackageRedirectBySlug(normalizedSlug)
     if (inactiveRedirect) {
-      permanentRedirect(inactiveRedirect)
+      if (inactiveRedirect.statusCode === 307) {
+        redirect(inactiveRedirect.targetPath)
+      }
+      permanentRedirect(inactiveRedirect.targetPath)
     }
     notFound()
   }
 
+  const todayPktIso = getTodayPktIso()
+  const hasOpenUpcomingPkgDeparture = pkg.departures.some(
+    (dep) =>
+      (dep.status === "open" || dep.status === "filling_fast") &&
+      dep.departureDate >= todayPktIso &&
+      dep.seatsRemaining > 0
+  )
+  const isActiveSoldOut =
+    pkg.packageMode !== "land_only" &&
+    (!hasOpenUpcomingPkgDeparture ||
+      optionsResult?.flight.departureStatus === "sold_out" ||
+      (optionsResult?.flight !== undefined &&
+        optionsResult.flight.seatsRemaining <= 0))
+
+  let checkedActiveFailover = false
+  if (isActiveSoldOut) {
+    checkedActiveFailover = true
+    const activeFailover =
+      await resolveInactiveUmrahPackageRedirectBySlug(normalizedSlug)
+    if (activeFailover?.statusCode === 307) {
+      redirect(activeFailover.targetPath)
+    }
+  }
+
   const seoResolution = await resolveUmrahPackageSeoIndexing(pkg.slug, pkg)
   if (seoResolution.expiredRedirectPath) {
+    if (!checkedActiveFailover) {
+      const expiredFailover =
+        await resolveInactiveUmrahPackageRedirectBySlug(normalizedSlug)
+      if (expiredFailover?.statusCode === 307) {
+        redirect(expiredFailover.targetPath)
+      }
+    }
     permanentRedirect(seoResolution.expiredRedirectPath)
   }
 
@@ -507,6 +576,14 @@ export default async function UmrahPackageDetailPage({
         }
       : undefined
 
+  const leadOptionForLd = options[0] ?? flight.previewOption ?? null
+  const leadStays =
+    leadOptionForLd?.stays && leadOptionForLd.stays.length > 0
+      ? leadOptionForLd.stays
+      : Array.isArray(pkg.stayLegsJson) && pkg.stayLegsJson.length > 0
+        ? pkg.stayLegsJson
+        : undefined
+
   const packageJsonLd = buildUmrahPackageJsonLd({
     slug: pkg.slug,
     title: pkg.title,
@@ -522,6 +599,7 @@ export default async function UmrahPackageDetailPage({
     doublePricePkr: pkg.doublePricePkr,
     isActive: pkg.isActive,
     departures: pkg.departures,
+    ...(leadStays ? { stays: leadStays } : {}),
     ...(matrixPriceRange ? { matrixPriceRange } : {}),
   })
 
@@ -577,9 +655,11 @@ export default async function UmrahPackageDetailPage({
       : primaryGatewayInfo
         ? `From ${primaryGatewayInfo.cityName}`
         : "All Umrah Packages"
+  const initialSeatsCount =
+    leadOptionForLd?.seatsRemaining ?? flight.seatsRemaining
   const initialSeatsLabel = isLandOnly
     ? "Land-Only Flexible Arrival"
-    : formatPackageSeatsRemainingLabel(flight.seatsRemaining)
+    : formatPackageSeatsRemainingLabel(initialSeatsCount)
 
   return (
     <div className="min-h-screen bg-background">

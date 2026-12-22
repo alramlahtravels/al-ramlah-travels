@@ -68,6 +68,7 @@ export interface NationalUmrahDurationPageData {
     slug: NationalUmrahDurationSlug
     label: string
     href: string
+    flightsCount: number
   }>
 }
 
@@ -143,6 +144,7 @@ export interface UmrahFacetNavLink {
   kind: UmrahFacetKind
   href: string
   anchorText: string
+  flightsCount?: number
 }
 
 export interface UmrahFacetPageData {
@@ -868,112 +870,109 @@ const DURATION_EDITORIAL_PROFILES: Record<
   }
 > = {
   "7-days": {
-    nightSplitSummary: "4N Makkah + 3N Madinah (Quick Executive Leave)",
+    nightSplitSummary: "4 Nights Makkah + 3 Nights Madinah",
     briefingAngle:
-      "Seven-day itineraries compress travel into a single working week off using rapid weekend flights, carry-on baggage discipline, and zero-minute walk Clock Tower or Markaziyah rooms so professionals never lose prayer hours in traffic.",
-    pacingTitle: "Compact 7-Day Leave Architecture for Working Professionals",
+      "Seven-day trips fit neatly into one work week plus a weekend, pairing direct flights with close Makkah and Madinah hotels to maximize time at both mosques.",
+    pacingTitle: "7-Day Schedule for Short Work Leave",
     pacingNarrative:
-      "Designed around a single work-week plus weekend leave from Pakistan, the 7-day itinerary eliminates wasted transit downtime by prioritizing Clock Tower or Jabal Omar hotels in Makkah (0m to 150m) and Northern Markaziyah stays in Madinah so every prayer sits steps from your room.",
-    splitBadge: "Zero-Step Priority",
-    splitHeadingSuffix: "Short-Leave Flight & Bullet Train Flow",
+      "Built for working professionals and quick family breaks, this seven-day plan skips long shuttle waits by focusing on close Jabal Omar, Clock Tower, and Northern Markaziyah hotels.",
+    splitBadge: "Close to Both Harams",
+    splitHeadingSuffix: "Flight & Haramain Train Plan",
     splitNarrative:
-      "Most 7-day departures allocate 4 nights in Makkah al-Mukarramah (covering arrival Umrah, Tawaf al-Wada, and a Thursday or Friday prayer) followed by 3 nights in Al-Madinah al-Munawwarah via Haramain High-Speed Train to save nearly 3 highway hours.",
-    visaHeadingSuffix: "Short-Leave Visa Turnaround & Express Luggage",
+      "Stay 4 nights in Makkah for your arrival Umrah and Friday prayer, then travel 3 nights to Madinah by Haramain High-Speed Train to save nearly 3 hours on the road.",
+    visaHeadingSuffix: "Saudi 30-Day E-Visa & Baggage",
     visaRule:
-      "Fits comfortably within the official short-term (up to 30 days) Saudi Umrah e-visa tier with mandatory health insurance included.",
+      "Covered by the standard short-term Saudi Umrah e-visa (up to 30 days) with required medical insurance included.",
     operationalDetail:
-      "Express 7-day travelers should favor cabin trolleys plus one compact checked suitcase and complete Nusuk Rawdah booking notifications immediately upon receiving confirmed hotel vouchers.",
+      "Pack light with a cabin bag and one compact suitcase, and check the Nusuk app for Rawdah slots as soon as hotel vouchers are issued.",
     faqAngleHotel:
-      "Because time is tight over seven calendar days, Clock Tower, Jabal Omar, and Ladies Gate 25 hotels (0m to 200m) outperform outer shuttle properties where round-trip bus waits cut deeply into sleeping and resting hours.",
+      "On a 7-day trip, hotels within 200m of King Abdulaziz Gate and Ladies Gate 25 save far more prayer and rest time than outer shuttle hotels.",
     faqAngleRefundAndSwap:
-      "Open the 7-night executive preset in our builder to align exact Thursday evening or Friday departures with weekend return flights.",
+      "Use our Custom Umrah Builder to match Thursday or Friday departures with your exact return date and hotel preference.",
   },
   "10-days": {
-    nightSplitSummary: "5N Makkah + 4N Madinah (Dual-Haram Jumu'ah Balance)",
+    nightSplitSummary: "5 Nights Makkah + 5 Nights Madinah",
     briefingAngle:
-      "Ten-day Umrah schedules pair nine restful hotel nights with open-jaw Jeddah-in and Madinah-out routings whenever available, bypassing the long return coach drive so couples and school-holiday families stay energized.",
-    pacingTitle: "10-Day Mid-Length Rhythm Across Both Holy Mosques",
+      "Ten-day itineraries suit couples and school-holiday families who want unhurried prayers, guided Ziyarat, and comfortable hotel nights without taking two full weeks off work.",
+    pacingTitle: "10-Day Plan for Families and Couples",
     pacingNarrative:
-      "Ten-day packages hit the sweet spot for couples and school-holiday families who want unhurried Tawaf, a calm morning visit to Cave Hira or Taif, and enough Madinah nights for scheduled Nusuk Rawdah slots without stretching leave beyond ten calendar days.",
+      "Ten days give you calm mornings for Tawaf, a relaxed visit to Cave Hira and Quba Mosque, and enough time in Madinah for scheduled Rawdah prayers.",
     splitBadge: "Balanced Two-City Split",
-    splitHeadingSuffix: "Open-Jaw Entry & Nine-Night Hotel Pacing",
+    splitHeadingSuffix: "Makkah & Madinah Travel Flow",
     splitNarrative:
-      "Standard 10-day return blocks arrange 5 nights in Makkah and 4 nights in Madinah (9 hotel nights + travel days). Flying Jeddah-in and Madinah-out saves the 5-hour return highway leg back toward Jeddah Airport.",
-    visaHeadingSuffix: "Nine-Night Visa Compliance & Family Rooming",
+      "Most plans cover 5 nights in Makkah and 5 nights in Madinah (or 5N + 4N on 9-night flight blocks). Jeddah-in, Madinah-out flights avoid the 5-hour return drive.",
+    visaHeadingSuffix: "Saudi 30-Day E-Visa & Room Choices",
     visaRule:
-      "Processed under the standard short-term Saudi Umrah e-visa window (<= 30 days inclusive KSA stay).",
+      "Processed under the standard short-term Saudi Umrah e-visa (up to 30 days inclusive stay in Saudi Arabia) with medical insurance.",
     operationalDetail:
-      "Ten-day groups reserve one full dawn in Makkah for Jabal al-Nour and Mina landmarks, plus a relaxed Madinah afternoon walking down Quba Pedestrian Walkway to Masjid Quba without straining family schedules.",
+      "Plan one early morning in Makkah for Mina and Jabal al-Nour, plus an unhurried evening walk down Quba Walkway in Madinah.",
     faqAngleHotel:
-      "Walking properties between 100m and 500m (Jabal Omar, Ajyad, Ibrahim Al Khalil inner strip, and Central Markaziyah) strike the strongest price-to-comfort equilibrium for 10-day couples and nuclear families.",
+      "Walkable 3-star to 5-star hotels between 100m and 500m in Ajyad, Jabal Omar, and Markaziyah offer strong value and comfort for 10-day family stays.",
     faqAngleRefundAndSwap:
-      "Customize our 10-night builder preset to test Triple or Double rooms paired with private Camry sedans or Haramain Train seats.",
+      "Open the Custom Umrah Builder to compare Double, Triple, or Quad rooms with private car transfers or Haramain Train seats.",
   },
   "15-days": {
-    nightSplitSummary:
-      "7N Makkah + 7N Madinah (14-Night / 15-Day Two-Jumu'ah Standard)",
+    nightSplitSummary: "7 Nights Makkah + 7 Nights Madinah",
     briefingAngle:
-      "Half a lunar month gives Pakistani families two unhurried Fridays across Makkah al-Mukarramah and Al-Madinah al-Munawwarah while matching standard 14-hotel-night airline charter and group ticket rotations.",
-    pacingTitle: "Why 15-Day (14-Night) Packages Lead Pakistan Umrah Demand",
+      "Fifteen-day departures (14 hotel nights) are Pakistan's most popular Umrah option, covering one Friday prayer in Makkah and a second Friday prayer in Madinah.",
+    pacingTitle: "Why 15-Day Packages Are Most Popular in Pakistan",
     pacingNarrative:
-      "Pakistan's most requested Umrah duration combines 14 hotel nights with outbound and inbound flight windows totaling 15 calendar days. That structure guarantees one Jumu'ah inside Masjid al-Haram and a second Jumu'ah inside Masjid an-Nabawi without rushing elderly parents.",
-    splitBadge: "Two Blessed Fridays",
-    splitHeadingSuffix: "Dual-Jumu'ah 7N + 7N Sanctuary Schedule",
+      "Airline group blocks run cleanly on 14-night rotations, giving families two unhurried Fridays across Masjid al-Haram and Masjid an-Nabawi without rushing elderly parents.",
+    splitBadge: "Two Friday Prayers",
+    splitHeadingSuffix: "7N Makkah & 7N Madinah Plan",
     splitNarrative:
-      "Seven nights in Makkah leave breathing room for multiple voluntary Tawafs, Masjid Aisha (Tan'im) Umrah, and Jabal al-Nour Ziyarat, while seven nights in Madinah give every male and female family member ample time for Nusuk Riyad ul-Jannah appointments, Masjid Quba, and Uhud.",
-    visaHeadingSuffix: "14-Night Short-Term E-Visa & Baggage Rules",
+      "Seven nights in Makkah allow multiple Tawafs and Ziyarat at your own pace, followed by seven nights in Madinah for Rawdah visits, Masjid Quba, and Mount Uhud.",
+    visaHeadingSuffix: "Saudi 30-Day E-Visa & Baggage",
     visaRule:
-      "Halfway inside the 30-day short-term Saudi Umrah e-visa limit, requiring zero long-stay visa surcharge.",
+      "Fits easily within the 30-day short-term Saudi Umrah e-visa limit with no long-stay surcharge and full medical cover included.",
     operationalDetail:
-      "Two-week travelers benefit from standard 30kg to 46kg checked baggage plus complimentary 5L Zamzam cartons on return sectors, along with laundry services readily available near Ajyad and Ibrahim Al Khalil.",
+      "Two-week group flights typically include 30kg to 46kg checked baggage plus a 5L Zamzam allowance on return sectors, with laundry shops near Ajyad and Ibrahim Al Khalil.",
     faqAngleHotel:
-      "With seven nights per holy city, both walkable courtyard towers (0m to 450m) and 24/7 shuttle properties in Kudai or At-Taysir deliver smooth prayer routines depending on elderly walking stamina.",
+      "With seven nights per city, both walkable towers (0m to 450m) and reliable 24/7 shuttle hotels in Kudai or At-Taysir work well depending on budget and mobility.",
     faqAngleRefundAndSwap:
-      "Lock custom 14-night room mixes inside our journey planner whenever a fixed two-week group batch sells out its Quad or Triple quota.",
+      "If a fixed 15-day group sells out of your room type, build a matching 14-night package with live flights and hotels in our Custom Umrah Builder.",
   },
   "21-days": {
-    nightSplitSummary:
-      "11N Makkah + 10N Madinah (Extended Family & Senior Comfort)",
+    nightSplitSummary: "11 Nights Makkah + 10 Nights Madinah",
     briefingAngle:
-      "Three-week Umrah groups prioritize midday recovery rest for retired parents, peaceful weekday visits to historical Battle of Badr sites, and unhurried prayer schedules well inside the 30-day short-term visa cap.",
-    pacingTitle: "Three-Week Immersive Pilgrimage With Unhurried Rest",
+      "Three-week trips suit retired parents and joint families who prefer midday rest between prayers, unhurried Ziyarat, and calm weekday worship well under the 30-day visa cap.",
+    pacingTitle: "21-Day Plan for Seniors and Extended Families",
     pacingNarrative:
-      "Twenty-one day packages suit retired parents, extended joint families, and pilgrims seeking deeper spiritual reflection away from tight flight turnarounds. Lower daily hotel intensity lets elders rest midday between Dhuhr and Asr while still completing abundant prayers in both Harams.",
-    splitBadge: "Deep Worship Pacing",
-    splitHeadingSuffix: "Three-Week Senior Cadence & Badr Excursions",
+      "Three weeks let older pilgrims rest comfortably between Dhuhr and Asr while completing daily prayers, extra Umrahs, and guided visits across both holy cities without fatigue.",
+    splitBadge: "Unhurried Family Pace",
+    splitHeadingSuffix: "21-Day Two-City Stay & Ziyarat",
     splitNarrative:
-      "Groups typically divide 20 hotel nights as 10N Makkah + 10N Madinah (or 11N Makkah + 9N Madinah), providing spacious scheduling for historical Badr Ziyarat, Taif excursions, and calm weekday shopping along Ibrahim Al Khalil Road and Quba Walkway.",
-    visaHeadingSuffix: "21-Day Visa Safety Margin & Meal Planning",
+      "Plans split 11 nights in Makkah and 10 nights in Madinah (or 10N + 10N on 20-night group blocks), leaving room for Badr or Taif day trips.",
+    visaHeadingSuffix: "Saudi 30-Day E-Visa & Meal Options",
     visaRule:
-      "Qualifies inside the short-term 30-day Saudi Umrah e-visa cap (21 days <= 30 days), preserving lower fixed visa costs.",
+      "All 21 days stay inside the standard 30-day short-term Saudi Umrah e-visa tier, avoiding long-stay visa fees.",
     operationalDetail:
-      "Over three full weeks, half-board or nearby Pakistani home-style dining around Misfalah, Azizia, and Western Markaziyah prevents dining fatigue and keeps total family spending well controlled.",
+      "For three-week stays, breakfast or half-board plans and nearby Pakistani dining along Misfalah and Markaziyah help families manage daily meal costs comfortably.",
     faqAngleHotel:
-      "Many 21-day families select spacious 3-star and 4-star Quad suites along flat Ajyad or Ibrahim Al Khalil avenues, upgrading select Makkan nights to Clock Tower only if wheelchair assistance is required.",
+      "Many 21-day families pick spacious 3-star or 4-star Quad rooms on flat Ajyad or Ibrahim Al Khalil roads, upgrading Makkah nights only when wheelchair access is needed.",
     faqAngleRefundAndSwap:
-      "Use our 21-night custom quote mode to arrange ground-floor wheelchair rooms, private H1 vans, and tailored Makkah-to-Madinah departure dates.",
+      "Request wheelchair-friendly rooms, private family vans, or flexible travel dates in our Custom Umrah Builder.",
   },
   "28-days": {
-    nightSplitSummary:
-      "14N Makkah + 14N Madinah (Full-Month Senior & Ramadan Economy)",
+    nightSplitSummary: "14 Nights Makkah + 14 Nights Madinah",
     briefingAngle:
-      "Four-week itineraries spread international round-trip airfare across nearly an entire lunar month, unlocking Pakistan's lowest daily per-night cost for long-stay seniors and full-month devotees.",
-    pacingTitle: "28-Day Long-Stay Value & Full-Month Haramain Immersion",
+      "Four-week Umrah stays spread round-trip airfare across nearly a month of hotel nights, giving long-stay seniors and Ramadan travelers the lowest daily cost.",
+    pacingTitle: "28-Day Long-Stay Value Across Both Cities",
     pacingNarrative:
-      "Stretching across four full weeks, 28-day group packages amortize round-trip Pakistani airfare over nearly a month of accommodation, delivering the lowest per-day pilgrimage cost for long-stay seniors, winter escapees, and Ramadan full-month devotees.",
-    splitBadge: "Maximum Per-Night Value",
-    splitHeadingSuffix: "Full-Month Room Amortization & Routine",
+      "Spreading round-trip flight cost over four weeks lowers the average cost per day, making 28-day trips practical for seniors, winter travelers, and full-month Ramadan worshippers.",
+    splitBadge: "Lowest Cost Per Day",
+    splitHeadingSuffix: "14N Makkah & 14N Madinah Routine",
     splitNarrative:
-      "Balanced 14N Makkah + 14N Madinah (or 15N Makkah + 12N Madinah on 27-night airline sectors) schedules permit slow daily Ibadah, Friday prayers across four consecutive weeks, and stress-free recovery after travel.",
-    visaHeadingSuffix: "28-Day vs 31 to 90 Day E-Visa Boundary",
+      "With 14 nights in Makkah and 14 nights in Madinah, you attend four Friday prayers in calm daily comfort with plenty of recovery time after travel.",
+    visaHeadingSuffix: "28-Day vs 31 to 90 Day E-Visa Rules",
     visaRule:
-      "28 inclusive KSA days stay inside the 30-day short-term visa allowance; itineraries extending past 30 calendar days transition automatically to the 31 to 90 day long-term Umrah e-visa tier.",
+      "Stays up to 30 inclusive days use the short-term Saudi e-visa. Trips extending past day 30 automatically require the 31 to 90 day long-term visa tier.",
     operationalDetail:
-      "Long-stay elders must pack regular blood-pressure or diabetes prescriptions alongside 4-week luggage allotments, and avoid extending return sectors past day 30 unless booked under the long-term visa rate.",
+      "Bring a full month of regular medications and avoid extending return flights past day 30 unless booked under the long-term Umrah visa rate.",
     faqAngleHotel:
-      "Full-month travelers overwhelmingly favor Shuttle Economy, 3-Star flat walking, or Sharing/Quint configurations to keep 27-night accommodation affordable, reserving suites mainly for Ramadan Itikaf.",
+      "Long-stay guests usually choose Sharing, Quint, or flat 3-star walking rooms to keep 28-night hotel costs reasonable outside peak Ramadan dates.",
     faqAngleRefundAndSwap:
-      "Set a 28-night timeline in the Custom Umrah Builder to verify exact long-stay vs short-term visa boundary dates automatically from your arrival and departure calendar.",
+      "Check exact arrival and return dates in the Custom Umrah Builder to verify your Saudi e-visa tier automatically.",
   },
 }
 
@@ -1330,45 +1329,53 @@ function buildFacetCopyAndFaqs(
   const cityFlavor = CITY_SEASONAL_WEATHER_AND_HUB_FLAVOR[gateway.slug]
   const lowFarePhrase =
     stats.lowestQuadPkr !== null && stats.lowestQuadPkr > 0
-      ? `starting at ${formatPkrCompact(stats.lowestQuadPkr)} in PKR`
-      : "with live PKR quotations configured to your dates"
+      ? `starting from ${formatPkrCompact(stats.lowestQuadPkr)} per adult`
+      : "with tailored PKR quotes for your travel dates"
   const carrierPhrase =
     stats.carrierNames.length > 0
-      ? `operated on ${stats.carrierNames.join(", ")}`
-      : gateway.directCarriersSummary
+      ? `Operated on ${stats.carrierNames.join(", ")}`
+      : gateway.directCarriersSummary.replace(/\.+$/, "")
 
   if (facet.kind === "duration") {
     const dur = DURATION_EDITORIAL_PROFILES[facet.slug]
+    const durationAdjective = facet.slug.replace("-days", "-day")
     const h1 = `${facet.label} Umrah Packages from ${gateway.cityName} (${gateway.airportCode})`
-    const heroLead = `Browse ${facet.label.toLowerCase()} ${gateway.cityName} (${gateway.airportCode}) Umrah packages departing ${gateway.airportName} ${lowFarePhrase}, smart-matching ${facet.minDays} to ${facet.maxDays} day schedules (${dur.nightSplitSummary.toLowerCase()}).`
-    const gatewayBriefing = `${gateway.cityName} (${gateway.airportCode}) ${facet.label} briefing: ${cityFlavor.intakeDispatchNote} ${dur.briefingAngle} ${cityFlavor.airportReportingTip}`
+    const heroLead =
+      stats.matchingFlightsCount > 0 &&
+      stats.lowestQuadPkr !== null &&
+      stats.lowestQuadPkr > 0
+        ? `Compare ${stats.matchingFlightsCount} confirmed ${durationAdjective} Umrah packages from ${gateway.cityName} (${gateway.airportCode}) starting from ${formatPkrCompact(stats.lowestQuadPkr)} per adult, with ${facet.makkahNights}N Makkah and ${facet.madinahNights}N Madinah stays.`
+        : stats.matchingFlightsCount > 0
+          ? `Compare ${stats.matchingFlightsCount} confirmed ${durationAdjective} Umrah packages from ${gateway.cityName} (${gateway.airportCode}) with ${facet.makkahNights}N Makkah, ${facet.madinahNights}N Madinah hotels, and Saudi e-visa.`
+          : `Customize a ${durationAdjective} Umrah package from ${gateway.cityName} (${gateway.airportCode}) on daily commercial flights with ${facet.makkahNights}N Makkah, ${facet.madinahNights}N Madinah hotels, and Saudi e-visa.`
+    const gatewayBriefing = `${cityFlavor.intakeDispatchNote} ${dur.briefingAngle}`
 
     const editorialSections: UmrahFacetEditorialSection[] = [
       {
-        heading: `${dur.pacingTitle} (${gateway.airportCode})`,
-        badge: `${gateway.cityName} · ${dur.splitBadge}`,
-        body: `Out of ${gateway.cityName} (${gateway.airportCode}), ${dur.pacingNarrative} Pilgrims from ${gateway.catchmentCities.slice(0, 3).join(", ")} especially benefit when flights lock early.`,
+        heading: dur.pacingTitle,
+        badge: `${gateway.cityName} (${gateway.airportCode})`,
+        body: `From ${gateway.cityName} (${gateway.airportCode}), ${dur.pacingNarrative.charAt(0).toLowerCase()}${dur.pacingNarrative.slice(1)} Families from ${gateway.catchmentCities.slice(0, 3).join(", ")} can coordinate flights and e-visas together.`,
       },
       {
-        heading: `${facet.label} ${gateway.cityName} ${dur.splitHeadingSuffix}`,
+        heading: `${facet.label} ${dur.splitHeadingSuffix}`,
         badge: `${facet.makkahNights}N Makkah + ${facet.madinahNights}N Madinah`,
-        body: `${gateway.cityName} ${facet.label.toLowerCase()} groups follow ${dur.splitNarrative} ${dur.operationalDetail} ${cityFlavor.regionalCatchmentNote}`,
+        body: `${dur.splitNarrative} ${dur.operationalDetail}`,
       },
       {
-        heading: `${gateway.cityName} (${gateway.airportCode}) ${dur.visaHeadingSuffix}`,
-        badge: `${gateway.province} Intake`,
-        body: `${dur.visaRule} ${cityFlavor.corridorHighlight} ${cityFlavor.miqatProtocol} ${carrierPhrase}.`,
+        heading: `${dur.visaHeadingSuffix} (${gateway.airportCode})`,
+        badge: `${gateway.province}`,
+        body: `${dur.visaRule} ${cityFlavor.airportReportingTip} ${carrierPhrase}.`,
       },
     ]
 
     const faqs: FaqJsonLdItem[] = [
       {
         question: `How does ${facet.label.toLowerCase()} flight timing work from ${gateway.cityName} (${gateway.airportCode})?`,
-        answer: `From ${gateway.airportName} (${gateway.airportCode}), ${dur.briefingAngle} Our ${facet.label.toLowerCase()} ${gateway.cityName} filter surfaces ${facet.minDays} to ${facet.maxDays} day flight windows cleanly.`,
+        answer: `From ${gateway.airportName} (${gateway.airportCode}), ${dur.briefingAngle} Our ${facet.label.toLowerCase()} filter shows ${facet.minDays} to ${facet.maxDays} day round-trip schedules.`,
       },
       {
         question: `Which hotel zones fit best for ${gateway.cityName} pilgrims booking ${facet.label.toLowerCase()}?`,
-        answer: `For ${gateway.cityName} (${gateway.airportCode}) groups, ${dur.faqAngleHotel} Split: ${dur.nightSplitSummary}.`,
+        answer: `For ${gateway.cityName} (${gateway.airportCode}) groups, ${dur.faqAngleHotel} Recommended split: ${dur.nightSplitSummary}.`,
       },
       {
         question: `How do visa rules and luggage work for ${gateway.cityName} ${facet.label.toLowerCase()} stays?`,
@@ -1376,7 +1383,7 @@ function buildFacetCopyAndFaqs(
       },
       {
         question: `Can ${gateway.cityName} households tailor rooms on ${facet.label.toLowerCase()} departures?`,
-        answer: `${dur.faqAngleRefundAndSwap} All bookings from ${gateway.cityName} (${gateway.airportCode}) display confirmed PKR occupancy fares or live builder quotes transparently.`,
+        answer: `${dur.faqAngleRefundAndSwap} Every ${gateway.cityName} (${gateway.airportCode}) option shows confirmed PKR fares or live builder quotes upfront.`,
       },
     ]
 
@@ -1396,8 +1403,11 @@ function buildFacetCopyAndFaqs(
       MONTH_SEASONAL_PROFILES[facet.monthSlug] ??
       MONTH_SEASONAL_PROFILES.december!
     const h1 = `${facet.label} Umrah Packages from ${gateway.cityName} (${gateway.airportCode})`
-    const heroLead = `Plan ${facet.label} Umrah departures from ${gateway.airportName} (${gateway.airportCode}) ${lowFarePhrase}. Compare upcoming ${facet.monthName} flight blocks ${carrierPhrase} with verified Makkah and Madinah hotel options.`
-    const nightSplitSummary = `Recommended ${facet.label} Split: 7N Makkah + 7N Madinah (15 Days)`
+    const heroLead =
+      stats.matchingFlightsCount > 0
+        ? `Compare ${stats.matchingFlightsCount} confirmed ${facet.label} Umrah departures from ${gateway.cityName} (${gateway.airportCode}) ${lowFarePhrase}, with verified Makkah and Madinah hotels.`
+        : `Plan a ${facet.label} Umrah trip from ${gateway.cityName} (${gateway.airportCode}) ${lowFarePhrase}, including daily flights, verified hotels, and Saudi e-visa.`
+    const nightSplitSummary = `7 Nights Makkah + 7 Nights Madinah`
     const visaGuidance = `Early ${facet.monthName} passport screening from ${gateway.cityName} recommended 2 to 3 weeks ahead for Saudi Visa Bio & e-visa issuance.`
     const gatewayBriefing = `${facet.label} planning from ${gateway.cityName} (${gateway.airportCode}): ${seasonal.weatherNote} ${seasonal.hotelStrategyNote} ${cityFlavor.corridorHighlight}`
 
@@ -1452,8 +1462,12 @@ function buildFacetCopyAndFaqs(
   // Tier facet
   const tier = TIER_EDITORIAL_PROFILES[facet.slug]
   const h1 = `${facet.label} Umrah Packages from ${gateway.cityName} (${gateway.airportCode})`
-  const heroLead = `Compare ${tier.headlineTerm.toLowerCase()} departures from ${gateway.airportName} (${gateway.airportCode}) ${lowFarePhrase}, pairing ${tier.zoneSummary.toLowerCase()} with confirmed Saudi Umrah e-visas.`
-  const nightSplitSummary = `Popular ${facet.label} Stays from ${gateway.cityName}: 10, 15 & 21 Days`
+  const article = facet.slug === "economy" ? "an" : "a"
+  const heroLead =
+    stats.matchingFlightsCount > 0
+      ? `Compare ${stats.matchingFlightsCount} confirmed ${facet.label} Umrah departures from ${gateway.cityName} (${gateway.airportCode}) ${lowFarePhrase}, with verified hotels and Saudi e-visa.`
+      : `Plan ${article} ${facet.label} Umrah package from ${gateway.cityName} (${gateway.airportCode}) ${lowFarePhrase}, with verified Haramain hotels and Saudi e-visa.`
+  const nightSplitSummary = `10, 15, or 21 Days (Flexible Splits)`
   const visaGuidance = `${tier.plannerNote} All ${gateway.cityName} packages display transparent PKR rates or On Request without hidden charges.`
   const gatewayBriefing = `${gateway.cityName} (${gateway.airportCode}) ${facet.label} briefing: ${tier.hotelChecklistNote} ${cityFlavor.corridorHighlight}`
 
@@ -2154,9 +2168,37 @@ export const getUmrahFacetPageData = cache(
     )
 
     const copy = buildFacetCopyAndFaqs(gateway, facet, stats)
-    const siblingFacets = getGatewayNavigationFacets(gateway).filter(
-      (link) => link.slug !== facet.slug
+    const cityFlights = snapshot.flights.filter(
+      (card) => card.gatewayCode === gateway.airportCode
     )
+    const siblingFacets = getGatewayNavigationFacets(gateway)
+      .filter((link) => link.slug !== facet.slug)
+      .map((link) => {
+        if (link.kind === "duration") {
+          const def = UMRAH_DURATION_FACETS.find((d) => d.slug === link.slug)
+          if (def) {
+            return {
+              ...link,
+              flightsCount: cityFlights.filter(
+                (card) =>
+                  card.durationDays >= def.minDays &&
+                  card.durationDays <= def.maxDays
+              ).length,
+            }
+          }
+        } else if (link.kind === "month") {
+          const monthDef = parseUmrahFacetSlug(link.slug)
+          if (monthDef?.kind === "month") {
+            return {
+              ...link,
+              flightsCount: cityFlights.filter((card) =>
+                Boolean(card.outboundDate?.startsWith(`${monthDef.monthKey}-`))
+              ).length,
+            }
+          }
+        }
+        return link
+      })
 
     return {
       gateway,
@@ -2467,19 +2509,22 @@ export const getNationalUmrahDurationPageData = cache(
     )
 
     const dur = DURATION_EDITORIAL_PROFILES[facet.slug]
-    const lowFarePhrase =
-      stats.lowestQuadPkr !== null && stats.lowestQuadPkr > 0
-        ? `starting from ${formatPkrCompact(stats.lowestQuadPkr)}`
-        : "with live PKR quotations configured to your dates"
-
+    const durationAdjective = facet.slug.replace("-days", "-day")
     const h1 = `${facet.label} Umrah Packages from Pakistan`
-    const heroLead = `Compare confirmed ${facet.label.toLowerCase()} Umrah packages departing Lahore (LHE), Karachi (KHI), Islamabad (ISB), and regional Pakistani airports ${lowFarePhrase}, smart-matching ${facet.minDays} to ${facet.maxDays} day schedules (${dur.nightSplitSummary.toLowerCase()}).`
+    const heroLead =
+      stats.matchingFlightsCount > 0 &&
+      stats.lowestQuadPkr !== null &&
+      stats.lowestQuadPkr > 0
+        ? `Compare ${stats.matchingFlightsCount} confirmed ${durationAdjective} Umrah departures from Pakistan starting from ${formatPkrCompact(stats.lowestQuadPkr)} per adult, with ${facet.makkahNights}N Makkah, ${facet.madinahNights}N Madinah hotels, and Saudi e-visa.`
+        : stats.matchingFlightsCount > 0
+          ? `Compare ${stats.matchingFlightsCount} confirmed ${durationAdjective} Umrah departures from Pakistan with ${facet.makkahNights}N Makkah, ${facet.madinahNights}N Madinah hotels, and Saudi e-visa.`
+          : `Plan a ${durationAdjective} Umrah package from Lahore, Karachi, or Islamabad with ${facet.makkahNights} nights in Makkah, ${facet.madinahNights} nights in Madinah, verified Haramain hotels, and Saudi e-visa.`
 
     const editorialSections: UmrahFacetEditorialSection[] = [
       {
         heading: dur.pacingTitle,
         badge: dur.splitBadge,
-        body: `${dur.pacingNarrative} Filter departures across Lahore, Karachi, Islamabad, Multan, Sialkot, and Peshawar in one live PKR flight matrix.`,
+        body: `${dur.pacingNarrative} Compare live departures from Lahore, Karachi, Islamabad, Multan, Sialkot, and Peshawar in one PKR list.`,
       },
       {
         heading: `${facet.label} ${dur.splitHeadingSuffix}`,
@@ -2487,9 +2532,9 @@ export const getNationalUmrahDurationPageData = cache(
         body: `${dur.splitNarrative} ${dur.operationalDetail}`,
       },
       {
-        heading: `Pakistan ${dur.visaHeadingSuffix}`,
-        badge: "Saudi E-Visa & Askari 10 Desk",
-        body: `${dur.visaRule} Every adult and child receives a dedicated room bed and coach seat, while infants under 2 travel on fixed infant visa and airfare rules.`,
+        heading: dur.visaHeadingSuffix,
+        badge: "Saudi E-Visa & Baggage",
+        body: `${dur.visaRule} Every adult and child gets a dedicated bed and seat; infants under 2 pay only the fixed infant airfare and visa rate.`,
       },
     ]
 
@@ -2503,7 +2548,7 @@ export const getNationalUmrahDurationPageData = cache(
       },
       {
         question: `How are Makkah and Madinah nights split on a ${facet.label.toLowerCase()} Umrah trip?`,
-        answer: `${dur.splitNarrative} Recommended structure: ${dur.nightSplitSummary}.`,
+        answer: `${dur.splitNarrative} Recommended split: ${dur.nightSplitSummary}.`,
       },
       {
         question: `Which Pakistani cities offer ${facet.label.toLowerCase()} Umrah departures?`,
@@ -2517,10 +2562,15 @@ export const getNationalUmrahDurationPageData = cache(
 
     const siblingDurations = NATIONAL_UMRAH_DURATION_SLUGS.map((slug) => {
       const def = UMRAH_DURATION_FACETS.find((d) => d.slug === slug)!
+      const flightsCount = snapshot.flights.filter(
+        (card) =>
+          card.durationDays >= def.minDays && card.durationDays <= def.maxDays
+      ).length
       return {
         slug,
         label: def.label,
         href: `/umrah-packages/${slug}`,
+        flightsCount,
       }
     })
 

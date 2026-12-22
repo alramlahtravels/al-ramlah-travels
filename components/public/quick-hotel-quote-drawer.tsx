@@ -145,6 +145,28 @@ export function QuickHotelQuoteDrawer({
   const parsedChildren = clampNumericInput(childrenInput, 0, 20, 0)
   const parsedInfants = clampNumericInput(infantsInput, 0, 10, 0)
 
+  const compactHotelRef = `${city.toUpperCase()}/${hotelSlug}`
+
+  const preSubmitWaHref = useMemo(() => {
+    const formattedCheckIn = checkInDate.trim()
+      ? formatDisplayDate(checkInDate.trim(), checkInDate.trim())
+      : "Flexible"
+    return toWaMeUrl(
+      whatsappNumber,
+      `Assalamu Alaikum Al Ramlah Travels, please share a live room rate for ${hotelName} (${cityLabel}). Check-in: ${formattedCheckIn}, ${parsedNights} ${parsedNights === 1 ? "night" : "nights"}, ${parsedAdults} Adults, ${parsedChildren} Children, ${parsedInfants} Infants. [Ref: ${compactHotelRef}]`
+    )
+  }, [
+    checkInDate,
+    cityLabel,
+    compactHotelRef,
+    hotelName,
+    parsedAdults,
+    parsedChildren,
+    parsedInfants,
+    parsedNights,
+    whatsappNumber,
+  ])
+
   const confirmationWaHref = useMemo(() => {
     if (!submittedSummary) return ""
     const formattedCheckIn = submittedSummary.checkInDate
@@ -156,15 +178,13 @@ export function QuickHotelQuoteDrawer({
     const lines = [
       `Assalamu Alaikum Al Ramlah Travels, I just requested a room rate for ${hotelName} (${cityLabel}).`,
       `Check-in: ${formattedCheckIn}, ${submittedSummary.nights} ${submittedSummary.nights === 1 ? "night" : "nights"}, ${submittedSummary.adults} Adults, ${submittedSummary.children} Children, ${submittedSummary.infants} Infants.`,
-      submittedSummary.inquiryId
-        ? `Inquiry Ref: ${submittedSummary.inquiryId}`
-        : null,
+      `[Ref: ${compactHotelRef}${submittedSummary.inquiryId ? ` | Inquiry: ${submittedSummary.inquiryId}` : ""}]`,
     ]
       .filter((item): item is string => Boolean(item))
       .join(" ")
 
     return toWaMeUrl(whatsappNumber, lines)
-  }, [submittedSummary, whatsappNumber, hotelName, cityLabel])
+  }, [submittedSummary, whatsappNumber, hotelName, cityLabel, compactHotelRef])
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -215,6 +235,7 @@ export function QuickHotelQuoteDrawer({
 
     const subject = `Hotel Room Rate: ${hotelName} (${cityLabel})`.slice(0, 160)
     const messageLines = [
+      `[Ref: ${compactHotelRef}]`,
       `Hotel: ${hotelName} (${cityLabel})`,
       `Hotel Slug: ${hotelSlug}`,
       cleanDistance ? `Distance: ${cleanDistance}` : null,
@@ -711,7 +732,7 @@ export function QuickHotelQuoteDrawer({
               </div>
             </div>
 
-            <div className="mt-auto border-t border-border px-6 py-4">
+            <div className="mt-auto flex flex-col gap-2 border-t border-border px-6 py-4">
               <Button
                 type="submit"
                 disabled={isSubmitting}
@@ -726,6 +747,17 @@ export function QuickHotelQuoteDrawer({
                   <span>Send Room Rate Request</span>
                 )}
               </Button>
+              <a
+                href={preSubmitWaHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-wa-surface="quick_hotel_quote_drawer"
+                data-wa-city={city}
+                className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-xl border border-border bg-secondary px-4 py-2 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:opacity-90 motion-reduce:transition-none"
+              >
+                <MessageCircle className="size-4 shrink-0 text-gold-text" aria-hidden="true" />
+                <span>Ask on WhatsApp Instead</span>
+              </a>
             </div>
           </form>
         )}

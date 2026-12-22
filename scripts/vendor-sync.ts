@@ -11,6 +11,7 @@ import {
 import {
   executeVendorSyncCommand,
   parseVendorSyncCliArgs,
+  releaseAllActiveSyncLocks,
   resolveHttpSyncConfig,
   triggerNextjsCacheRevalidation,
   type VendorSyncCliArgs,
@@ -93,13 +94,30 @@ async function runPublishStagedCommand(
   }
 }
 
+let shuttingDown = false
+
+function handleShutdownSignal(signal: NodeJS.Signals): void {
+  if (shuttingDown) return
+  shuttingDown = true
+  try {
+    releaseAllActiveSyncLocks()
+  } finally {
+    process.exit(signal === "SIGINT" ? 130 : 143)
+  }
+}
+
 async function main(): Promise<void> {
+  process.once("SIGINT", () => handleShutdownSignal("SIGINT"))
+  process.once("SIGTERM", () => handleShutdownSignal("SIGTERM"))
+
   const rawArgv = process.argv.slice(2)
   const parsedArgs = parseVendorSyncCliArgs(rawArgv)
 
   const result = await executeVendorSyncCommand(parsedArgs, {
     webDir: WEB_ROOT,
     fetchLiveConfig:
+      parsedArgs.command === "run" || parsedArgs.command === "bootstrap",
+    reportRunTelemetry:
       parsedArgs.command === "run" || parsedArgs.command === "bootstrap",
     publishStagedFn: runPublishStagedCommand,
   })

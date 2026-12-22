@@ -218,7 +218,7 @@ export const hotels = pgTable(
     googleMapsUrl: text("google_maps_url"),
     latitude: doublePrecision("latitude"),
     longitude: doublePrecision("longitude"),
-    isVerified: boolean("is_verified").notNull().default(true),
+    isVerified: boolean("is_verified").notNull().default(false),
     isFeatured: boolean("is_featured").notNull().default(false),
     isActive: boolean("is_active").notNull().default(true),
     sortOrder: integer("sort_order").notNull().default(0),
