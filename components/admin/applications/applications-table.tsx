@@ -93,8 +93,10 @@ function resolveAppTotalPkr(app: ApplicationRowItem): number {
 
 export function ApplicationsTable({
   applications,
+  isSuperAdmin = false,
 }: {
   applications: ApplicationRowItem[]
+  isSuperAdmin?: boolean
 }) {
   const [quickViewApp, setQuickViewApp] =
     React.useState<ApplicationRowItem | null>(null)
@@ -461,6 +463,7 @@ export function ApplicationsTable({
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setQuickViewApp(null)
         }}
+        isSuperAdmin={isSuperAdmin}
       />
     </>
   )

@@ -15,6 +15,9 @@ import {
 const MAX_PACKAGES_PER_CHUNK = 20
 const MAX_TICKETS_PER_CHUNK = 250
 export const MAX_PACKAGE_CHUNK_BYTES = 2_000_000
+export const MAX_VENDOR_SYNC_CHUNK_BYTES = 3_500_000
+export const DEFAULT_DROP_BREAKER_RATIO = 0.5
+export const DEFAULT_DROP_BREAKER_CONFIRMATIONS = 2
 const MIN_CHUNK_DELAY_MS = 2_500
 const DEFAULT_CHUNK_DELAY_MS = 2_600
 
@@ -112,6 +115,9 @@ export interface ComputeVendorDeltaInput {
   reconcileLandOnly?: boolean
   reconcileTickets?: boolean
   forceReconcile?: boolean
+  dropBreakerRatio?: number
+  dropBreakerConfirmations?: number
+  packageBudgetBytes?: number
   prevActivePackageCount?: number
   prevActiveTicketCount?: number
   prevConsecutiveDropConfirmations?: Readonly<
@@ -138,6 +144,8 @@ export interface ComputedVendorDelta {
   removedPackageRefs: string[]
   removedTicketRefs: string[]
   dropBreakerTripped: string[]
+  dropRatioPrev: number | null
+  dropRatioCurr: number | null
   warnings: string[]
   nextConsecutiveDropConfirmations: Record<string, ConsecutiveDropConfirmation>
   reconciliation:
@@ -153,18 +161,34 @@ export interface ComputedVendorDelta {
   hasAnyChange: boolean
 }
 
-function evaluateDropBreaker(params: {
+export function evaluateDropBreaker(params: {
   category: "packages" | "tickets"
   prevCount: number
   currCount: number
   forceReconcile: boolean
   prevConfirmations: Readonly<Record<string, ConsecutiveDropConfirmation>>
+  dropRatio?: number
+  confirmationsRequired?: number
 }): {
   tripped: boolean
   nextEntry?: ConsecutiveDropConfirmation
   warningMessage?: string
 } {
-  if (params.prevCount < 10 || params.currCount >= params.prevCount * 0.5) {
+  const dropRatio =
+    params.dropRatio !== undefined &&
+    Number.isFinite(params.dropRatio) &&
+    params.dropRatio > 0 &&
+    params.dropRatio <= 1
+      ? params.dropRatio
+      : DEFAULT_DROP_BREAKER_RATIO
+  const confirmationsRequired =
+    params.confirmationsRequired !== undefined &&
+    Number.isFinite(params.confirmationsRequired) &&
+    params.confirmationsRequired >= 1
+      ? Math.floor(params.confirmationsRequired)
+      : DEFAULT_DROP_BREAKER_CONFIRMATIONS
+
+  if (params.prevCount <= 0 || params.currCount / params.prevCount >= dropRatio) {
     return { tripped: false }
   }
   if (params.forceReconcile) {
@@ -172,18 +196,26 @@ function evaluateDropBreaker(params: {
   }
   const signature = `${params.prevCount}->${params.currCount}`
   const prevEntry = params.prevConfirmations[params.category]
-  const nextCount =
-    prevEntry && prevEntry.signature === signature ? prevEntry.count + 1 : 1
-  if (nextCount >= 2) {
+  const prevRuns = prevEntry
+    ? (prevEntry.consecutiveLowRatioRuns ?? prevEntry.count)
+    : 0
+  const nextRuns = prevRuns + 1
+  const nextEntry: ConsecutiveDropConfirmation = {
+    signature,
+    count: nextRuns,
+    consecutiveLowRatioRuns: nextRuns,
+  }
+  if (nextRuns >= confirmationsRequired) {
     return {
       tripped: false,
-      nextEntry: { signature, count: nextCount },
+      nextEntry,
     }
   }
+  const pct = Math.round(dropRatio * 100)
   return {
     tripped: true,
-    nextEntry: { signature, count: nextCount },
-    warningMessage: `${params.category} >50% drop-ratio breaker tripped (${signature}, confirmation ${nextCount}/2); reconciliation suppressed (pass --force-reconcile to override).`,
+    nextEntry,
+    warningMessage: `${params.category} <${pct}% drop-ratio breaker tripped (${signature}, consecutiveLowRatioRuns ${nextRuns}/${confirmationsRequired}); reconciliation suppressed (pass --force-reconcile to override).`,
   }
 }
 
@@ -199,7 +231,25 @@ export function computeVendorDelta(
 
   const changedPackages: AlRamlahVendorSyncPackageV2[] = []
   const packageHashesByRef: Record<string, string> = {}
-  for (const pkg of input.packages) {
+  const warnings: string[] = []
+  const packageBudgetBytes =
+    input.packageBudgetBytes !== undefined &&
+    Number.isFinite(input.packageBudgetBytes) &&
+    input.packageBudgetBytes > 0
+      ? Math.min(MAX_PACKAGE_CHUNK_BYTES, input.packageBudgetBytes)
+      : MAX_PACKAGE_CHUNK_BYTES
+  for (const rawPkg of input.packages) {
+    // Fit oversized packages BEFORE computing SHA-256 so stored hashes match the exact payload pushed
+    const pkg = fitPackageToChunkBudget(rawPkg, packageBudgetBytes)
+    if (
+      rawPkg.hotelOptions &&
+      pkg.hotelOptions &&
+      pkg.hotelOptions.length < rawPkg.hotelOptions.length
+    ) {
+      warnings.push(
+        `Package "${rawPkg.vendorExternalRef}" truncated hotelOptions ${rawPkg.hotelOptions.length} -> ${pkg.hotelOptions.length} to fit ${packageBudgetBytes}B chunk budget.`
+      )
+    }
     const h = hashCanonicalItem(pkg)
     packageHashesByRef[pkg.vendorExternalRef] = h
     if (prevPackages[pkg.vendorExternalRef] !== h) {
@@ -265,7 +315,8 @@ export function computeVendorDelta(
   const forceReconcile = input.forceReconcile === true
 
   const dropBreakerTripped: string[] = []
-  const warnings: string[] = []
+  let dropRatioPrev: number | null = null
+  let dropRatioCurr: number | null = null
   const nextConsecutiveDropConfirmations: Record<
     string,
     ConsecutiveDropConfirmation
@@ -286,10 +337,14 @@ export function computeVendorDelta(
       currCount: activePkgList.length,
       forceReconcile,
       prevConfirmations,
+      dropRatio: input.dropBreakerRatio,
+      confirmationsRequired: input.dropBreakerConfirmations,
     })
     pkgBreakerTripped = pkgDrop.tripped
     if (pkgDrop.nextEntry) {
       nextConsecutiveDropConfirmations.packages = pkgDrop.nextEntry
+      dropRatioPrev = prevPkgCount
+      dropRatioCurr = activePkgList.length
     } else {
       delete nextConsecutiveDropConfirmations.packages
     }
@@ -314,10 +369,16 @@ export function computeVendorDelta(
       currCount: activeTktList.length,
       forceReconcile,
       prevConfirmations,
+      dropRatio: input.dropBreakerRatio,
+      confirmationsRequired: input.dropBreakerConfirmations,
     })
     tktBreakerTripped = tktDrop.tripped
     if (tktDrop.nextEntry) {
       nextConsecutiveDropConfirmations.tickets = tktDrop.nextEntry
+      if (dropRatioPrev === null) {
+        dropRatioPrev = prevTktCount
+        dropRatioCurr = activeTktList.length
+      }
     } else {
       delete nextConsecutiveDropConfirmations.tickets
     }
@@ -386,11 +447,117 @@ export function computeVendorDelta(
     removedPackageRefs,
     removedTicketRefs,
     dropBreakerTripped,
+    dropRatioPrev,
+    dropRatioCurr,
     warnings,
     nextConsecutiveDropConfirmations,
     reconciliation,
     hasAnyChange,
   }
+}
+
+function serializedBytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), "utf8")
+}
+
+function buildCatalogChunks(
+  baseEnvelope: {
+    schemaVersion: "al-ramlah-vendor-sync/v2"
+    vendor: AlRamlahVendorSyncPayloadV2["vendor"]
+    exportedAtIso: string
+    portalMeta?: AlRamlahVendorSyncPayloadV2["portalMeta"]
+  },
+  catalog: AlRamlahVendorSyncCalculatorCatalogV2,
+  maxChunkBytes: number
+): AlRamlahVendorSyncPayloadV2[] {
+  const fullCandidate: AlRamlahVendorSyncPayloadV2 = {
+    ...baseEnvelope,
+    packages: [],
+    tickets: [],
+    calculatorCatalog: catalog,
+  }
+  if (serializedBytes(fullCandidate) <= maxChunkBytes) {
+    return [fullCandidate]
+  }
+
+  const chunks: AlRamlahVendorSyncPayloadV2[] = []
+  let currentCatalog: AlRamlahVendorSyncCalculatorCatalogV2 = {}
+  const flush = (): void => {
+    if (
+      (currentCatalog.hotels?.length ?? 0) > 0 ||
+      (currentCatalog.visas?.length ?? 0) > 0 ||
+      (currentCatalog.transports?.length ?? 0) > 0
+    ) {
+      chunks.push({
+        ...baseEnvelope,
+        packages: [],
+        tickets: [],
+        calculatorCatalog: currentCatalog,
+      })
+      currentCatalog = {}
+    }
+  }
+  const hasAny = (): boolean =>
+    (currentCatalog.hotels?.length ?? 0) > 0 ||
+    (currentCatalog.visas?.length ?? 0) > 0 ||
+    (currentCatalog.transports?.length ?? 0) > 0
+
+  for (const hotel of catalog.hotels ?? []) {
+    const nextCatalog: AlRamlahVendorSyncCalculatorCatalogV2 = {
+      ...currentCatalog,
+      hotels: [...(currentCatalog.hotels ?? []), hotel],
+    }
+    const candidateBytes = serializedBytes({
+      ...baseEnvelope,
+      packages: [],
+      tickets: [],
+      calculatorCatalog: nextCatalog,
+    })
+    if (hasAny() && candidateBytes > maxChunkBytes) {
+      flush()
+      currentCatalog = { hotels: [hotel] }
+    } else {
+      currentCatalog = nextCatalog
+    }
+  }
+  for (const visa of catalog.visas ?? []) {
+    const nextCatalog: AlRamlahVendorSyncCalculatorCatalogV2 = {
+      ...currentCatalog,
+      visas: [...(currentCatalog.visas ?? []), visa],
+    }
+    const candidateBytes = serializedBytes({
+      ...baseEnvelope,
+      packages: [],
+      tickets: [],
+      calculatorCatalog: nextCatalog,
+    })
+    if (hasAny() && candidateBytes > maxChunkBytes) {
+      flush()
+      currentCatalog = { visas: [visa] }
+    } else {
+      currentCatalog = nextCatalog
+    }
+  }
+  for (const transport of catalog.transports ?? []) {
+    const nextCatalog: AlRamlahVendorSyncCalculatorCatalogV2 = {
+      ...currentCatalog,
+      transports: [...(currentCatalog.transports ?? []), transport],
+    }
+    const candidateBytes = serializedBytes({
+      ...baseEnvelope,
+      packages: [],
+      tickets: [],
+      calculatorCatalog: nextCatalog,
+    })
+    if (hasAny() && candidateBytes > maxChunkBytes) {
+      flush()
+      currentCatalog = { transports: [transport] }
+    } else {
+      currentCatalog = nextCatalog
+    }
+  }
+  flush()
+  return chunks
 }
 
 export function buildSyncPayloadChunks(params: {
@@ -400,7 +567,10 @@ export function buildSyncPayloadChunks(params: {
   delta: ComputedVendorDelta
   includeReconciliation: boolean
   forceRevalidate?: boolean
+  maxChunkBytes?: number
 }): AlRamlahVendorSyncPayloadV2[] {
+  const maxChunkBytes = params.maxChunkBytes ?? MAX_VENDOR_SYNC_CHUNK_BYTES
+  const packageBudgetBytes = Math.min(MAX_PACKAGE_CHUNK_BYTES, maxChunkBytes)
   const payloadVendor = toPayloadVendorKey(params.vendor)
   const baseEnvelope = {
     schemaVersion: "al-ramlah-vendor-sync/v2" as const,
@@ -411,16 +581,21 @@ export function buildSyncPayloadChunks(params: {
 
   const chunks: AlRamlahVendorSyncPayloadV2[] = []
 
-  // Package chunks (<= 20 packages and <= 2.0 MB per chunk)
+  // Package chunks (<= 20 packages, <= 2.0 MB package budget, and <= maxChunkBytes)
   let currentPkgs: AlRamlahVendorSyncPackageV2[] = []
-  let currentBytes = 512
+  let currentBytes = serializedBytes({
+    ...baseEnvelope,
+    packages: [],
+    tickets: [],
+  })
   for (const rawPkg of params.delta.changedPackages) {
-    const pkg = fitPackageToChunkBudget(rawPkg, MAX_PACKAGE_CHUNK_BYTES)
-    const pkgBytes = Buffer.byteLength(JSON.stringify(pkg), "utf8") + 4
+    const pkg = fitPackageToChunkBudget(rawPkg, packageBudgetBytes)
+    const pkgBytes = serializedBytes(pkg) + 1
     if (
       currentPkgs.length > 0 &&
       (currentPkgs.length >= MAX_PACKAGES_PER_CHUNK ||
-        currentBytes + pkgBytes > MAX_PACKAGE_CHUNK_BYTES)
+        currentBytes + pkgBytes > packageBudgetBytes ||
+        currentBytes + pkgBytes > maxChunkBytes)
     ) {
       chunks.push({
         ...baseEnvelope,
@@ -428,7 +603,9 @@ export function buildSyncPayloadChunks(params: {
         tickets: [],
       })
       currentPkgs = [pkg]
-      currentBytes = 512 + pkgBytes
+      currentBytes =
+        serializedBytes({ ...baseEnvelope, packages: [], tickets: [] }) +
+        pkgBytes
     } else {
       currentPkgs.push(pkg)
       currentBytes += pkgBytes
@@ -442,16 +619,39 @@ export function buildSyncPayloadChunks(params: {
     })
   }
 
-  // Ticket chunks (<= 250 tickets per chunk)
-  for (
-    let i = 0;
-    i < params.delta.changedTickets.length;
-    i += MAX_TICKETS_PER_CHUNK
-  ) {
+  // Ticket chunks (<= 250 tickets and <= maxChunkBytes)
+  let currentTkts: AlRamlahVendorSyncTicketV2[] = []
+  let currentTktBytes = serializedBytes({
+    ...baseEnvelope,
+    packages: [],
+    tickets: [],
+  })
+  for (const tkt of params.delta.changedTickets) {
+    const tktBytes = serializedBytes(tkt) + 1
+    if (
+      currentTkts.length > 0 &&
+      (currentTkts.length >= MAX_TICKETS_PER_CHUNK ||
+        currentTktBytes + tktBytes > maxChunkBytes)
+    ) {
+      chunks.push({
+        ...baseEnvelope,
+        packages: [],
+        tickets: currentTkts,
+      })
+      currentTkts = [tkt]
+      currentTktBytes =
+        serializedBytes({ ...baseEnvelope, packages: [], tickets: [] }) +
+        tktBytes
+    } else {
+      currentTkts.push(tkt)
+      currentTktBytes += tktBytes
+    }
+  }
+  if (currentTkts.length > 0) {
     chunks.push({
       ...baseEnvelope,
       packages: [],
-      tickets: params.delta.changedTickets.slice(i, i + MAX_TICKETS_PER_CHUNK),
+      tickets: currentTkts,
     })
   }
 
@@ -460,46 +660,76 @@ export function buildSyncPayloadChunks(params: {
     params.delta.changedVisas.length > 0 ||
     params.delta.changedTransports.length > 0
 
-  if (
-    chunks.length === 0 &&
-    (hasChangedCatalog ||
-      (params.includeReconciliation && params.delta.reconciliation) ||
-      params.forceRevalidate)
-  ) {
+  if (hasChangedCatalog) {
+    const catalogPayload: AlRamlahVendorSyncCalculatorCatalogV2 = {
+      ...(params.delta.changedHotels.length > 0
+        ? { hotels: params.delta.changedHotels }
+        : {}),
+      ...(params.delta.changedVisas.length > 0
+        ? { visas: params.delta.changedVisas }
+        : {}),
+      ...(params.delta.changedTransports.length > 0
+        ? { transports: params.delta.changedTransports }
+        : {}),
+    }
+    if (chunks.length > 0) {
+      const candidateFirst: AlRamlahVendorSyncPayloadV2 = {
+        ...chunks[0]!,
+        calculatorCatalog: catalogPayload,
+      }
+      if (serializedBytes(candidateFirst) <= maxChunkBytes) {
+        chunks[0] = candidateFirst
+      } else {
+        const catalogChunks = buildCatalogChunks(
+          baseEnvelope,
+          catalogPayload,
+          maxChunkBytes
+        )
+        chunks.unshift(...catalogChunks)
+      }
+    } else {
+      const catalogChunks = buildCatalogChunks(
+        baseEnvelope,
+        catalogPayload,
+        maxChunkBytes
+      )
+      chunks.push(...catalogChunks)
+    }
+  }
+
+  if (params.includeReconciliation && params.delta.reconciliation) {
+    if (chunks.length === 0) {
+      chunks.push({
+        ...baseEnvelope,
+        packages: [],
+        tickets: [],
+        reconciliation: params.delta.reconciliation,
+      })
+    } else {
+      const lastIdx = chunks.length - 1
+      const candidateLast: AlRamlahVendorSyncPayloadV2 = {
+        ...chunks[lastIdx]!,
+        reconciliation: params.delta.reconciliation,
+      }
+      if (serializedBytes(candidateLast) <= maxChunkBytes) {
+        chunks[lastIdx] = candidateLast
+      } else {
+        chunks.push({
+          ...baseEnvelope,
+          packages: [],
+          tickets: [],
+          reconciliation: params.delta.reconciliation,
+        })
+      }
+    }
+  }
+
+  if (chunks.length === 0 && params.forceRevalidate) {
     chunks.push({
       ...baseEnvelope,
       packages: [],
       tickets: [],
     })
-  }
-
-  if (chunks.length === 0) {
-    return []
-  }
-
-  if (hasChangedCatalog) {
-    chunks[0] = {
-      ...chunks[0]!,
-      calculatorCatalog: {
-        ...(params.delta.changedHotels.length > 0
-          ? { hotels: params.delta.changedHotels }
-          : {}),
-        ...(params.delta.changedVisas.length > 0
-          ? { visas: params.delta.changedVisas }
-          : {}),
-        ...(params.delta.changedTransports.length > 0
-          ? { transports: params.delta.changedTransports }
-          : {}),
-      },
-    }
-  }
-
-  if (params.includeReconciliation && params.delta.reconciliation) {
-    const lastIdx = chunks.length - 1
-    chunks[lastIdx] = {
-      ...chunks[lastIdx]!,
-      reconciliation: params.delta.reconciliation,
-    }
   }
 
   return chunks
@@ -526,6 +756,10 @@ export interface IngestVendorDeltaOptions {
   reconcileTickets?: boolean
   forceReconcile?: boolean
   forceRevalidate?: boolean
+  dropBreakerRatio?: number
+  dropBreakerConfirmations?: number
+  maxChunkBytes?: number
+  stageOnly?: boolean
   prevActivePackageCount?: number
   prevActiveTicketCount?: number
   prevConsecutiveDropConfirmations?: Readonly<
@@ -548,7 +782,8 @@ export interface IngestVendorDeltaOptions {
 export async function ingestVendorDelta(
   options: IngestVendorDeltaOptions
 ): Promise<VendorDeltaIngestionResult> {
-  const autoPublish = options.autoPublish !== false
+  const stageOnly = options.stageOnly === true || options.autoPublish === false
+  const autoPublish = !stageOnly
   const dryRun = options.dryRun === true
   const chunkDelayMs = Math.max(
     MIN_CHUNK_DELAY_MS,
@@ -557,6 +792,10 @@ export async function ingestVendorDelta(
   const fetchImpl = options.fetchImpl ?? fetch
   const sleepFn = options.sleepFn ?? defaultSleep
   const nowFn = options.nowFn ?? Date.now
+  const packageBudgetBytes = Math.min(
+    MAX_PACKAGE_CHUNK_BYTES,
+    options.maxChunkBytes ?? MAX_VENDOR_SYNC_CHUNK_BYTES
+  )
 
   const delta = computeVendorDelta({
     vendor: options.vendor,
@@ -573,6 +812,9 @@ export async function ingestVendorDelta(
     reconcileLandOnly: options.reconcileLandOnly,
     reconcileTickets: options.reconcileTickets,
     forceReconcile: options.forceReconcile,
+    dropBreakerRatio: options.dropBreakerRatio,
+    dropBreakerConfirmations: options.dropBreakerConfirmations,
+    packageBudgetBytes,
     prevActivePackageCount: options.prevActivePackageCount,
     prevActiveTicketCount: options.prevActiveTicketCount,
     prevConsecutiveDropConfirmations: options.prevConsecutiveDropConfirmations,
@@ -605,6 +847,9 @@ export async function ingestVendorDelta(
       changedTransports: 0,
       removedPackageRefs: 0,
       removedTicketRefs: 0,
+      quarantinedCount: 0,
+      dropRatioPrev: delta.dropRatioPrev,
+      dropRatioCurr: delta.dropRatioCurr,
       reconciliationAttached: false,
       autoPublish,
       dryRun,
@@ -624,6 +869,7 @@ export async function ingestVendorDelta(
     delta,
     includeReconciliation,
     forceRevalidate: shouldForceRevalidateOnly,
+    maxChunkBytes: options.maxChunkBytes,
   })
 
   if (dryRun || chunks.length === 0) {
@@ -638,6 +884,9 @@ export async function ingestVendorDelta(
       changedTransports: delta.changedTransports.length,
       removedPackageRefs: delta.removedPackageRefs.length,
       removedTicketRefs: delta.removedTicketRefs.length,
+      quarantinedCount: 0,
+      dropRatioPrev: delta.dropRatioPrev,
+      dropRatioCurr: delta.dropRatioCurr,
       reconciliationAttached: false,
       autoPublish,
       dryRun,
@@ -663,6 +912,7 @@ export async function ingestVendorDelta(
 
   const responses: Array<Record<string, unknown>> = []
   let postsSent = 0
+  let quarantinedCount = 0
   let sentSkippedRevalidate = Boolean(options.forceRevalidate)
 
   for (let i = 0; i < chunks.length; i += 1) {
@@ -682,6 +932,9 @@ export async function ingestVendorDelta(
         changedTransports: delta.changedTransports.length,
         removedPackageRefs: delta.removedPackageRefs.length,
         removedTicketRefs: delta.removedTicketRefs.length,
+        quarantinedCount,
+        dropRatioPrev: delta.dropRatioPrev,
+        dropRatioCurr: delta.dropRatioCurr,
         reconciliationAttached: false,
         autoPublish,
         dryRun,
@@ -755,56 +1008,77 @@ export async function ingestVendorDelta(
     responses.push(bodyJson)
     sentSkippedRevalidate = !isLast
 
-    for (const pkg of chunk.packages) {
-      const h = delta.packageHashesByRef[pkg.vendorExternalRef]
-      if (h) committedHashes.packages[pkg.vendorExternalRef] = h
-    }
-    for (const tkt of chunk.tickets) {
-      const h = delta.ticketHashesByRef[tkt.vendorExternalRef]
-      if (h) committedHashes.tickets[tkt.vendorExternalRef] = h
-    }
-    if (chunk.calculatorCatalog) {
-      for (const h of chunk.calculatorCatalog.hotels ?? []) {
-        const hash = delta.hotelHashesByRef[h.vendorHotelRef]
-        if (hash) committedHashes.hotels[h.vendorHotelRef] = hash
-      }
-      for (const v of chunk.calculatorCatalog.visas ?? []) {
-        const hash = delta.visaHashesByRef[v.vendorVisaRef]
-        if (hash) committedHashes.visas[v.vendorVisaRef] = hash
-      }
-      for (const tr of chunk.calculatorCatalog.transports ?? []) {
-        const hash = delta.transportHashesByRef[tr.vendorTransportRef]
-        if (hash) committedHashes.transports[tr.vendorTransportRef] = hash
-      }
-    }
+    const summaryObj =
+      bodyJson.summary &&
+      typeof bodyJson.summary === "object" &&
+      !Array.isArray(bodyJson.summary)
+        ? (bodyJson.summary as Record<string, unknown>)
+        : bodyJson
+    const rawChunkQuarantined =
+      typeof summaryObj.quarantinedCount === "number" &&
+      Number.isFinite(summaryObj.quarantinedCount)
+        ? summaryObj.quarantinedCount
+        : (typeof summaryObj.quarantinedPackages === "number"
+            ? summaryObj.quarantinedPackages
+            : 0) +
+          (typeof summaryObj.quarantinedTickets === "number"
+            ? summaryObj.quarantinedTickets
+            : 0)
+    quarantinedCount += Math.max(0, Math.floor(rawChunkQuarantined))
 
-    if (isLast && chunk.reconciliation) {
-      if (chunk.reconciliation.activePackageRefs) {
-        const activePkgSet = new Set(chunk.reconciliation.activePackageRefs)
-        for (const ref of Object.keys(committedHashes.packages)) {
-          if (!activePkgSet.has(ref)) {
-            delete committedHashes.packages[ref]
+    // In --stage-only (autoPublish=false) mode, isolate live itemHashes so subsequent live runs still publish
+    if (!stageOnly) {
+      for (const pkg of chunk.packages) {
+        const h = delta.packageHashesByRef[pkg.vendorExternalRef]
+        if (h) committedHashes.packages[pkg.vendorExternalRef] = h
+      }
+      for (const tkt of chunk.tickets) {
+        const h = delta.ticketHashesByRef[tkt.vendorExternalRef]
+        if (h) committedHashes.tickets[tkt.vendorExternalRef] = h
+      }
+      if (chunk.calculatorCatalog) {
+        for (const h of chunk.calculatorCatalog.hotels ?? []) {
+          const hash = delta.hotelHashesByRef[h.vendorHotelRef]
+          if (hash) committedHashes.hotels[h.vendorHotelRef] = hash
+        }
+        for (const v of chunk.calculatorCatalog.visas ?? []) {
+          const hash = delta.visaHashesByRef[v.vendorVisaRef]
+          if (hash) committedHashes.visas[v.vendorVisaRef] = hash
+        }
+        for (const tr of chunk.calculatorCatalog.transports ?? []) {
+          const hash = delta.transportHashesByRef[tr.vendorTransportRef]
+          if (hash) committedHashes.transports[tr.vendorTransportRef] = hash
+        }
+      }
+
+      if (isLast && chunk.reconciliation) {
+        if (chunk.reconciliation.activePackageRefs) {
+          const activePkgSet = new Set(chunk.reconciliation.activePackageRefs)
+          for (const ref of Object.keys(committedHashes.packages)) {
+            if (!activePkgSet.has(ref)) {
+              delete committedHashes.packages[ref]
+            }
+          }
+        }
+        if (chunk.reconciliation.activeTicketRefs) {
+          const activeTktSet = new Set(chunk.reconciliation.activeTicketRefs)
+          for (const ref of Object.keys(committedHashes.tickets)) {
+            if (!activeTktSet.has(ref)) {
+              delete committedHashes.tickets[ref]
+            }
           }
         }
       }
-      if (chunk.reconciliation.activeTicketRefs) {
-        const activeTktSet = new Set(chunk.reconciliation.activeTicketRefs)
-        for (const ref of Object.keys(committedHashes.tickets)) {
-          if (!activeTktSet.has(ref)) {
-            delete committedHashes.tickets[ref]
-          }
-        }
-      }
-    }
 
-    if (options.onChunkCommitted) {
-      await options.onChunkCommitted({
-        packages: { ...committedHashes.packages },
-        tickets: { ...committedHashes.tickets },
-        hotels: { ...committedHashes.hotels },
-        visas: { ...committedHashes.visas },
-        transports: { ...committedHashes.transports },
-      })
+      if (options.onChunkCommitted) {
+        await options.onChunkCommitted({
+          packages: { ...committedHashes.packages },
+          tickets: { ...committedHashes.tickets },
+          hotels: { ...committedHashes.hotels },
+          visas: { ...committedHashes.visas },
+          transports: { ...committedHashes.transports },
+        })
+      }
     }
   }
 
@@ -819,6 +1093,9 @@ export async function ingestVendorDelta(
     changedTransports: delta.changedTransports.length,
     removedPackageRefs: delta.removedPackageRefs.length,
     removedTicketRefs: delta.removedTicketRefs.length,
+    quarantinedCount,
+    dropRatioPrev: delta.dropRatioPrev,
+    dropRatioCurr: delta.dropRatioCurr,
     reconciliationAttached: includeReconciliation,
     autoPublish,
     dryRun,

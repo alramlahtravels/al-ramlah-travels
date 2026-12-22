@@ -3,13 +3,19 @@ import { cache } from "react"
 import { and, asc, desc, eq, gte, inArray, ne, or, sql } from "drizzle-orm"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
-import { parseMultiHotelOptionsJsonb } from "@/db/schema/jsonb-parsers"
+import {
+  parseMultiHotelOptionsJsonb,
+  parseRoomOccupancyRulesJsonb,
+} from "@/db/schema/jsonb-parsers"
 import type { PackageTier, UmrahPackageMode } from "@/db/schema/packages"
 import type { MarkupMode } from "@/db/schema/suppliers"
 import { createPublicCachedLoader } from "@/lib/cache/safe-unstable-cache"
+import { getCurrentInventoryRevision } from "@/lib/domain/inventory-revision"
+import { supportsSupplierCommission } from "@/lib/domain/vendor-registry"
 import {
   computeVendorInfantRetailPricePkr,
   computeVendorRetailPricePkr,
+  formatFlightBaggageAllowance,
   formatVendorHotelDistanceLabel,
   normalizeHotelStarRating,
   sanitizeVendorFreeText,
@@ -26,7 +32,6 @@ import {
   sanitizeGoogleMapsUrl,
   type CanonicalHotelResult,
 } from "@/lib/domain/hotel-canonical"
-import { computeInventorySeatStatus } from "@/lib/domain/seat-status"
 import {
   getTodayPktIso,
   sanitizePublicLocationNotes,
@@ -41,6 +46,29 @@ import {
   maskPublicVendorCode,
   normalizeFlightNumberKey,
 } from "@/lib/umrah/display-formatters"
+import {
+  ROOM_TIER_KEYS,
+  buildCanonicalFlightClusterMap,
+  buildNormalizedCanonicalFlightKey,
+  compareVendorCandidatesForTier,
+  isVendorCandidateOpen,
+  resolveWholeRoomMultipleValidation,
+  type PublicFlightHotelStayLegDto,
+  type PublicTierWinnerAttributionDto,
+  type RoomOccupancyRules,
+  type RoomTierKey,
+  type SupplierTierRankKey,
+  type VendorCandidateOffer,
+  type VisibilityModeKey,
+} from "@/lib/umrah/vendor-winner-comparator"
+
+export {
+  resolveWholeRoomMultipleValidation,
+  type PublicFlightHotelStayLegDto,
+  type PublicTierWinnerAttributionDto,
+  type RoomOccupancyRules,
+  type RoomTierKey,
+}
 
 export type UmrahDistanceBand =
   | "up_to_300m"
@@ -117,6 +145,18 @@ export interface PublicFlightHotelOptionDto {
   madinahHotelGalleryCount?: number
   madinahGoogleMapsUrl?: string | null
   orSimilar?: boolean
+  makkahOrSimilar?: boolean
+  madinahOrSimilar?: boolean
+  stays?: PublicFlightHotelStayLegDto[]
+  seatsRemaining?: number
+  includesVisa?: boolean
+  includesTransport?: boolean
+  includesZiyarat?: boolean
+  giftedInclusions?: string[]
+  mealIncluded?: boolean | null
+  baggageAllowance?: string | null
+  roomOccupancyRules?: RoomOccupancyRules
+  tierWinners?: Partial<Record<RoomTierKey, PublicTierWinnerAttributionDto>>
   sourcePackageId?: string
   sourceDepartureId?: string | null
   sharingPricePkr: number
@@ -170,6 +210,7 @@ export interface PublicFlightGroupCardDto {
   includesTransport: boolean
   includesZiyarat: boolean
   giftedInclusions?: string[]
+  hasOptionScopedGiftedInclusions?: boolean
   canonicalFlightKey?: string
   contributingPackageIds?: string[]
   totalOptionsCount: number
@@ -245,6 +286,9 @@ export interface ServerResolvedBookingOptionPricing {
   includesVisa: boolean
   includesTransport: boolean
   includesZiyarat: boolean
+  giftedInclusions?: string[]
+  mealIncluded?: boolean | null
+  baggageAllowance?: string | null
   supplierId: string | null
   airlineId: string | null
   departureId: string | null
@@ -315,11 +359,17 @@ interface InternalFlightEntry {
     | "closestMakkahMeters"
   >
   supplierId: string | null
+  supplierTier: SupplierTierRankKey
+  priorityRank: number
+  visibilityMode: VisibilityModeKey
+  roomOccupancyRules: RoomOccupancyRules
+  mealIncludedRaw: boolean | null
   airlineId: string | null
   departureCityId: string | null
   isCurated: boolean
   sortOrder: number
   defaultLowestPkr: number | null
+  defaultLowestNetPkr: number | null
   options: InternalMatrixOption[]
   optionByCode: Map<string, InternalMatrixOption>
 }
@@ -333,6 +383,23 @@ interface BoardMatrixOption {
   makkahNights: number
   madinahNights: number
   orSimilar: boolean
+  makkahOrSimilar: boolean
+  madinahOrSimilar: boolean
+  stays?: PublicFlightHotelStayLegDto[]
+  seatsRemaining: number
+  includesVisa: boolean
+  includesTransport: boolean
+  includesZiyarat: boolean
+  giftedInclusions: string[]
+  mealIncluded: boolean | null
+  baggageAllowance: string | null
+  roomOccupancyRules: RoomOccupancyRules
+  tierWinners?: Partial<Record<RoomTierKey, PublicTierWinnerAttributionDto>>
+  netSharingPkr: number | null
+  netQuintPkr: number | null
+  netQuadPkr: number | null
+  netTriplePkr: number | null
+  netDoublePkr: number | null
   sharingPricePkr: number
   quintPricePkr: number
   quadPricePkr: number
@@ -347,6 +414,11 @@ interface BoardMatrixOption {
 interface BoardFlightEntry {
   cardBase: InternalFlightEntry["cardBase"]
   supplierId: string | null
+  supplierTier: SupplierTierRankKey
+  priorityRank: number
+  visibilityMode: VisibilityModeKey
+  roomOccupancyRules: RoomOccupancyRules
+  mealIncludedRaw: boolean | null
   airlineId: string | null
   departureCityId: string | null
   isCurated: boolean
@@ -356,6 +428,7 @@ interface BoardFlightEntry {
   uniqueMadinahHotels: HotelEntry[]
   defaultPreviewOption: PublicFlightHotelOptionDto | null
   defaultLowestPkr: number | null
+  defaultLowestNetPkr: number | null
   defaultLowestRoomType: UmrahRoomOccupancyKey | null
   defaultClosestMakkahMeters: number | null
 }
@@ -363,6 +436,7 @@ interface BoardFlightEntry {
 interface FlightMatrixIndex {
   builtAtMs: number
   builtAtIso: string
+  inventoryRevision?: number
   isSlimFallback?: boolean
   isDegradedFallback?: boolean
   hotelsByKey: Map<string, HotelEntry>
@@ -372,7 +446,7 @@ interface FlightMatrixIndex {
 }
 
 const CACHE_TTL_MS = 900_000
-const SLIM_FALLBACK_CACHE_TTL_MS = 30_000
+export const REVISION_CHECK_TTL_MS = 5_000
 const SYNC_FETCH_CHUNK_SIZE = 40
 const SYNC_FETCH_CONCURRENCY = 2
 const SYNC_ENRICH_BUDGET_MS = 7_500
@@ -417,24 +491,133 @@ const TIME_WINDOW_LABELS: Readonly<Record<UmrahDepartureTimeWindow, string>> = {
 
 interface SinglePackageCacheEntry {
   builtAtMs: number
+  inventoryRevision: number
   entries: InternalFlightEntry[]
+}
+
+interface InventoryRevisionCheckState {
+  value: number
+  checkedAtMs: number
+}
+
+export interface InventoryRevisionCheckOptions {
+  nowMs?: number
+  force?: boolean
+  readRevision?: () => Promise<number>
 }
 
 const globalForMatrix = globalThis as unknown as {
   __alRamlahFlightMatrixCache?: FlightMatrixIndex
   __alRamlahFlightMatrixIndexCache?: unknown
   __alRamlahFlightMatrixBuildPromise?: Promise<FlightMatrixIndex>
+  __alRamlahFlightMatrixBuildRevision?: number
   __alRamlahSinglePackageCache?: Map<string, SinglePackageCacheEntry>
+  __alRamlahFlightMatrixRevisionState?: InventoryRevisionCheckState
+  __alRamlahFlightMatrixRevisionPromise?: Promise<number>
+  __alRamlahFlightMatrixRevisionEpoch?: number
 }
 
 export function invalidateFlightMatrixCache(): void {
   globalForMatrix.__alRamlahFlightMatrixCache = undefined
   globalForMatrix.__alRamlahFlightMatrixIndexCache = undefined
   globalForMatrix.__alRamlahFlightMatrixBuildPromise = undefined
+  globalForMatrix.__alRamlahFlightMatrixBuildRevision = undefined
   globalForMatrix.__alRamlahSinglePackageCache = undefined
+  globalForMatrix.__alRamlahFlightMatrixRevisionState = undefined
+  globalForMatrix.__alRamlahFlightMatrixRevisionPromise = undefined
+  globalForMatrix.__alRamlahFlightMatrixRevisionEpoch =
+    (globalForMatrix.__alRamlahFlightMatrixRevisionEpoch ?? 0) + 1
 }
 
 export const clearGlobalFlightMatrixCache = invalidateFlightMatrixCache
+
+/**
+ * Coalesces reads of `agency_settings.inventory_revision` to at most one PK query
+ * per `REVISION_CHECK_TTL_MS` (`5s`) window per lambda, sharing the in-flight promise
+ * across concurrent callers (`AC-4`).
+ */
+export async function getCoalescedInventoryRevision(
+  options?: InventoryRevisionCheckOptions
+): Promise<number> {
+  const nowMs = options?.nowMs ?? Date.now()
+  const force = options?.force === true
+  const cachedState = globalForMatrix.__alRamlahFlightMatrixRevisionState
+
+  if (
+    !force &&
+    cachedState &&
+    nowMs - cachedState.checkedAtMs < REVISION_CHECK_TTL_MS
+  ) {
+    return cachedState.value
+  }
+
+  if (!force && globalForMatrix.__alRamlahFlightMatrixRevisionPromise) {
+    return globalForMatrix.__alRamlahFlightMatrixRevisionPromise
+  }
+
+  const epochAtStart = globalForMatrix.__alRamlahFlightMatrixRevisionEpoch ?? 0
+  const reader =
+    options?.readRevision ?? (() => getCurrentInventoryRevision(db))
+
+  let rawPromise: Promise<number>
+  try {
+    rawPromise = reader()
+  } catch (err) {
+    rawPromise = Promise.reject(err)
+  }
+
+  const revisionPromise = rawPromise
+    .then((rev) => {
+      const normalizedRev = Number.isFinite(rev) ? Number(rev) : 1
+      if (
+        (globalForMatrix.__alRamlahFlightMatrixRevisionEpoch ?? 0) ===
+        epochAtStart
+      ) {
+        globalForMatrix.__alRamlahFlightMatrixRevisionState = {
+          value: normalizedRev,
+          checkedAtMs: nowMs,
+        }
+      }
+      if (
+        globalForMatrix.__alRamlahFlightMatrixRevisionPromise === revisionPromise
+      ) {
+        globalForMatrix.__alRamlahFlightMatrixRevisionPromise = undefined
+      }
+      return normalizedRev
+    })
+    .catch((err) => {
+      if (!shouldSuppressOfflineBuildOrTestLog(err)) {
+        logger.warn("umrah_flight_matrix_revision_check_failed", {
+          error: serializeError(err),
+        })
+      }
+      const fallbackRev =
+        cachedState?.value ??
+        globalForMatrix.__alRamlahFlightMatrixCache?.inventoryRevision ??
+        1
+      if (
+        (globalForMatrix.__alRamlahFlightMatrixRevisionEpoch ?? 0) ===
+        epochAtStart
+      ) {
+        const COLD_FAILURE_BACKOFF_MS = 500
+        globalForMatrix.__alRamlahFlightMatrixRevisionState = {
+          value: fallbackRev,
+          checkedAtMs: cachedState
+            ? nowMs
+            : nowMs - (REVISION_CHECK_TTL_MS - COLD_FAILURE_BACKOFF_MS),
+        }
+      }
+      if (
+        globalForMatrix.__alRamlahFlightMatrixRevisionPromise === revisionPromise
+      ) {
+        globalForMatrix.__alRamlahFlightMatrixRevisionPromise = undefined
+      }
+      return fallbackRev
+    })
+
+  globalForMatrix.__alRamlahFlightMatrixRevisionPromise = revisionPromise
+  return revisionPromise
+}
 
 export function classifyUmrahDistanceBand(
   distanceMeters: number | null | undefined,
@@ -623,6 +806,7 @@ interface RawHotelOptionPayloadShape {
   madinahNights?: unknown
   makkahHotel?: unknown
   madinahHotel?: unknown
+  stays?: unknown
   trueNetPkr?: unknown
 }
 
@@ -659,6 +843,7 @@ interface RawSyncPackagePayloadShape {
   returnFlight?: unknown
   makkahHotel?: unknown
   madinahHotel?: unknown
+  stays?: unknown
   trueNetPkr?: unknown
   giftedInclusions?: unknown
   hotelOptions?: unknown
@@ -917,26 +1102,191 @@ function canonicalizePackageFlightToken(
   return normalizeFlightNumberKey((raw ?? "").replace(/[:/._]+/g, "-"))
 }
 
+const LEGACY_DEFAULT_BAGGAGE_RE =
+  /^23\s*-?\s*kg\s*outbound\s*\/\s*46\s*-?\s*kg\s*return$/i
+
+function normalizeSupplierTierRank(
+  raw: string | null | undefined
+): SupplierTierRankKey {
+  const cleaned = (raw ?? "").trim().toLowerCase()
+  if (cleaned === "consolidator") return "consolidator"
+  if (cleaned === "reseller") return "reseller"
+  return "direct"
+}
+
+function normalizeVisibilityMode(
+  raw: string | null | undefined
+): VisibilityModeKey {
+  return (raw ?? "").trim().toLowerCase() === "backup_standby"
+    ? "backup_standby"
+    : "live"
+}
+
+function normalizeSupplierPriorityRank(raw: number | null | undefined): number {
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 1
+    ? Math.floor(raw)
+    : 100
+}
+
+function resolveSafeRoomOccupancyRules(raw: unknown): RoomOccupancyRules {
+  const parsed = parseRoomOccupancyRulesJsonb(raw)
+  return {
+    doubleMultiple: parsed.doubleMultiple,
+    tripleMultiple: parsed.tripleMultiple,
+    quadMultiple: parsed.quadMultiple,
+    quintMultiple: parsed.quintMultiple,
+  }
+}
+
+function normalizePublicStayLegs(
+  raw: unknown
+): PublicFlightHotelStayLegDto[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const out: PublicFlightHotelStayLegDto[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue
+    const rec = item as Record<string, unknown>
+    const city = rec.city
+    if (city !== "makkah" && city !== "madinah") continue
+    const rawName =
+      typeof rec.hotelName === "string"
+        ? rec.hotelName.trim()
+        : typeof rec.name === "string"
+          ? rec.name.trim()
+          : ""
+    if (!rawName) continue
+    const leg =
+      typeof rec.leg === "number" && Number.isFinite(rec.leg) && rec.leg >= 1
+        ? Math.floor(rec.leg)
+        : out.length + 1
+    const nights =
+      typeof rec.nights === "number" &&
+      Number.isFinite(rec.nights) &&
+      rec.nights >= 0
+        ? Math.round(rec.nights)
+        : 0
+    const stars = normalizeHotelStarRating(
+      typeof rec.stars === "number" ? rec.stars : null
+    )
+    const distanceMeters =
+      typeof rec.distanceMeters === "number" &&
+      Number.isFinite(rec.distanceMeters) &&
+      rec.distanceMeters >= 0
+        ? Math.round(rec.distanceMeters)
+        : null
+    const cleanName = sanitizeVendorFreeText(rawName) || rawName
+    out.push({
+      leg,
+      city,
+      hotelName: cleanName,
+      stars,
+      distanceMeters,
+      isShuttle: rec.isShuttle === true,
+      orSimilar: rec.orSimilar === true,
+      nights,
+    })
+    if (out.length >= 10) break
+  }
+  if (out.length === 0) return undefined
+  out.sort((a, b) => a.leg - b.leg)
+  return out
+}
+
+function resolveAuthoritativeBaggageAllowance(params: {
+  depBaggageAllowance: string | null | undefined
+  outboundBaggageKg?: number | null
+  returnBaggageKg?: number | null
+  syncOutboundBaggage?: string | null | undefined
+  syncReturnBaggage?: string | null | undefined
+}): string | null {
+  const syncFormatted = formatFlightBaggageAllowance(
+    params.syncOutboundBaggage,
+    params.syncReturnBaggage
+  )
+  if (syncFormatted) {
+    return syncFormatted
+  }
+  const outKg =
+    typeof params.outboundBaggageKg === "number" &&
+    Number.isFinite(params.outboundBaggageKg) &&
+    params.outboundBaggageKg >= 0
+      ? Math.round(params.outboundBaggageKg)
+      : null
+  const retKg =
+    typeof params.returnBaggageKg === "number" &&
+    Number.isFinite(params.returnBaggageKg) &&
+    params.returnBaggageKg >= 0
+      ? Math.round(params.returnBaggageKg)
+      : null
+  if (outKg !== null || retKg !== null) {
+    return formatFlightBaggageAllowance(
+      outKg !== null ? `${outKg} KG` : null,
+      retKg !== null ? `${retKg} KG` : null
+    )
+  }
+  const rawDep = toTrimmedStringOrNull(params.depBaggageAllowance)
+  if (!rawDep || LEGACY_DEFAULT_BAGGAGE_RE.test(rawDep)) {
+    return null
+  }
+  return sanitizeVendorFreeText(rawDep) || rawDep
+}
+
+function resolveLeadPackageInfantPricePkr(pkg: {
+  vendorExternalRef?: string | null
+  isCuratedInStudio?: boolean
+  netInfantPkr?: number | null
+  infantPricePkr: number
+}): number {
+  const hasNetInfant =
+    typeof pkg.netInfantPkr === "number" &&
+    Number.isFinite(pkg.netInfantPkr) &&
+    pkg.netInfantPkr > 0
+  if (
+    pkg.vendorExternalRef &&
+    !pkg.isCuratedInStudio &&
+    !hasNetInfant &&
+    pkg.infantPricePkr === 65_000
+  ) {
+    return 0
+  }
+  return toNonNegInt(pkg.infantPricePkr)
+}
+
+function resolveFlightMealIncludedRaw(
+  syncOutbound: RawOutboundFlightShape | null,
+  pkgInFlightMealIncluded: boolean | null | undefined
+): boolean | null {
+  if (typeof syncOutbound?.mealIncluded === "boolean") {
+    return syncOutbound.mealIncluded
+  }
+  if (typeof pkgInFlightMealIncluded === "boolean") {
+    return pkgInFlightMealIncluded
+  }
+  return null
+}
+
 function computeCanonicalFlightKey(card: {
   packageMode: "with_flight" | "land_only"
   gatewayCode: string
+  arrivalAirportCode?: string | null
   outboundDate: string | null
   returnDate: string | null
+  airlineIataCode?: string | null
   outboundFlightNumber: string | null
   returnFlightNumber?: string | null
-  durationDays: number
 }): string | undefined {
   if (card.packageMode !== "with_flight") return undefined
-  const cityCode = card.gatewayCode.trim().toUpperCase()
-  const depDate = card.outboundDate?.trim()
-  const flightKey = canonicalizePackageFlightToken(card.outboundFlightNumber)
-  if (!cityCode || cityCode === "KSA" || !depDate || !flightKey) {
-    return undefined
-  }
-  const retDate = card.returnDate?.trim() || "ow"
-  const retFlightKey =
-    canonicalizePackageFlightToken(card.returnFlightNumber ?? null) || "ret"
-  return `${cityCode}:${depDate}:${retDate}:${flightKey}:${retFlightKey}:${card.durationDays}`
+  const key = buildNormalizedCanonicalFlightKey({
+    gatewayCode: card.gatewayCode,
+    arrivalAirportCode: card.arrivalAirportCode ?? "JED",
+    outboundDate: card.outboundDate,
+    returnDate: card.returnDate,
+    airlineIataCode: card.airlineIataCode ?? null,
+    outboundFlightNumber: card.outboundFlightNumber,
+    returnFlightNumber: card.returnFlightNumber ?? null,
+    packageMode: "with_flight",
+  })
+  return key || undefined
 }
 
 function buildCanonicalOptionPairKey(input: {
@@ -944,6 +1294,8 @@ function buildCanonicalOptionPairKey(input: {
   madinahHotelName: string | null
   makkahNights: number
   madinahNights: number
+  stayLegCount?: number
+  stays?: readonly PublicFlightHotelStayLegDto[]
 }): string {
   const makkahKey =
     canonicalizeHotelName("makkah", input.makkahHotelName).canonicalKey ||
@@ -952,78 +1304,326 @@ function buildCanonicalOptionPairKey(input: {
     ? canonicalizeHotelName("madinah", input.madinahHotelName).canonicalKey ||
       input.madinahHotelName.trim().toLowerCase()
     : "none"
-  return `${makkahKey}|${madinahKey}|${input.makkahNights}|${input.madinahNights}`
+  const legCount =
+    typeof input.stayLegCount === "number" && input.stayLegCount > 0
+      ? input.stayLegCount
+      : input.stays && input.stays.length > 0
+        ? input.stays.length
+        : input.madinahHotelName
+          ? 2
+          : 1
+  const baseKey = `${makkahKey}|${madinahKey}|${input.makkahNights}|${input.madinahNights}|${legCount}`
+  if (input.stays && input.stays.length > 2) {
+    const legSignature = input.stays
+      .map((leg) => {
+        const legHotelKey =
+          canonicalizeHotelName(leg.city, leg.hotelName).canonicalKey ||
+          leg.hotelName.trim().toLowerCase()
+        return `${leg.city}:${legHotelKey}:${leg.nights}`
+      })
+      .join(">")
+    return `${baseKey}|${legSignature}`
+  }
+  return baseKey
 }
 
-function getComparisonBedPrice(prices: {
-  sharingPricePkr: number
-  quintPricePkr: number
-  quadPricePkr: number
-  triplePricePkr: number
-  doublePricePkr: number
-}): number {
-  const core = [
-    prices.sharingPricePkr,
-    prices.quadPricePkr,
-    prices.triplePricePkr,
-    prices.doublePricePkr,
-  ].filter((p) => p > 0)
-  if (core.length > 0) {
-    return Math.min(...core)
+function computeLowestOptionNetPkr(options: ReadonlyArray<{
+  netSharingPkr: number | null
+  netQuintPkr: number | null
+  netQuadPkr: number | null
+  netTriplePkr: number | null
+  netDoublePkr: number | null
+}>): number | null {
+  let best: number | null = null
+  for (const opt of options) {
+    for (const val of [
+      opt.netSharingPkr,
+      opt.netQuintPkr,
+      opt.netQuadPkr,
+      opt.netTriplePkr,
+      opt.netDoublePkr,
+    ]) {
+      if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+        if (best === null || val < best) {
+          best = val
+        }
+      }
+    }
   }
-  return prices.quintPricePkr > 0
-    ? prices.quintPricePkr
-    : Number.MAX_SAFE_INTEGER
+  return best
 }
 
-function isBetterMergedOption(
-  cand: {
-    soldOut: boolean
-    comparePrice: number
-    isCurated: boolean
-    distanceMeters: number | null
-  },
-  cur: {
-    soldOut: boolean
-    comparePrice: number
-    isCurated: boolean
-    distanceMeters: number | null
+interface PrimaryComparableFlightEntry {
+  cardBase: Pick<
+    PublicFlightGroupCardDto,
+    "packageId" | "departureId" | "departureStatus" | "seatsRemaining"
+  >
+  supplierTier: SupplierTierRankKey
+  priorityRank: number
+  visibilityMode: VisibilityModeKey
+  isCurated: boolean
+  sortOrder: number
+  defaultLowestPkr: number | null
+  defaultLowestNetPkr: number | null
+  defaultClosestMakkahMeters?: number | null
+}
+
+function compareFlightEntriesPrimary(
+  a: PrimaryComparableFlightEntry,
+  b: PrimaryComparableFlightEntry
+): number {
+  const sharedTier: RoomTierKey = "sharing"
+  const cmp = compareVendorCandidatesForTier(
+    {
+      sourcePackageId: a.cardBase.packageId,
+      sourceDepartureId: a.cardBase.departureId,
+      optionCode: a.cardBase.packageId,
+      supplierTier: a.supplierTier,
+      priorityRank: a.priorityRank,
+      visibilityMode: a.visibilityMode,
+      departureStatus: a.cardBase.departureStatus,
+      seatsRemaining: a.cardBase.seatsRemaining,
+      netByTier: { [sharedTier]: a.defaultLowestNetPkr },
+      retailByTier: { [sharedTier]: a.defaultLowestPkr },
+      isCurated: a.isCurated,
+      distanceMeters: a.defaultClosestMakkahMeters ?? null,
+    },
+    {
+      sourcePackageId: b.cardBase.packageId,
+      sourceDepartureId: b.cardBase.departureId,
+      optionCode: b.cardBase.packageId,
+      supplierTier: b.supplierTier,
+      priorityRank: b.priorityRank,
+      visibilityMode: b.visibilityMode,
+      departureStatus: b.cardBase.departureStatus,
+      seatsRemaining: b.cardBase.seatsRemaining,
+      netByTier: { [sharedTier]: b.defaultLowestNetPkr },
+      retailByTier: { [sharedTier]: b.defaultLowestPkr },
+      isCurated: b.isCurated,
+      distanceMeters: b.defaultClosestMakkahMeters ?? null,
+    },
+    sharedTier
+  )
+  if (cmp !== 0) return cmp
+  return a.sortOrder - b.sortOrder
+}
+
+function filterActiveStandbyMembers<
+  T extends Pick<PrimaryComparableFlightEntry, "cardBase" | "visibilityMode">,
+>(group: readonly T[]): T[] {
+  const hasOpenLive = group.some(
+    (member) =>
+      member.visibilityMode === "live" &&
+      isVendorCandidateOpen({
+        departureStatus: member.cardBase.departureStatus,
+        seatsRemaining: member.cardBase.seatsRemaining,
+      })
+  )
+  if (!hasOpenLive) {
+    return [...group]
   }
+  return group.filter((member) => member.visibilityMode === "live")
+}
+
+interface TierMergeCandidate<TOption> {
+  option: TOption
+  offer: VendorCandidateOffer
+  attribution: Omit<PublicTierWinnerAttributionDto, "retailPkr">
+}
+
+interface MergedTierResult<TOption> {
+  leadOption: TOption
+  prices: {
+    sharingPricePkr: number
+    quintPricePkr: number
+    quadPricePkr: number
+    triplePricePkr: number
+    doublePricePkr: number
+    lowestPositivePricePkr: number | null
+    lowestPositiveRoomType: UmrahRoomOccupancyKey | null
+  }
+  tierWinners?: Partial<Record<RoomTierKey, PublicTierWinnerAttributionDto>>
+}
+
+function mergeOptionCandidatesByTier<TOption>(
+  candidates: readonly TierMergeCandidate<TOption>[]
+): MergedTierResult<TOption> {
+  const first = candidates[0]!
+  if (candidates.length === 1) {
+    const prices = {
+      sharingPricePkr: toNonNegInt(first.offer.retailByTier.sharing),
+      quintPricePkr: toNonNegInt(first.offer.retailByTier.quint),
+      quadPricePkr: toNonNegInt(first.offer.retailByTier.quad),
+      triplePricePkr: toNonNegInt(first.offer.retailByTier.triple),
+      doublePricePkr: toNonNegInt(first.offer.retailByTier.double),
+    }
+    return {
+      leadOption: first.option,
+      prices: { ...prices, ...computeLowestOptionPrice(prices) },
+    }
+  }
+
+  const winningByTier: Partial<Record<RoomTierKey, TierMergeCandidate<TOption>>> =
+    {}
+  for (const tier of ROOM_TIER_KEYS) {
+    const priced = candidates.filter(
+      (c) => (c.offer.retailByTier[tier] ?? 0) > 0
+    )
+    if (priced.length === 0) continue
+    priced.sort((a, b) => compareVendorCandidatesForTier(a.offer, b.offer, tier))
+    winningByTier[tier] = priced[0]!
+  }
+
+  const pricedTierEntries = ROOM_TIER_KEYS.map((tier) => ({
+    tier,
+    winner: winningByTier[tier],
+  })).filter(
+    (
+      entry
+    ): entry is { tier: RoomTierKey; winner: TierMergeCandidate<TOption> } =>
+      Boolean(entry.winner)
+  )
+
+  let lead: TierMergeCandidate<TOption>
+  if (pricedTierEntries.length === 0) {
+    const sortedFallback = [...candidates].sort((a, b) =>
+      compareVendorCandidatesForTier(a.offer, b.offer, "sharing")
+    )
+    lead = sortedFallback[0]!
+  } else {
+    const uniqueWinners: TierMergeCandidate<TOption>[] = []
+    const seenWinnerKeys = new Set<string>()
+    for (const { winner } of pricedTierEntries) {
+      const k = `${winner.offer.sourcePackageId}|${winner.offer.sourceDepartureId ?? ""}|${winner.offer.optionCode}`
+      if (!seenWinnerKeys.has(k)) {
+        seenWinnerKeys.add(k)
+        uniqueWinners.push(winner)
+      }
+    }
+    const minNetForCandidate = (c: TierMergeCandidate<TOption>): number | null => {
+      let best: number | null = null
+      for (const t of ROOM_TIER_KEYS) {
+        const v = c.offer.netByTier[t]
+        if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+          if (best === null || v < best) best = v
+        }
+      }
+      return best
+    }
+    const minRetailForCandidate = (c: TierMergeCandidate<TOption>): number | null => {
+      let best: number | null = null
+      for (const t of ROOM_TIER_KEYS) {
+        const v = c.offer.retailByTier[t]
+        if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+          if (best === null || v < best) best = v
+        }
+      }
+      return best
+    }
+    uniqueWinners.sort((a, b) =>
+      compareVendorCandidatesForTier(
+        {
+          ...a.offer,
+          netByTier: { sharing: minNetForCandidate(a) },
+          retailByTier: { sharing: minRetailForCandidate(a) },
+        },
+        {
+          ...b.offer,
+          netByTier: { sharing: minNetForCandidate(b) },
+          retailByTier: { sharing: minRetailForCandidate(b) },
+        },
+        "sharing"
+      )
+    )
+    lead = uniqueWinners[0]!
+  }
+
+  const prices = {
+    sharingPricePkr: toNonNegInt(
+      winningByTier.sharing?.offer.retailByTier.sharing
+    ),
+    quintPricePkr: toNonNegInt(winningByTier.quint?.offer.retailByTier.quint),
+    quadPricePkr: toNonNegInt(winningByTier.quad?.offer.retailByTier.quad),
+    triplePricePkr: toNonNegInt(winningByTier.triple?.offer.retailByTier.triple),
+    doublePricePkr: toNonNegInt(winningByTier.double?.offer.retailByTier.double),
+  }
+
+  const hasSplitWinner = pricedTierEntries.some(
+    ({ winner }) =>
+      winner.offer.sourcePackageId !== lead.offer.sourcePackageId ||
+      winner.offer.sourceDepartureId !== lead.offer.sourceDepartureId ||
+      winner.offer.optionCode !== lead.offer.optionCode
+  )
+
+  let tierWinners:
+    | Partial<Record<RoomTierKey, PublicTierWinnerAttributionDto>>
+    | undefined
+  if (hasSplitWinner) {
+    tierWinners = {}
+    for (const { tier, winner } of pricedTierEntries) {
+      const retailPkr = toNonNegInt(winner.offer.retailByTier[tier])
+      if (retailPkr <= 0) continue
+      tierWinners[tier] = {
+        ...winner.attribution,
+        retailPkr,
+      }
+    }
+  }
+
+  return {
+    leadOption: lead.option,
+    prices: { ...prices, ...computeLowestOptionPrice(prices) },
+    ...(tierWinners ? { tierWinners } : {}),
+  }
+}
+
+function computeHasOptionScopedGiftedInclusions(
+  options: ReadonlyArray<{
+    includesZiyarat?: boolean
+    giftedInclusions?: readonly string[]
+    tierWinners?: Partial<Record<RoomTierKey, PublicTierWinnerAttributionDto>>
+  }>
 ): boolean {
-  if (cand.soldOut !== cur.soldOut) {
-    return !cand.soldOut
+  let someHaveGifts = false
+  let someLackGifts = false
+  let someHaveZiyarat = false
+  let someLackZiyarat = false
+  for (const opt of options) {
+    if ((opt.giftedInclusions?.length ?? 0) > 0) {
+      someHaveGifts = true
+    } else {
+      someLackGifts = true
+    }
+    if (typeof opt.includesZiyarat === "boolean") {
+      if (opt.includesZiyarat) {
+        someHaveZiyarat = true
+      } else {
+        someLackZiyarat = true
+      }
+    }
+    if (opt.tierWinners) {
+      for (const tw of Object.values(opt.tierWinners)) {
+        if (!tw) continue
+        if (tw.giftedInclusions.length > 0) {
+          someHaveGifts = true
+        } else {
+          someLackGifts = true
+        }
+        if (tw.includesZiyarat) {
+          someHaveZiyarat = true
+        } else {
+          someLackZiyarat = true
+        }
+      }
+    }
+    if (
+      (someHaveGifts && someLackGifts) ||
+      (someHaveZiyarat && someLackZiyarat)
+    ) {
+      return true
+    }
   }
-  if (cand.comparePrice !== cur.comparePrice) {
-    return cand.comparePrice < cur.comparePrice
-  }
-  if (cand.isCurated !== cur.isCurated) {
-    return cand.isCurated
-  }
-  return (cand.distanceMeters ?? 999_999) < (cur.distanceMeters ?? 999_999)
-}
-
-function resolveMergedDepartureStatus(
-  entries: ReadonlyArray<{
-    status: PublicFlightGroupCardDto["departureStatus"]
-    seatsRemaining: number
-  }>,
-  seatsRemaining: number,
-  totalSeats: number
-): PublicFlightGroupCardDto["departureStatus"] {
-  if (seatsRemaining <= 0) {
-    return "sold_out"
-  }
-  if (entries.some((e) => e.seatsRemaining > 0 && e.status === "open")) {
-    return "open"
-  }
-  if (entries.some((e) => e.seatsRemaining > 0 && e.status === "filling_fast")) {
-    return "filling_fast"
-  }
-  const computed = computeInventorySeatStatus({
-    totalSeats,
-    bookedSeats: Math.max(0, totalSeats - seatsRemaining),
-  })
-  return computed === "closed" ? "sold_out" : computed
+  return false
 }
 
 function registerHotelEntry(
@@ -1131,6 +1731,18 @@ function buildHydratedPublicOptionDto(params: {
   makkahDistanceLabel?: string
   madinahDistanceLabel?: string | null
   orSimilar: boolean
+  makkahOrSimilar?: boolean
+  madinahOrSimilar?: boolean
+  stays?: PublicFlightHotelStayLegDto[]
+  seatsRemaining?: number
+  includesVisa?: boolean
+  includesTransport?: boolean
+  includesZiyarat?: boolean
+  giftedInclusions?: string[]
+  mealIncluded?: boolean | null
+  baggageAllowance?: string | null
+  roomOccupancyRules?: RoomOccupancyRules
+  tierWinners?: Partial<Record<RoomTierKey, PublicTierWinnerAttributionDto>>
   sourcePackageId: string
   sourceDepartureId: string | null
   sharingPricePkr: number
@@ -1187,6 +1799,36 @@ function buildHydratedPublicOptionDto(params: {
     madinahHotelGalleryCount: madinahEntry ? madinahEntry.hotelGalleryCount : 0,
     madinahGoogleMapsUrl: madinahEntry?.googleMapsUrl ?? null,
     orSimilar: params.orSimilar,
+    makkahOrSimilar: params.makkahOrSimilar ?? false,
+    madinahOrSimilar: params.madinahOrSimilar ?? false,
+    ...(params.stays && params.stays.length > 0 ? { stays: params.stays } : {}),
+    ...(params.seatsRemaining !== undefined
+      ? { seatsRemaining: params.seatsRemaining }
+      : {}),
+    ...(params.includesVisa !== undefined
+      ? { includesVisa: params.includesVisa }
+      : {}),
+    ...(params.includesTransport !== undefined
+      ? { includesTransport: params.includesTransport }
+      : {}),
+    ...(params.includesZiyarat !== undefined
+      ? { includesZiyarat: params.includesZiyarat }
+      : {}),
+    ...(params.giftedInclusions !== undefined
+      ? { giftedInclusions: params.giftedInclusions }
+      : {}),
+    ...(params.mealIncluded !== undefined
+      ? { mealIncluded: params.mealIncluded }
+      : {}),
+    ...(params.baggageAllowance !== undefined
+      ? { baggageAllowance: params.baggageAllowance }
+      : {}),
+    ...(params.roomOccupancyRules
+      ? { roomOccupancyRules: params.roomOccupancyRules }
+      : {}),
+    ...(params.tierWinners && Object.keys(params.tierWinners).length > 0
+      ? { tierWinners: params.tierWinners }
+      : {}),
     sourcePackageId: params.sourcePackageId,
     sourceDepartureId: params.sourceDepartureId,
     sharingPricePkr: params.sharingPricePkr,
@@ -1218,13 +1860,9 @@ export function computeMatrixOptionCommissionDeltaPkr(
   syncPayload: RawSyncPackagePayloadShape | undefined
 ): number {
   if (!supplier) return 0
-  const adapter = supplier.vendorAdapter?.trim().toLowerCase() ?? ""
-  const slug = supplier.slug?.trim().toLowerCase() ?? ""
-  const supportsSupplierCommission =
-    adapter === "upsky_mcp" ||
-    adapter === "jinnah_mcp" ||
-    (!adapter && (slug === "upsky" || slug === "jinnah"))
-  if (!supportsSupplierCommission) {
+  const adapterOrSlug =
+    supplier.vendorAdapter?.trim() || supplier.slug?.trim() || ""
+  if (!supportsSupplierCommission(adapterOrSlug)) {
     return 0
   }
   if (
@@ -1282,6 +1920,17 @@ export function adjustMatrixBedNetPkr(
   return Math.max(0, Math.round(rawNet - commissionDeltaPkr))
 }
 
+interface OptionScopedPackageMeta {
+  seatsRemaining: number
+  includesVisa: boolean
+  includesTransport: boolean
+  includesZiyarat: boolean
+  giftedInclusions: string[]
+  mealIncluded: boolean | null
+  baggageAllowance: string | null
+  roomOccupancyRules: RoomOccupancyRules
+}
+
 function buildOptionFromSyncPayload(
   packageId: string,
   departureId: string | null,
@@ -1294,7 +1943,8 @@ function buildOptionFromSyncPayload(
   fallbackInfantPkr: number,
   hotelsByKey: Map<string, HotelEntry>,
   lookup?: CanonicalHotelLookupMaps,
-  commissionDeltaPkr = 0
+  commissionDeltaPkr = 0,
+  optionMeta?: OptionScopedPackageMeta
 ): InternalMatrixOption | null {
   const rawMakkah =
     rawOpt.makkahHotel && typeof rawOpt.makkahHotel === "object"
@@ -1371,10 +2021,10 @@ function buildOptionFromSyncPayload(
     )
   }
 
-  const orSimilar =
-    rawMakkah.orSimilar === true ||
-    makkahCanonical.orSimilar ||
-    madinahOrSimilar
+  const makkahOrSimilar =
+    rawMakkah.orSimilar === true || makkahCanonical.orSimilar
+  const orSimilar = makkahOrSimilar || madinahOrSimilar
+  const stays = normalizePublicStayLegs(rawOpt.stays)
 
   const netObj =
     rawOpt.trueNetPkr && typeof rawOpt.trueNetPkr === "object"
@@ -1471,6 +2121,17 @@ function buildOptionFromSyncPayload(
     makkahEntry,
     madinahEntry,
     orSimilar,
+    makkahOrSimilar,
+    madinahOrSimilar,
+    stays,
+    seatsRemaining: optionMeta?.seatsRemaining,
+    includesVisa: optionMeta?.includesVisa,
+    includesTransport: optionMeta?.includesTransport,
+    includesZiyarat: optionMeta?.includesZiyarat,
+    giftedInclusions: optionMeta?.giftedInclusions,
+    mealIncluded: optionMeta?.mealIncluded,
+    baggageAllowance: optionMeta?.baggageAllowance,
+    roomOccupancyRules: optionMeta?.roomOccupancyRules,
     sourcePackageId: packageId,
     sourceDepartureId: departureId,
     sharingPricePkr,
@@ -1549,6 +2210,8 @@ const MATRIX_SUPPLIER_SELECT = {
   id: schema.suppliers.id,
   slug: schema.suppliers.slug,
   vendorAdapter: schema.suppliers.vendorAdapter,
+  supplierTier: schema.suppliers.supplierTier,
+  priorityRank: schema.suppliers.priorityRank,
   umrahMarkupMode: schema.suppliers.umrahMarkupMode,
   umrahMarkupValue: schema.suppliers.umrahMarkupValue,
   commissionDeductionPkr: schema.suppliers.commissionDeductionPkr,
@@ -1574,6 +2237,8 @@ const MATRIX_DEPARTURE_SELECT = {
   flightScheduleSummary: schema.groupDepartures.flightScheduleSummary,
   routingNote: schema.groupDepartures.routingNote,
   baggageAllowance: schema.groupDepartures.baggageAllowance,
+  outboundBaggageKg: schema.groupDepartures.outboundBaggageKg,
+  returnBaggageKg: schema.groupDepartures.returnBaggageKg,
 }
 
 const HOME_FEATURED_PACKAGE_SELECT = {
@@ -1616,6 +2281,12 @@ const MATRIX_PACKAGE_SELECT = {
   ...HOME_FEATURED_PACKAGE_SELECT,
   supplierId: schema.groupPackages.supplierId,
   isCuratedInStudio: schema.groupPackages.isCuratedInStudio,
+  visibilityMode: schema.groupPackages.visibilityMode,
+  makkahOrSimilar: schema.groupPackages.makkahOrSimilar,
+  madinahOrSimilar: schema.groupPackages.madinahOrSimilar,
+  stayLegsJson: schema.groupPackages.stayLegsJson,
+  inFlightMealIncluded: schema.groupPackages.inFlightMealIncluded,
+  roomOccupancyRulesJson: schema.groupPackages.roomOccupancyRulesJson,
   netSharingPkr: schema.groupPackages.netSharingPkr,
   netQuintPkr: schema.groupPackages.netQuintPkr,
   netQuadPkr: schema.groupPackages.netQuadPkr,
@@ -1668,6 +2339,8 @@ interface SlimMatrixSupplierRow {
   id: string
   slug?: string | null
   vendorAdapter?: string | null
+  supplierTier?: SupplierTierRankKey | null
+  priorityRank?: number | null
   umrahMarkupMode: MarkupMode
   umrahMarkupValue: number
   commissionDeductionPkr?: number | null
@@ -1693,6 +2366,8 @@ interface SlimMatrixDepartureRow {
   flightScheduleSummary: string | null
   routingNote: string | null
   baggageAllowance: string | null
+  outboundBaggageKg?: number | null
+  returnBaggageKg?: number | null
 }
 
 interface SlimHomePackageRow {
@@ -1734,6 +2409,12 @@ interface SlimHomePackageRow {
 interface SlimMatrixPackageRow extends SlimHomePackageRow {
   supplierId: string | null
   isCuratedInStudio?: boolean
+  visibilityMode?: VisibilityModeKey | null
+  makkahOrSimilar?: boolean | null
+  madinahOrSimilar?: boolean | null
+  stayLegsJson?: unknown
+  inFlightMealIncluded?: boolean | null
+  roomOccupancyRulesJson?: unknown
   netSharingPkr: number | null
   netQuintPkr: number | null
   netQuadPkr: number | null
@@ -1786,6 +2467,55 @@ function buildPackageFlightEntries(params: {
     supplier,
     syncPayload
   )
+  const supplierTier = normalizeSupplierTierRank(supplier?.supplierTier)
+  const priorityRank = normalizeSupplierPriorityRank(supplier?.priorityRank)
+  const visibilityMode = normalizeVisibilityMode(pkg.visibilityMode)
+  const roomOccupancyRules = resolveSafeRoomOccupancyRules(
+    pkg.roomOccupancyRulesJson
+  )
+  const safeGiftedInclusions = sanitizeCardGiftedInclusions(
+    pkg.giftedInclusions,
+    syncPayload?.giftedInclusions
+  )
+  const syncOutboundGlobal =
+    syncPayload?.outboundFlight &&
+    typeof syncPayload.outboundFlight === "object"
+      ? (syncPayload.outboundFlight as RawOutboundFlightShape)
+      : null
+  const syncReturnGlobal =
+    syncPayload?.returnFlight && typeof syncPayload.returnFlight === "object"
+      ? (syncPayload.returnFlight as RawReturnFlightShape)
+      : null
+  const mealIncludedRaw = resolveFlightMealIncludedRaw(
+    syncOutboundGlobal,
+    pkg.inFlightMealIncluded
+  )
+  const leadStays =
+    normalizePublicStayLegs(pkg.stayLegsJson) ??
+    normalizePublicStayLegs(syncPayload?.stays)
+
+  const resolveOptionMetaForDeparture = (
+    dep: SlimMatrixDepartureRow | null
+  ): OptionScopedPackageMeta => ({
+    seatsRemaining: dep
+      ? Math.max(0, dep.totalSeats - dep.bookedSeats)
+      : pkg.packageMode === "land_only"
+        ? 50
+        : 0,
+    includesVisa: pkg.includesVisa,
+    includesTransport: pkg.includesTransport,
+    includesZiyarat: pkg.includesZiyarat,
+    giftedInclusions: safeGiftedInclusions,
+    mealIncluded: mealIncludedRaw,
+    baggageAllowance: resolveAuthoritativeBaggageAllowance({
+      depBaggageAllowance: dep?.baggageAllowance,
+      outboundBaggageKg: dep?.outboundBaggageKg,
+      returnBaggageKg: dep?.returnBaggageKg,
+      syncOutboundBaggage: toTrimmedStringOrNull(syncOutboundGlobal?.baggage),
+      syncReturnBaggage: toTrimmedStringOrNull(syncReturnGlobal?.baggage),
+    }),
+    roomOccupancyRules,
+  })
 
   const multiOpts = parseMultiHotelOptionsJsonb(pkg.multiHotelOptions)
   const hasManualMultiOptions = multiOpts.length > 0
@@ -1918,7 +2648,8 @@ function buildPackageFlightEntries(params: {
       depOverride?.doublePriceOverridePkr ?? pkg.doublePricePkr
     )
     const childWithoutBedPricePkr = toNonNegInt(pkg.childWithoutBedPricePkr)
-    const infantPricePkr = toNonNegInt(pkg.infantPricePkr)
+    const infantPricePkr = resolveLeadPackageInfantPricePkr(pkg)
+    const optionMeta = resolveOptionMetaForDeparture(depOverride ?? null)
 
     const { lowestPositivePricePkr, lowestPositiveRoomType } =
       computeLowestOptionPrice({
@@ -1930,12 +2661,18 @@ function buildPackageFlightEntries(params: {
       })
 
     const leadCode = buildOptionCode(pkg.id, pkg.vendorExternalRef ?? "base")
-    const leadOrSimilar = Boolean(
-      syncMakkah?.orSimilar === true ||
-        syncMadinah?.orSimilar === true ||
-        makkahCanonical.orSimilar ||
-        madinahCanonical?.orSimilar
+    const leadMakkahOrSimilar = Boolean(
+      pkg.makkahOrSimilar === true ||
+        syncMakkah?.orSimilar === true ||
+        makkahCanonical.orSimilar
     )
+    const leadMadinahOrSimilar = Boolean(
+      madinahEntry &&
+        (pkg.madinahOrSimilar === true ||
+          syncMadinah?.orSimilar === true ||
+          madinahCanonical?.orSimilar)
+    )
+    const leadOrSimilar = leadMakkahOrSimilar || leadMadinahOrSimilar
     result.push({
       publicDto: buildHydratedPublicOptionDto({
         optionCode: leadCode,
@@ -1947,6 +2684,17 @@ function buildPackageFlightEntries(params: {
         makkahEntry,
         madinahEntry,
         orSimilar: leadOrSimilar,
+        makkahOrSimilar: leadMakkahOrSimilar,
+        madinahOrSimilar: leadMadinahOrSimilar,
+        stays: leadStays,
+        seatsRemaining: optionMeta.seatsRemaining,
+        includesVisa: optionMeta.includesVisa,
+        includesTransport: optionMeta.includesTransport,
+        includesZiyarat: optionMeta.includesZiyarat,
+        giftedInclusions: optionMeta.giftedInclusions,
+        mealIncluded: optionMeta.mealIncluded,
+        baggageAllowance: optionMeta.baggageAllowance,
+        roomOccupancyRules: optionMeta.roomOccupancyRules,
         sourcePackageId: pkg.id,
         sourceDepartureId: depId,
         sharingPricePkr,
@@ -2065,6 +2813,16 @@ function buildPackageFlightEntries(params: {
           makkahDistanceLabel: opt.makkahDistance || undefined,
           madinahDistanceLabel: opt.madinahDistance || null,
           orSimilar: Boolean(mCanonical.orSimilar || dCanonical?.orSimilar),
+          makkahOrSimilar: Boolean(mCanonical.orSimilar),
+          madinahOrSimilar: Boolean(dCanonical?.orSimilar),
+          seatsRemaining: optionMeta.seatsRemaining,
+          includesVisa: optionMeta.includesVisa,
+          includesTransport: optionMeta.includesTransport,
+          includesZiyarat: optionMeta.includesZiyarat,
+          giftedInclusions: optionMeta.giftedInclusions,
+          mealIncluded: optionMeta.mealIncluded,
+          baggageAllowance: optionMeta.baggageAllowance,
+          roomOccupancyRules: optionMeta.roomOccupancyRules,
           sourcePackageId: pkg.id,
           sourceDepartureId: depId,
           sharingPricePkr: optSharing,
@@ -2108,21 +2866,23 @@ function buildPackageFlightEntries(params: {
   if (rawSyncOptions) {
     const built: InternalMatrixOption[] = []
     const seenCodes = new Set<string>()
-    const initialDepId = pkgDepartures[0]?.id ?? null
+    const initialDep = pkgDepartures[0] ?? null
+    const initialOptionMeta = resolveOptionMetaForDeparture(initialDep)
     for (let i = 0; i < rawSyncOptions.length; i += 1) {
       const parsedOpt = buildOptionFromSyncPayload(
         pkg.id,
-        initialDepId,
+        initialDep?.id ?? null,
         i,
         rawSyncOptions[i]!,
         pkg.makkahNights,
         pkg.madinahNights,
         markupMode,
         markupValue,
-        toNonNegInt(pkg.infantPricePkr),
+        0,
         hotelsByKey,
         lookup,
-        commissionDeltaPkr
+        commissionDeltaPkr,
+        initialOptionMeta
       )
       if (!parsedOpt || seenCodes.has(parsedOpt.publicDto.optionCode)) {
         continue
@@ -2137,10 +2897,6 @@ function buildPackageFlightEntries(params: {
 
   const entries: InternalFlightEntry[] = []
   const isCurated = Boolean(pkg.isCuratedInStudio) || !pkg.vendorExternalRef
-  const safeGiftedInclusions = sanitizeCardGiftedInclusions(
-    pkg.giftedInclusions,
-    syncPayload?.giftedInclusions
-  )
 
   const buildEntry = (
     dep: SlimMatrixDepartureRow | null,
@@ -2282,15 +3038,33 @@ function buildPackageFlightEntries(params: {
     const returnDate =
       dep?.returnDate ?? toTrimmedStringOrNull(syncReturn?.departureDate)
 
+    const airlineIataCodeResolved =
+      airline?.iataCode ??
+      (pkg.packageMode === "land_only"
+        ? null
+        : toTrimmedStringOrNull(syncPayload?.airlineIataCode))
     const canonicalFlightKey = computeCanonicalFlightKey({
       packageMode: pkg.packageMode,
       gatewayCode,
+      arrivalAirportCode,
       outboundDate,
       returnDate,
+      airlineIataCode: airlineIataCodeResolved,
       outboundFlightNumber,
       returnFlightNumber,
-      durationDays: pkg.durationDays,
     })
+    const baggageAllowance = resolveAuthoritativeBaggageAllowance({
+      depBaggageAllowance: dep?.baggageAllowance,
+      outboundBaggageKg: dep?.outboundBaggageKg,
+      returnBaggageKg: dep?.returnBaggageKg,
+      syncOutboundBaggage: toTrimmedStringOrNull(syncOutbound?.baggage),
+      syncReturnBaggage: toTrimmedStringOrNull(syncReturn?.baggage),
+    })
+    const entryMealIncludedRaw = resolveFlightMealIncludedRaw(
+      syncOutbound,
+      pkg.inFlightMealIncluded
+    )
+    const defaultLowestNetPkr = computeLowestOptionNetPkr(entryOptions)
 
     entries.push({
       cardBase: {
@@ -2310,11 +3084,7 @@ function buildPackageFlightEntries(params: {
         returnAirportCode,
         sectorSummary,
         airlineName: airline?.name ?? safeFallbackAirlineName,
-        airlineIataCode:
-          airline?.iataCode ??
-          (pkg.packageMode === "land_only"
-            ? null
-            : toTrimmedStringOrNull(syncPayload?.airlineIataCode)),
+        airlineIataCode: airlineIataCodeResolved,
         airlineLogoUrl: airline?.logoUrl ?? null,
         outboundFlightNumber,
         outboundDate,
@@ -2327,11 +3097,8 @@ function buildPackageFlightEntries(params: {
         returnDepartureTime,
         returnArrivalTime,
         returnArrivesNextDay: syncReturn?.arrivesNextDay === true,
-        baggageAllowance:
-          dep?.baggageAllowance ??
-          toTrimmedStringOrNull(syncOutbound?.baggage) ??
-          toTrimmedStringOrNull(syncReturn?.baggage),
-        mealIncluded: syncOutbound?.mealIncluded === true,
+        baggageAllowance,
+        mealIncluded: entryMealIncludedRaw === true,
         isDirect:
           syncOutbound?.isDirect !== undefined
             ? syncOutbound.isDirect === true
@@ -2346,15 +3113,21 @@ function buildPackageFlightEntries(params: {
         ...(canonicalFlightKey ? { canonicalFlightKey } : {}),
         contributingPackageIds: [pkg.id],
         totalOptionsCount: entryOptions.length,
-        infantPricePkr: toNonNegInt(pkg.infantPricePkr),
+        infantPricePkr: resolveLeadPackageInfantPricePkr(pkg),
         isFeatured: pkg.isFeatured,
       },
       supplierId: pkg.supplierId ?? null,
+      supplierTier,
+      priorityRank,
+      visibilityMode,
+      roomOccupancyRules,
+      mealIncludedRaw: entryMealIncludedRaw,
       airlineId: pkg.airlineId ?? null,
       departureCityId: dep?.departureCityId ?? null,
       isCurated,
       sortOrder: pkg.sortOrder,
       defaultLowestPkr,
+      defaultLowestNetPkr,
       options: entryOptions,
       optionByCode,
     })
@@ -2363,12 +3136,19 @@ function buildPackageFlightEntries(params: {
   if (pkgDepartures.length > 0) {
     for (let dIdx = 0; dIdx < pkgDepartures.length; dIdx += 1) {
       const dep = pkgDepartures[dIdx]!
+      const depMeta = resolveOptionMetaForDeparture(dep)
       const entryOptions = sharedSyncMatrixOptions
         ? dIdx === 0
           ? sharedSyncMatrixOptions
           : sharedSyncMatrixOptions.map((o) => ({
               ...o,
-              publicDto: { ...o.publicDto, sourceDepartureId: dep.id },
+              publicDto: {
+                ...o.publicDto,
+                sourceDepartureId: dep.id,
+                seatsRemaining: depMeta.seatsRemaining,
+                mealIncluded: depMeta.mealIncluded,
+                baggageAllowance: depMeta.baggageAllowance,
+              },
             }))
         : buildLeadAndManualOptions(dep)
       buildEntry(dep, entryOptions)
@@ -2417,6 +3197,18 @@ function materializeBoardOptionDto(
     makkahEntry: makkah,
     madinahEntry: madinah,
     orSimilar: opt.orSimilar,
+    makkahOrSimilar: opt.makkahOrSimilar,
+    madinahOrSimilar: opt.madinahOrSimilar,
+    stays: opt.stays,
+    seatsRemaining: opt.seatsRemaining,
+    includesVisa: opt.includesVisa,
+    includesTransport: opt.includesTransport,
+    includesZiyarat: opt.includesZiyarat,
+    giftedInclusions: opt.giftedInclusions,
+    mealIncluded: opt.mealIncluded,
+    baggageAllowance: opt.baggageAllowance,
+    roomOccupancyRules: opt.roomOccupancyRules,
+    tierWinners: opt.tierWinners,
     sourcePackageId: opt.packageId,
     sourceDepartureId: opt.departureId,
     sharingPricePkr: opt.sharingPricePkr,
@@ -2511,6 +3303,7 @@ function buildBoardOptionsFromCompactSync(params: {
   hotelsByKey: Map<string, HotelEntry>
   lookup?: CanonicalHotelLookupMaps
   commissionDeltaPkr?: number
+  optionMeta: OptionScopedPackageMeta
 }): { options: BoardMatrixOption[]; totalDeclaredCount: number } | null {
   const {
     packageId,
@@ -2524,6 +3317,7 @@ function buildBoardOptionsFromCompactSync(params: {
     hotelsByKey,
     lookup,
     commissionDeltaPkr = 0,
+    optionMeta,
   } = params
 
   if (
@@ -2558,6 +3352,9 @@ function buildBoardOptionsFromCompactSync(params: {
           : null
       const isShuttle = tuple[3] === 1
       const road = typeof tuple[4] === "string" ? tuple[4].trim() || null : null
+      const explicitOrSimilar = tuple[5] === 1
+      const rawGoogleMapsUrl =
+        typeof tuple[6] === "string" ? tuple[6].trim() || null : null
       const canonical = getMemoizedCanonicalHotel(
         city,
         name,
@@ -2572,10 +3369,14 @@ function buildBoardOptionsFromCompactSync(params: {
           distanceMeters,
           road,
           isShuttle,
+          rawGoogleMapsUrl,
         },
         lookup
       )
-      const wrapped = { entry, orSimilar: canonical.orSimilar }
+      const wrapped = {
+        entry,
+        orSimilar: explicitOrSimilar || canonical.orSimilar,
+      }
       targetMap.set(idx, wrapped)
       return wrapped
     }
@@ -2597,28 +3398,48 @@ function buildBoardOptionsFromCompactSync(params: {
       if (seenRefs.has(rawRef)) continue
       seenRefs.add(rawRef)
 
+      const netSharingPkr = adjustMatrixBedNetPkr(
+        toPositiveIntOrNull(tuple[5]),
+        commissionDeltaPkr
+      )
+      const netQuintPkr = adjustMatrixBedNetPkr(
+        toPositiveIntOrNull(tuple[6]),
+        commissionDeltaPkr
+      )
+      const netQuadPkr = adjustMatrixBedNetPkr(
+        toPositiveIntOrNull(tuple[7]),
+        commissionDeltaPkr
+      )
+      const netTriplePkr = adjustMatrixBedNetPkr(
+        toPositiveIntOrNull(tuple[8]),
+        commissionDeltaPkr
+      )
+      const netDoublePkr = adjustMatrixBedNetPkr(
+        toPositiveIntOrNull(tuple[9]),
+        commissionDeltaPkr
+      )
       const sharingPricePkr = computeVendorRetailPricePkr(
-        adjustMatrixBedNetPkr(toPositiveIntOrNull(tuple[5]), commissionDeltaPkr),
+        netSharingPkr,
         markupMode,
         markupValue
       )
       const quintPricePkr = computeVendorRetailPricePkr(
-        adjustMatrixBedNetPkr(toPositiveIntOrNull(tuple[6]), commissionDeltaPkr),
+        netQuintPkr,
         markupMode,
         markupValue
       )
       const quadPricePkr = computeVendorRetailPricePkr(
-        adjustMatrixBedNetPkr(toPositiveIntOrNull(tuple[7]), commissionDeltaPkr),
+        netQuadPkr,
         markupMode,
         markupValue
       )
       const triplePricePkr = computeVendorRetailPricePkr(
-        adjustMatrixBedNetPkr(toPositiveIntOrNull(tuple[8]), commissionDeltaPkr),
+        netTriplePkr,
         markupMode,
         markupValue
       )
       const doublePricePkr = computeVendorRetailPricePkr(
-        adjustMatrixBedNetPkr(toPositiveIntOrNull(tuple[9]), commissionDeltaPkr),
+        netDoublePkr,
         markupMode,
         markupValue
       )
@@ -2645,6 +3466,9 @@ function buildBoardOptionsFromCompactSync(params: {
           triplePricePkr,
           doublePricePkr,
         })
+      const stays = normalizePublicStayLegs(tuple[13])
+      const makkahOrSimilar = makkahResolved.orSimilar
+      const madinahOrSimilar = Boolean(madinahResolved?.orSimilar)
 
       built.push({
         packageId,
@@ -2660,9 +3484,23 @@ function buildBoardOptionsFromCompactSync(params: {
           typeof tuple[4] === "number" && tuple[4] >= 0
             ? Math.round(tuple[4])
             : fallbackMadinahNights,
-        orSimilar: Boolean(
-          makkahResolved.orSimilar || madinahResolved?.orSimilar
-        ),
+        orSimilar: makkahOrSimilar || madinahOrSimilar,
+        makkahOrSimilar,
+        madinahOrSimilar,
+        ...(stays ? { stays } : {}),
+        seatsRemaining: optionMeta.seatsRemaining,
+        includesVisa: optionMeta.includesVisa,
+        includesTransport: optionMeta.includesTransport,
+        includesZiyarat: optionMeta.includesZiyarat,
+        giftedInclusions: optionMeta.giftedInclusions,
+        mealIncluded: optionMeta.mealIncluded,
+        baggageAllowance: optionMeta.baggageAllowance,
+        roomOccupancyRules: optionMeta.roomOccupancyRules,
+        netSharingPkr,
+        netQuintPkr,
+        netQuadPkr,
+        netTriplePkr,
+        netDoublePkr,
         sharingPricePkr,
         quintPricePkr,
         quadPricePkr,
@@ -2767,43 +3605,48 @@ function buildBoardOptionsFromCompactSync(params: {
         : null
 
     const netObj = rawOpt.trueNetPkr
+    const netSharingPkr = adjustMatrixBedNetPkr(
+      toPositiveIntOrNull(netObj.sharing),
+      commissionDeltaPkr
+    )
+    const netQuintPkr = adjustMatrixBedNetPkr(
+      toPositiveIntOrNull(netObj.quint),
+      commissionDeltaPkr
+    )
+    const netQuadPkr = adjustMatrixBedNetPkr(
+      toPositiveIntOrNull(netObj.quad),
+      commissionDeltaPkr
+    )
+    const netTriplePkr = adjustMatrixBedNetPkr(
+      toPositiveIntOrNull(netObj.triple),
+      commissionDeltaPkr
+    )
+    const netDoublePkr = adjustMatrixBedNetPkr(
+      toPositiveIntOrNull(netObj.double),
+      commissionDeltaPkr
+    )
     const sharingPricePkr = computeVendorRetailPricePkr(
-      adjustMatrixBedNetPkr(
-        toPositiveIntOrNull(netObj.sharing),
-        commissionDeltaPkr
-      ),
+      netSharingPkr,
       markupMode,
       markupValue
     )
     const quintPricePkr = computeVendorRetailPricePkr(
-      adjustMatrixBedNetPkr(
-        toPositiveIntOrNull(netObj.quint),
-        commissionDeltaPkr
-      ),
+      netQuintPkr,
       markupMode,
       markupValue
     )
     const quadPricePkr = computeVendorRetailPricePkr(
-      adjustMatrixBedNetPkr(
-        toPositiveIntOrNull(netObj.quad),
-        commissionDeltaPkr
-      ),
+      netQuadPkr,
       markupMode,
       markupValue
     )
     const triplePricePkr = computeVendorRetailPricePkr(
-      adjustMatrixBedNetPkr(
-        toPositiveIntOrNull(netObj.triple),
-        commissionDeltaPkr
-      ),
+      netTriplePkr,
       markupMode,
       markupValue
     )
     const doublePricePkr = computeVendorRetailPricePkr(
-      adjustMatrixBedNetPkr(
-        toPositiveIntOrNull(netObj.double),
-        commissionDeltaPkr
-      ),
+      netDoublePkr,
       markupMode,
       markupValue
     )
@@ -2826,6 +3669,13 @@ function buildBoardOptionsFromCompactSync(params: {
         triplePricePkr,
         doublePricePkr,
       })
+    const stays = normalizePublicStayLegs(rawOpt.stays)
+    const makkahOrSimilar = Boolean(
+      rawMakkah.orSimilar === true || mCanonical.orSimilar
+    )
+    const madinahOrSimilar = Boolean(
+      rawMadinah && (rawMadinah.orSimilar === true || dCanonical?.orSimilar)
+    )
 
     built.push({
       packageId,
@@ -2841,12 +3691,23 @@ function buildBoardOptionsFromCompactSync(params: {
         typeof rawOpt.madinahNights === "number" && rawOpt.madinahNights >= 0
           ? Math.round(rawOpt.madinahNights)
           : fallbackMadinahNights,
-      orSimilar: Boolean(
-        rawMakkah.orSimilar === true ||
-          rawMadinah?.orSimilar === true ||
-          mCanonical.orSimilar ||
-          dCanonical?.orSimilar
-      ),
+      orSimilar: makkahOrSimilar || madinahOrSimilar,
+      makkahOrSimilar,
+      madinahOrSimilar,
+      ...(stays ? { stays } : {}),
+      seatsRemaining: optionMeta.seatsRemaining,
+      includesVisa: optionMeta.includesVisa,
+      includesTransport: optionMeta.includesTransport,
+      includesZiyarat: optionMeta.includesZiyarat,
+      giftedInclusions: optionMeta.giftedInclusions,
+      mealIncluded: optionMeta.mealIncluded,
+      baggageAllowance: optionMeta.baggageAllowance,
+      roomOccupancyRules: optionMeta.roomOccupancyRules,
+      netSharingPkr,
+      netQuintPkr,
+      netQuadPkr,
+      netTriplePkr,
+      netDoublePkr,
       sharingPricePkr,
       quintPricePkr,
       quadPricePkr,
@@ -2967,6 +3828,55 @@ function buildBoardPackageFlightEntries(params: {
     supplier,
     syncPayload
   )
+  const supplierTier = normalizeSupplierTierRank(supplier?.supplierTier)
+  const priorityRank = normalizeSupplierPriorityRank(supplier?.priorityRank)
+  const visibilityMode = normalizeVisibilityMode(pkg.visibilityMode)
+  const roomOccupancyRules = resolveSafeRoomOccupancyRules(
+    pkg.roomOccupancyRulesJson
+  )
+  const safeGiftedInclusions = sanitizeCardGiftedInclusions(
+    pkg.giftedInclusions,
+    syncPayload?.giftedInclusions
+  )
+  const syncOutboundGlobal =
+    syncPayload?.outboundFlight &&
+    typeof syncPayload.outboundFlight === "object"
+      ? (syncPayload.outboundFlight as RawOutboundFlightShape)
+      : null
+  const syncReturnGlobal =
+    syncPayload?.returnFlight && typeof syncPayload.returnFlight === "object"
+      ? (syncPayload.returnFlight as RawReturnFlightShape)
+      : null
+  const mealIncludedRaw = resolveFlightMealIncludedRaw(
+    syncOutboundGlobal,
+    pkg.inFlightMealIncluded
+  )
+  const leadStays =
+    normalizePublicStayLegs(pkg.stayLegsJson) ??
+    normalizePublicStayLegs(syncPayload?.stays)
+
+  const resolveOptionMetaForDeparture = (
+    dep: SlimMatrixDepartureRow | null
+  ): OptionScopedPackageMeta => ({
+    seatsRemaining: dep
+      ? Math.max(0, dep.totalSeats - dep.bookedSeats)
+      : pkg.packageMode === "land_only"
+        ? 50
+        : 0,
+    includesVisa: pkg.includesVisa,
+    includesTransport: pkg.includesTransport,
+    includesZiyarat: pkg.includesZiyarat,
+    giftedInclusions: safeGiftedInclusions,
+    mealIncluded: mealIncludedRaw,
+    baggageAllowance: resolveAuthoritativeBaggageAllowance({
+      depBaggageAllowance: dep?.baggageAllowance,
+      outboundBaggageKg: dep?.outboundBaggageKg,
+      returnBaggageKg: dep?.returnBaggageKg,
+      syncOutboundBaggage: toTrimmedStringOrNull(syncOutboundGlobal?.baggage),
+      syncReturnBaggage: toTrimmedStringOrNull(syncReturnGlobal?.baggage),
+    }),
+    roomOccupancyRules,
+  })
 
   const multiOpts = parseMultiHotelOptionsJsonb(pkg.multiHotelOptions)
   const hasManualMultiOptions = multiOpts.length > 0
@@ -2981,10 +3891,11 @@ function buildBoardPackageFlightEntries(params: {
           fallbackMadinahNights: pkg.madinahNights,
           markupMode,
           markupValue,
-          fallbackInfantPkr: toNonNegInt(pkg.infantPricePkr),
+          fallbackInfantPkr: 0,
           hotelsByKey,
           lookup,
           commissionDeltaPkr,
+          optionMeta: resolveOptionMetaForDeparture(pkgDepartures[0] ?? null),
         })
       : null
 
@@ -3107,7 +4018,8 @@ function buildBoardPackageFlightEntries(params: {
       depOverride?.doublePriceOverridePkr ?? pkg.doublePricePkr
     )
     const childWithoutBedPricePkr = toNonNegInt(pkg.childWithoutBedPricePkr)
-    const infantPricePkr = toNonNegInt(pkg.infantPricePkr)
+    const infantPricePkr = resolveLeadPackageInfantPricePkr(pkg)
+    const optionMeta = resolveOptionMetaForDeparture(depOverride ?? null)
 
     const { lowestPositivePricePkr, lowestPositiveRoomType } =
       computeLowestOptionPrice({
@@ -3118,6 +4030,18 @@ function buildBoardPackageFlightEntries(params: {
         doublePricePkr,
       })
 
+    const leadMakkahOrSimilar = Boolean(
+      pkg.makkahOrSimilar === true ||
+        syncMakkah?.orSimilar === true ||
+        makkahCanonical.orSimilar
+    )
+    const leadMadinahOrSimilar = Boolean(
+      madinahEntry &&
+        (pkg.madinahOrSimilar === true ||
+          syncMadinah?.orSimilar === true ||
+          madinahCanonical?.orSimilar)
+    )
+
     result.push({
       packageId: pkg.id,
       departureId: depId,
@@ -3126,12 +4050,23 @@ function buildBoardPackageFlightEntries(params: {
       madinah: madinahEntry,
       makkahNights: pkg.makkahNights,
       madinahNights: pkg.madinahNights,
-      orSimilar: Boolean(
-        syncMakkah?.orSimilar === true ||
-          syncMadinah?.orSimilar === true ||
-          makkahCanonical.orSimilar ||
-          madinahCanonical?.orSimilar
-      ),
+      orSimilar: leadMakkahOrSimilar || leadMadinahOrSimilar,
+      makkahOrSimilar: leadMakkahOrSimilar,
+      madinahOrSimilar: leadMadinahOrSimilar,
+      ...(leadStays ? { stays: leadStays } : {}),
+      seatsRemaining: optionMeta.seatsRemaining,
+      includesVisa: optionMeta.includesVisa,
+      includesTransport: optionMeta.includesTransport,
+      includesZiyarat: optionMeta.includesZiyarat,
+      giftedInclusions: optionMeta.giftedInclusions,
+      mealIncluded: optionMeta.mealIncluded,
+      baggageAllowance: optionMeta.baggageAllowance,
+      roomOccupancyRules: optionMeta.roomOccupancyRules,
+      netSharingPkr: pkg.netSharingPkr ?? null,
+      netQuintPkr: pkg.netQuintPkr ?? null,
+      netQuadPkr: pkg.netQuadPkr ?? null,
+      netTriplePkr: pkg.netTriplePkr ?? null,
+      netDoublePkr: pkg.netDoublePkr ?? null,
       sharingPricePkr,
       quintPricePkr,
       quadPricePkr,
@@ -3223,6 +4158,21 @@ function buildBoardPackageFlightEntries(params: {
         makkahNights: pkg.makkahNights,
         madinahNights: pkg.madinahNights,
         orSimilar: Boolean(mCanonical.orSimilar || dCanonical?.orSimilar),
+        makkahOrSimilar: Boolean(mCanonical.orSimilar),
+        madinahOrSimilar: Boolean(dCanonical?.orSimilar),
+        seatsRemaining: optionMeta.seatsRemaining,
+        includesVisa: optionMeta.includesVisa,
+        includesTransport: optionMeta.includesTransport,
+        includesZiyarat: optionMeta.includesZiyarat,
+        giftedInclusions: optionMeta.giftedInclusions,
+        mealIncluded: optionMeta.mealIncluded,
+        baggageAllowance: optionMeta.baggageAllowance,
+        roomOccupancyRules: optionMeta.roomOccupancyRules,
+        netSharingPkr: opt.netSharingPkr ?? null,
+        netQuintPkr: opt.netQuintPkr ?? null,
+        netQuadPkr: opt.netQuadPkr ?? null,
+        netTriplePkr: opt.netTriplePkr ?? null,
+        netDoublePkr: opt.netDoublePkr ?? null,
         sharingPricePkr: optSharing,
         quintPricePkr: optQuint,
         quadPricePkr: optQuad,
@@ -3240,10 +4190,6 @@ function buildBoardPackageFlightEntries(params: {
 
   const entries: BoardFlightEntry[] = []
   const isCurated = Boolean(pkg.isCuratedInStudio) || !pkg.vendorExternalRef
-  const safeGiftedInclusions = sanitizeCardGiftedInclusions(
-    pkg.giftedInclusions,
-    syncPayload?.giftedInclusions
-  )
 
   const buildEntry = (
     dep: SlimMatrixDepartureRow | null,
@@ -3333,15 +4279,33 @@ function buildBoardPackageFlightEntries(params: {
       toTrimmedStringOrNull(syncReturn?.flightNumber)
     const returnDate = dep?.returnDate ?? null
 
+    const airlineIataCodeResolved =
+      airline?.iataCode ??
+      (pkg.packageMode === "land_only"
+        ? null
+        : toTrimmedStringOrNull(syncPayload?.airlineIataCode))
     const canonicalFlightKey = computeCanonicalFlightKey({
       packageMode: pkg.packageMode,
       gatewayCode,
+      arrivalAirportCode,
       outboundDate,
       returnDate,
+      airlineIataCode: airlineIataCodeResolved,
       outboundFlightNumber,
       returnFlightNumber,
-      durationDays: pkg.durationDays,
     })
+    const baggageAllowance = resolveAuthoritativeBaggageAllowance({
+      depBaggageAllowance: dep?.baggageAllowance,
+      outboundBaggageKg: dep?.outboundBaggageKg,
+      returnBaggageKg: dep?.returnBaggageKg,
+      syncOutboundBaggage: toTrimmedStringOrNull(syncOutbound?.baggage),
+      syncReturnBaggage: toTrimmedStringOrNull(syncReturn?.baggage),
+    })
+    const entryMealIncludedRaw = resolveFlightMealIncludedRaw(
+      syncOutbound,
+      pkg.inFlightMealIncluded
+    )
+    const defaultLowestNetPkr = computeLowestOptionNetPkr(entryOptions)
 
     const summary = summarizeBoardOptionsMetrics(entryOptions)
     const totalOptionsCount = Math.max(
@@ -3367,11 +4331,7 @@ function buildBoardPackageFlightEntries(params: {
         returnAirportCode,
         sectorSummary,
         airlineName: airline?.name ?? safeFallbackAirlineName,
-        airlineIataCode:
-          airline?.iataCode ??
-          (pkg.packageMode === "land_only"
-            ? null
-            : toTrimmedStringOrNull(syncPayload?.airlineIataCode)),
+        airlineIataCode: airlineIataCodeResolved,
         airlineLogoUrl: airline?.logoUrl ?? null,
         outboundFlightNumber,
         outboundDate,
@@ -3384,11 +4344,8 @@ function buildBoardPackageFlightEntries(params: {
         returnDepartureTime,
         returnArrivalTime,
         returnArrivesNextDay: syncReturn?.arrivesNextDay === true,
-        baggageAllowance:
-          dep?.baggageAllowance ??
-          toTrimmedStringOrNull(syncOutbound?.baggage) ??
-          toTrimmedStringOrNull(syncReturn?.baggage),
-        mealIncluded: syncOutbound?.mealIncluded === true,
+        baggageAllowance,
+        mealIncluded: entryMealIncludedRaw === true,
         isDirect:
           syncOutbound?.isDirect !== undefined
             ? syncOutbound.isDirect === true
@@ -3403,14 +4360,20 @@ function buildBoardPackageFlightEntries(params: {
         ...(canonicalFlightKey ? { canonicalFlightKey } : {}),
         contributingPackageIds: [pkg.id],
         totalOptionsCount,
-        infantPricePkr: toNonNegInt(pkg.infantPricePkr),
+        infantPricePkr: resolveLeadPackageInfantPricePkr(pkg),
         isFeatured: pkg.isFeatured,
       },
       supplierId: pkg.supplierId ?? null,
+      supplierTier,
+      priorityRank,
+      visibilityMode,
+      roomOccupancyRules,
+      mealIncludedRaw: entryMealIncludedRaw,
       airlineId: pkg.airlineId ?? null,
       departureCityId: dep?.departureCityId ?? null,
       isCurated,
       sortOrder: pkg.sortOrder,
+      defaultLowestNetPkr,
       options: entryOptions,
       ...summary,
     })
@@ -3420,12 +4383,16 @@ function buildBoardPackageFlightEntries(params: {
     for (let dIdx = 0; dIdx < pkgDepartures.length; dIdx += 1) {
       const dep = pkgDepartures[dIdx]!
       if (syncBoardOptions) {
+        const depMeta = resolveOptionMetaForDeparture(dep)
         const depOpts =
           dIdx === 0
             ? syncBoardOptions.options
             : syncBoardOptions.options.map((o) => ({
                 ...o,
                 departureId: dep.id,
+                seatsRemaining: depMeta.seatsRemaining,
+                mealIncluded: depMeta.mealIncluded,
+                baggageAllowance: depMeta.baggageAllowance,
               }))
         buildEntry(dep, depOpts, syncBoardOptions.totalDeclaredCount)
       } else {
@@ -3456,17 +4423,23 @@ function deduplicateCanonicalBoardFlights(
   contributingPkgIdsByPkgAndKey: Map<string, string[]>
   contributingPkgIdsBySlug: Map<string, string[]>
 } {
+  // Fold "ANY" return-flight keys into a unique matching concrete-return cluster (`EC-072`)
+  const clusterMap = buildCanonicalFlightClusterMap(
+    rawFlights.map((e) => e.cardBase.canonicalFlightKey)
+  )
+
   const groupByKey = new Map<string, BoardFlightEntry[]>()
   const orderedItems: Array<
     { kind: "single"; entry: BoardFlightEntry } | { kind: "group"; key: string }
   > = []
 
   for (const entry of rawFlights) {
-    const key = entry.cardBase.canonicalFlightKey
-    if (!key) {
+    const rawKey = entry.cardBase.canonicalFlightKey
+    if (!rawKey) {
       orderedItems.push({ kind: "single", entry })
       continue
     }
+    const key = clusterMap.get(rawKey) ?? rawKey
     const existing = groupByKey.get(key)
     if (!existing) {
       groupByKey.set(key, [entry])
@@ -3510,6 +4483,8 @@ function deduplicateCanonicalBoardFlights(
       const single = item.entry
       const pkgIds = [single.cardBase.packageId]
       single.cardBase.contributingPackageIds = pkgIds
+      single.cardBase.hasOptionScopedGiftedInclusions =
+        computeHasOptionScopedGiftedInclusions(single.options)
       flights.push(single)
       registerContributors(
         [single],
@@ -3519,121 +4494,120 @@ function deduplicateCanonicalBoardFlights(
       continue
     }
 
-    const group = groupByKey.get(item.key)!
-    if (group.length === 1) {
-      const single = group[0]!
+    const fullGroup = groupByKey.get(item.key)!
+    if (fullGroup.length === 1) {
+      const single = fullGroup[0]!
       const pkgIds = [single.cardBase.packageId]
       single.cardBase.contributingPackageIds = pkgIds
+      single.cardBase.canonicalFlightKey = item.key
+      single.cardBase.hasOptionScopedGiftedInclusions =
+        computeHasOptionScopedGiftedInclusions(single.options)
       flights.push(single)
       registerContributors([single], item.key, pkgIds)
       continue
     }
 
-    const sortedPrimary = [...group].sort((a, b) => {
-      const aSoldOut =
-        a.cardBase.departureStatus === "sold_out" ||
-        a.cardBase.seatsRemaining <= 0
-      const bSoldOut =
-        b.cardBase.departureStatus === "sold_out" ||
-        b.cardBase.seatsRemaining <= 0
-      if (aSoldOut !== bSoldOut) return aSoldOut ? 1 : -1
-
-      const pa = a.defaultLowestPkr ?? Number.MAX_SAFE_INTEGER
-      const pb = b.defaultLowestPkr ?? Number.MAX_SAFE_INTEGER
-      if (pa !== pb) return pa - pb
-
-      if (a.isCurated !== b.isCurated) return a.isCurated ? -1 : 1
-      if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder
-      return a.cardBase.packageId.localeCompare(b.cardBase.packageId)
-    })
-
+    const group = filterActiveStandbyMembers(fullGroup)
+    const sortedPrimary = [...group].sort(compareFlightEntriesPrimary)
     const primary = sortedPrimary[0]!
-    const seatsRemaining = Math.max(
-      ...group.map((e) => Math.max(0, e.cardBase.seatsRemaining))
-    )
-    const totalSeats = Math.max(
-      seatsRemaining,
-      ...group.map((e) => Math.max(0, e.cardBase.totalSeats))
-    )
-    const departureStatus = resolveMergedDepartureStatus(
-      group.map((e) => ({
-        status: e.cardBase.departureStatus,
-        seatsRemaining: e.cardBase.seatsRemaining,
-      })),
-      seatsRemaining,
-      totalSeats
-    )
 
-    const winnersByPairKey = new Map<
+    const candidatesByPairKey = new Map<
       string,
-      {
-        option: BoardMatrixOption
-        soldOut: boolean
-        comparePrice: number
-        isCurated: boolean
-      }
+      TierMergeCandidate<BoardMatrixOption>[]
     >()
 
     for (const member of group) {
-      const memberSoldOut =
-        member.cardBase.departureStatus === "sold_out" ||
-        member.cardBase.seatsRemaining <= 0
       for (const opt of member.options) {
         const pairKey = buildCanonicalOptionPairKey({
           makkahHotelName: opt.makkah.name,
           madinahHotelName: opt.madinah?.name ?? null,
           makkahNights: opt.makkahNights,
           madinahNights: opt.madinahNights,
+          stayLegCount: opt.stays?.length,
+          stays: opt.stays,
         })
-        const comparePrice = getComparisonBedPrice(opt)
-        const existing = winnersByPairKey.get(pairKey)
-        if (
-          !existing ||
-          isBetterMergedOption(
-            {
-              soldOut: memberSoldOut,
-              comparePrice,
-              isCurated: member.isCurated,
-              distanceMeters: opt.makkah.distanceMeters,
+        const optionCode = buildOptionCode(opt.packageId, opt.rawRef)
+        const cand: TierMergeCandidate<BoardMatrixOption> = {
+          option: opt,
+          offer: {
+            sourcePackageId: opt.packageId,
+            sourceDepartureId: opt.departureId,
+            optionCode,
+            supplierTier: member.supplierTier,
+            priorityRank: member.priorityRank,
+            visibilityMode: member.visibilityMode,
+            departureStatus: member.cardBase.departureStatus,
+            seatsRemaining: opt.seatsRemaining,
+            netByTier: {
+              sharing: opt.netSharingPkr,
+              quint: opt.netQuintPkr,
+              quad: opt.netQuadPkr,
+              triple: opt.netTriplePkr,
+              double: opt.netDoublePkr,
             },
-            {
-              soldOut: existing.soldOut,
-              comparePrice: existing.comparePrice,
-              isCurated: existing.isCurated,
-              distanceMeters: existing.option.makkah.distanceMeters,
-            }
-          )
-        ) {
-          winnersByPairKey.set(pairKey, {
-            option: opt,
-            soldOut: memberSoldOut,
-            comparePrice,
+            retailByTier: {
+              sharing: opt.sharingPricePkr,
+              quint: opt.quintPricePkr,
+              quad: opt.quadPricePkr,
+              triple: opt.triplePricePkr,
+              double: opt.doublePricePkr,
+            },
             isCurated: member.isCurated,
-          })
+            distanceMeters: opt.makkah.distanceMeters,
+          },
+          attribution: {
+            sourcePackageId: opt.packageId,
+            sourceDepartureId: opt.departureId,
+            optionCode,
+            seatsRemaining: opt.seatsRemaining,
+            includesVisa: opt.includesVisa,
+            includesTransport: opt.includesTransport,
+            includesZiyarat: opt.includesZiyarat,
+            giftedInclusions: [...opt.giftedInclusions],
+            mealIncluded: opt.mealIncluded,
+            baggageAllowance: opt.baggageAllowance,
+            roomOccupancyRules: { ...opt.roomOccupancyRules },
+            childWithoutBedPricePkr: toNonNegInt(opt.childWithoutBedPricePkr),
+            infantPricePkr: toNonNegInt(opt.infantPricePkr),
+          },
+        }
+        const bucket = candidatesByPairKey.get(pairKey)
+        if (bucket) {
+          bucket.push(cand)
+        } else {
+          candidatesByPairKey.set(pairKey, [cand])
         }
       }
     }
 
-    const mergedRawOptions = Array.from(winnersByPairKey.values()).map(
-      (w) => w.option
-    )
+    const mergedRawOptions: BoardMatrixOption[] = []
+    for (const bucket of candidatesByPairKey.values()) {
+      const merged = mergeOptionCandidatesByTier(bucket)
+      mergedRawOptions.push({
+        ...merged.leadOption,
+        sharingPricePkr: merged.prices.sharingPricePkr,
+        quintPricePkr: merged.prices.quintPricePkr,
+        quadPricePkr: merged.prices.quadPricePkr,
+        triplePricePkr: merged.prices.triplePricePkr,
+        doublePricePkr: merged.prices.doublePricePkr,
+        lowestPositivePricePkr: merged.prices.lowestPositivePricePkr,
+        lowestPositiveRoomType: merged.prices.lowestPositiveRoomType,
+        ...(merged.tierWinners ? { tierWinners: merged.tierWinners } : {}),
+      })
+    }
+
     const cappedOptions = capBoardOptionsPreservingUniqueHotels(
       mergedRawOptions,
       MAX_BOARD_OPTIONS_PER_FLIGHT
     )
     const summary = summarizeBoardOptionsMetrics(cappedOptions)
     const contributingPackageIds = Array.from(
-      new Set(group.map((e) => e.cardBase.packageId))
+      new Set(fullGroup.map((e) => e.cardBase.packageId))
     )
+    const hasOptionScopedGiftedInclusions =
+      computeHasOptionScopedGiftedInclusions(cappedOptions)
 
-    const mergedGifted = sanitizeCardGiftedInclusions(
-      group.flatMap((e) => e.cardBase.giftedInclusions ?? []),
-      undefined
-    )
     const firstWithLogo = group.find((e) => Boolean(e.cardBase.airlineLogoUrl))
-    const firstWithBaggage = group.find((e) =>
-      Boolean(e.cardBase.baggageAllowance)
-    )
     const firstWithOutArr = group.find((e) =>
       Boolean(e.cardBase.outboundArrivalTime)
     )
@@ -3669,15 +4643,16 @@ function deduplicateCanonicalBoardFlights(
         returnArrivesNextDay: group.some(
           (e) => e.cardBase.returnArrivesNextDay === true
         ),
-        baggageAllowance:
-          primary.cardBase.baggageAllowance ??
-          firstWithBaggage?.cardBase.baggageAllowance ??
-          null,
-        mealIncluded: group.some((e) => e.cardBase.mealIncluded),
-        seatsRemaining,
-        totalSeats,
-        departureStatus,
-        giftedInclusions: mergedGifted,
+        baggageAllowance: primary.cardBase.baggageAllowance,
+        mealIncluded: primary.cardBase.mealIncluded,
+        seatsRemaining: primary.cardBase.seatsRemaining,
+        totalSeats: primary.cardBase.totalSeats,
+        departureStatus: primary.cardBase.departureStatus,
+        includesVisa: primary.cardBase.includesVisa,
+        includesTransport: primary.cardBase.includesTransport,
+        includesZiyarat: primary.cardBase.includesZiyarat,
+        giftedInclusions: primary.cardBase.giftedInclusions ?? [],
+        hasOptionScopedGiftedInclusions,
         canonicalFlightKey: item.key,
         contributingPackageIds,
         totalOptionsCount: Math.max(
@@ -3687,15 +4662,21 @@ function deduplicateCanonicalBoardFlights(
         isFeatured: group.some((e) => e.cardBase.isFeatured),
       },
       supplierId: primary.supplierId,
+      supplierTier: primary.supplierTier,
+      priorityRank: primary.priorityRank,
+      visibilityMode: primary.visibilityMode,
+      roomOccupancyRules: primary.roomOccupancyRules,
+      mealIncludedRaw: primary.mealIncludedRaw,
       airlineId: primary.airlineId,
       departureCityId: primary.departureCityId,
       isCurated: primary.isCurated,
       sortOrder: primary.sortOrder,
+      defaultLowestNetPkr: computeLowestOptionNetPkr(cappedOptions),
       options: cappedOptions,
       ...summary,
     })
 
-    registerContributors(group, item.key, contributingPackageIds)
+    registerContributors(fullGroup, item.key, contributingPackageIds)
   }
 
   return {
@@ -3808,7 +4789,9 @@ async function fetchBoardVendorSyncPayloadsChunked(
   return { syncPayloadByPkgId, budgetExceeded }
 }
 
-async function buildFlightMatrixIndex(): Promise<FlightMatrixIndex> {
+async function buildFlightMatrixIndex(
+  inventoryRevision?: number
+): Promise<FlightMatrixIndex> {
   const todayPktIso = getTodayPktIso()
 
   const [depRows, airlineRows, cityRows, supplierRows, pkgRows] =
@@ -3922,6 +4905,7 @@ async function buildFlightMatrixIndex(): Promise<FlightMatrixIndex> {
   return {
     builtAtMs: Date.now(),
     builtAtIso: new Date().toISOString(),
+    inventoryRevision,
     isSlimFallback: budgetExceeded,
     isDegradedFallback: false,
     hotelsByKey,
@@ -4357,9 +5341,19 @@ async function getFlightEntriesForLookup(lookup: {
     process.env.VITEST === "true" ||
     typeof process.env.JEST_WORKER_ID === "string"
 
-  if (!isTestEnv && !lookup.bypassCache && !bypassSinglePackageCache) {
+  const useSinglePackageCache = !isTestEnv && !bypassSinglePackageCache
+  const observedRevision = useSinglePackageCache
+    ? await getCoalescedInventoryRevision()
+    : 1
+  const epochAtStart = globalForMatrix.__alRamlahFlightMatrixRevisionEpoch ?? 0
+
+  if (useSinglePackageCache && !lookup.bypassCache) {
     const hit = globalForMatrix.__alRamlahSinglePackageCache?.get(cacheKey)
-    if (hit && now - hit.builtAtMs < CACHE_TTL_MS) {
+    if (
+      hit &&
+      now - hit.builtAtMs < CACHE_TTL_MS &&
+      hit.inventoryRevision === observedRevision
+    ) {
       return hit.entries
     }
   }
@@ -4392,7 +5386,10 @@ async function getFlightEntriesForLookup(lookup: {
     return []
   }
 
-  if (!isTestEnv && !bypassSinglePackageCache) {
+  if (
+    useSinglePackageCache &&
+    (globalForMatrix.__alRamlahFlightMatrixRevisionEpoch ?? 0) === epochAtStart
+  ) {
     if (!globalForMatrix.__alRamlahSinglePackageCache) {
       globalForMatrix.__alRamlahSinglePackageCache = new Map()
     }
@@ -4403,7 +5400,11 @@ async function getFlightEntriesForLookup(lookup: {
         map.delete(oldestKey)
       }
     }
-    map.set(cacheKey, { builtAtMs: now, entries })
+    map.set(cacheKey, {
+      builtAtMs: now,
+      inventoryRevision: observedRevision,
+      entries,
+    })
   }
 
   return entries
@@ -4673,6 +5674,29 @@ async function fetchPublicHomeFeaturedFlightsTop(
         )
       : null
 
+    const homeGifted = sanitizeCardGiftedInclusions(
+      pkg.giftedInclusions,
+      undefined
+    )
+    const homeBaggage = resolveAuthoritativeBaggageAllowance({
+      depBaggageAllowance: dep?.baggageAllowance,
+      outboundBaggageKg: dep?.outboundBaggageKg,
+      returnBaggageKg: dep?.returnBaggageKg,
+    })
+    const homeInfantPricePkr = resolveLeadPackageInfantPricePkr(pkg)
+    const homeMakkahOrSimilar = getMemoizedCanonicalHotel(
+      "makkah",
+      makkahName,
+      lookup.canonicalMemo
+    ).orSimilar
+    const homeMadinahOrSimilar = madinahName
+      ? getMemoizedCanonicalHotel(
+          "madinah",
+          madinahName,
+          lookup.canonicalMemo
+        ).orSimilar
+      : false
+
     const previewOption = buildHydratedPublicOptionDto({
       optionCode: buildOptionCode(pkg.id, pkg.vendorExternalRef ?? "base"),
       title: madinahEntry
@@ -4682,17 +5706,16 @@ async function fetchPublicHomeFeaturedFlightsTop(
       madinahNights: pkg.madinahNights,
       makkahEntry,
       madinahEntry,
-      orSimilar: Boolean(
-        getMemoizedCanonicalHotel("makkah", makkahName, lookup.canonicalMemo)
-          .orSimilar ||
-          (madinahName
-            ? getMemoizedCanonicalHotel(
-                "madinah",
-                madinahName,
-                lookup.canonicalMemo
-              ).orSimilar
-            : false)
-      ),
+      orSimilar: Boolean(homeMakkahOrSimilar || homeMadinahOrSimilar),
+      makkahOrSimilar: homeMakkahOrSimilar,
+      madinahOrSimilar: homeMadinahOrSimilar,
+      seatsRemaining,
+      includesVisa: pkg.includesVisa,
+      includesTransport: pkg.includesTransport,
+      includesZiyarat: pkg.includesZiyarat,
+      giftedInclusions: homeGifted,
+      mealIncluded: null,
+      baggageAllowance: homeBaggage,
       sourcePackageId: pkg.id,
       sourceDepartureId: dep?.id ?? null,
       sharingPricePkr: c.sharingPricePkr,
@@ -4701,7 +5724,7 @@ async function fetchPublicHomeFeaturedFlightsTop(
       triplePricePkr: c.triplePricePkr,
       doublePricePkr: c.doublePricePkr,
       childWithoutBedPricePkr: toNonNegInt(pkg.childWithoutBedPricePkr),
-      infantPricePkr: toNonNegInt(pkg.infantPricePkr),
+      infantPricePkr: homeInfantPricePkr,
       lowestPositivePricePkr: c.lowestPositivePricePkr,
       lowestPositiveRoomType: c.lowestPositiveRoomType,
     })
@@ -4709,11 +5732,12 @@ async function fetchPublicHomeFeaturedFlightsTop(
     const canonicalFlightKey = computeCanonicalFlightKey({
       packageMode: pkg.packageMode,
       gatewayCode,
+      arrivalAirportCode,
       outboundDate: dep?.departureDate ?? null,
       returnDate: dep?.returnDate ?? null,
+      airlineIataCode: airline?.iataCode ?? null,
       outboundFlightNumber: dep?.outboundFlightNumber ?? null,
       returnFlightNumber: dep?.returnFlightNumber ?? null,
-      durationDays: pkg.durationDays,
     })
 
     return {
@@ -4746,7 +5770,7 @@ async function fetchPublicHomeFeaturedFlightsTop(
       returnDepartureTime: null,
       returnArrivalTime: null,
       returnArrivesNextDay: false,
-      baggageAllowance: dep?.baggageAllowance ?? null,
+      baggageAllowance: homeBaggage,
       mealIncluded: false,
       isDirect: airline?.isDirectAvailable ?? true,
       seatsRemaining,
@@ -4755,10 +5779,7 @@ async function fetchPublicHomeFeaturedFlightsTop(
       includesVisa: pkg.includesVisa,
       includesTransport: pkg.includesTransport,
       includesZiyarat: pkg.includesZiyarat,
-      giftedInclusions: sanitizeCardGiftedInclusions(
-        pkg.giftedInclusions,
-        undefined
-      ),
+      giftedInclusions: homeGifted,
       ...(canonicalFlightKey ? { canonicalFlightKey } : {}),
       contributingPackageIds: [pkg.id],
       totalOptionsCount: 1,
@@ -4767,7 +5788,7 @@ async function fetchPublicHomeFeaturedFlightsTop(
       lowestMatchingRoomType: c.lowestPositiveRoomType,
       previewOption,
       closestMakkahMeters: makkahEntry.distanceMeters,
-      infantPricePkr: toNonNegInt(pkg.infantPricePkr),
+      infantPricePkr: homeInfantPricePkr,
       isFeatured: pkg.isFeatured,
     }
   })
@@ -4799,24 +5820,45 @@ export const getPublicHomeFeaturedFlights = cache(
 )
 
 async function getFlightMatrixIndex(): Promise<FlightMatrixIndex> {
+  const currentRevision = await getCoalescedInventoryRevision()
   const cached = globalForMatrix.__alRamlahFlightMatrixCache
   if (cached) {
-    const ttl = cached.isSlimFallback
-      ? SLIM_FALLBACK_CACHE_TTL_MS
-      : CACHE_TTL_MS
-    if (Date.now() - cached.builtAtMs < ttl) {
+    const isHealthyCache = !cached.isSlimFallback && !cached.isDegradedFallback
+    const isFreshTtl = Date.now() - cached.builtAtMs < CACHE_TTL_MS
+    const isRevisionMatch = cached.inventoryRevision === currentRevision
+    if (isHealthyCache && isFreshTtl && isRevisionMatch) {
       return cached
+    }
+    if (!isRevisionMatch) {
+      globalForMatrix.__alRamlahFlightMatrixCache = undefined
+      globalForMatrix.__alRamlahSinglePackageCache = undefined
+    } else if (!isHealthyCache || !isFreshTtl) {
+      globalForMatrix.__alRamlahFlightMatrixCache = undefined
     }
   }
 
-  if (globalForMatrix.__alRamlahFlightMatrixBuildPromise) {
+  if (
+    globalForMatrix.__alRamlahFlightMatrixBuildPromise &&
+    globalForMatrix.__alRamlahFlightMatrixBuildRevision === currentRevision
+  ) {
     return globalForMatrix.__alRamlahFlightMatrixBuildPromise
   }
 
-  const buildPromise = buildFlightMatrixIndex()
+  const epochAtStart = globalForMatrix.__alRamlahFlightMatrixRevisionEpoch ?? 0
+  const buildPromise = buildFlightMatrixIndex(currentRevision)
     .then((index) => {
-      globalForMatrix.__alRamlahFlightMatrixCache = index
-      globalForMatrix.__alRamlahFlightMatrixBuildPromise = undefined
+      const isCurrentBuild =
+        globalForMatrix.__alRamlahFlightMatrixBuildPromise === buildPromise &&
+        (globalForMatrix.__alRamlahFlightMatrixRevisionEpoch ?? 0) ===
+          epochAtStart
+      if (isCurrentBuild) {
+        globalForMatrix.__alRamlahFlightMatrixBuildPromise = undefined
+        globalForMatrix.__alRamlahFlightMatrixBuildRevision = undefined
+      }
+      // Never persist degraded/slim fallback snapshots into the warm cache (`AC-4`)
+      if (isCurrentBuild && !index.isSlimFallback && !index.isDegradedFallback) {
+        globalForMatrix.__alRamlahFlightMatrixCache = index
+      }
       return index
     })
     .catch(async (err) => {
@@ -4825,8 +5867,13 @@ async function getFlightMatrixIndex(): Promise<FlightMatrixIndex> {
           error: serializeError(err),
         })
       }
-      if (cached) {
-        globalForMatrix.__alRamlahFlightMatrixBuildPromise = undefined
+      const isCurrentBuild =
+        globalForMatrix.__alRamlahFlightMatrixBuildPromise === buildPromise
+      if (cached && !cached.isSlimFallback && !cached.isDegradedFallback) {
+        if (isCurrentBuild) {
+          globalForMatrix.__alRamlahFlightMatrixBuildPromise = undefined
+          globalForMatrix.__alRamlahFlightMatrixBuildRevision = undefined
+        }
         return {
           ...cached,
           isDegradedFallback: true,
@@ -4834,8 +5881,10 @@ async function getFlightMatrixIndex(): Promise<FlightMatrixIndex> {
       }
       try {
         const slimFallback = await buildSlimFallbackFlightMatrixIndex()
-        globalForMatrix.__alRamlahFlightMatrixCache = slimFallback
-        globalForMatrix.__alRamlahFlightMatrixBuildPromise = undefined
+        if (isCurrentBuild) {
+          globalForMatrix.__alRamlahFlightMatrixBuildPromise = undefined
+          globalForMatrix.__alRamlahFlightMatrixBuildRevision = undefined
+        }
         if (!shouldSuppressOfflineBuildOrTestLog()) {
           logger.warn("umrah_flight_matrix_serving_slim_fallback", {
             fallbackFlightsCount: slimFallback.flights.length,
@@ -4848,10 +5897,14 @@ async function getFlightMatrixIndex(): Promise<FlightMatrixIndex> {
             error: serializeError(fallbackErr),
           })
         }
-        globalForMatrix.__alRamlahFlightMatrixBuildPromise = undefined
+        if (isCurrentBuild) {
+          globalForMatrix.__alRamlahFlightMatrixBuildPromise = undefined
+          globalForMatrix.__alRamlahFlightMatrixBuildRevision = undefined
+        }
         return {
           builtAtMs: 0,
           builtAtIso: "1970-01-01T00:00:00.000Z",
+          inventoryRevision: currentRevision,
           isSlimFallback: true,
           isDegradedFallback: true,
           hotelsByKey: new Map<string, HotelEntry>(),
@@ -4863,6 +5916,7 @@ async function getFlightMatrixIndex(): Promise<FlightMatrixIndex> {
     })
 
   globalForMatrix.__alRamlahFlightMatrixBuildPromise = buildPromise
+  globalForMatrix.__alRamlahFlightMatrixBuildRevision = currentRevision
   return buildPromise
 }
 
@@ -6214,18 +7268,20 @@ async function findCanonicalSiblingPackageIds(
     return [basePkgId]
   }
 
+  const currentRevision = await getCoalescedInventoryRevision()
   const cached = globalForMatrix.__alRamlahFlightMatrixCache
-  if (cached) {
-    const ttl = cached.isSlimFallback
-      ? SLIM_FALLBACK_CACHE_TTL_MS
-      : CACHE_TTL_MS
-    if (Date.now() - cached.builtAtMs < ttl) {
-      const hit = cached.contributingPkgIdsByPkgAndKey.get(
-        `${basePkgId}::${canonicalKey}`
-      )
-      if (hit && hit.length > 0) {
-        return hit
-      }
+  if (
+    cached &&
+    !cached.isSlimFallback &&
+    !cached.isDegradedFallback &&
+    Date.now() - cached.builtAtMs < CACHE_TTL_MS &&
+    cached.inventoryRevision === currentRevision
+  ) {
+    const hit = cached.contributingPkgIdsByPkgAndKey.get(
+      `${basePkgId}::${canonicalKey}`
+    )
+    if (hit && hit.length > 0) {
+      return hit
     }
   }
 
@@ -6234,15 +7290,14 @@ async function findCanonicalSiblingPackageIds(
     return [basePkgId]
   }
 
-  const baseReturnDate = baseEntry.cardBase.returnDate || "ow"
+  const baseReturnDate = baseEntry.cardBase.returnDate || "OW"
   const baseGatewayCode = baseEntry.cardBase.gatewayCode.trim().toUpperCase()
+  const baseArrivalCode =
+    (baseEntry.cardBase.arrivalAirportCode ?? "JED").trim().toUpperCase() ||
+    "JED"
   const baseFlightKey = canonicalizePackageFlightToken(
     baseEntry.cardBase.outboundFlightNumber
   )
-  const baseReturnFlightKey =
-    canonicalizePackageFlightToken(baseEntry.cardBase.returnFlightNumber) ||
-    "ret"
-  const baseDurationDays = baseEntry.cardBase.durationDays
 
   try {
     const [depRows, cityRows] = await Promise.all([
@@ -6250,6 +7305,7 @@ async function findCanonicalSiblingPackageIds(
         .select({
           packageId: schema.groupDepartures.packageId,
           departureCityId: schema.groupDepartures.departureCityId,
+          arrivalAirportCode: schema.groupDepartures.arrivalAirportCode,
           departureDate: schema.groupDepartures.departureDate,
           returnDate: schema.groupDepartures.returnDate,
           outboundFlightNumber: schema.groupDepartures.outboundFlightNumber,
@@ -6267,13 +7323,17 @@ async function findCanonicalSiblingPackageIds(
     ])
 
     const cityById = new Map(cityRows.map((c) => [c.id, c]))
+    const stemDeps: Array<{ packageId: string; depKey: string }> = []
     const candidatePkgIds = new Set<string>()
     for (const dep of depRows) {
       if (dep.packageId === basePkgId) continue
       if (dep.departureDate !== baseOutboundDate) continue
       if (dep.status === "closed") continue
-      const depReturn = dep.returnDate || "ow"
+      const depReturn = dep.returnDate || "OW"
       if (depReturn !== baseReturnDate) continue
+      const depArrival =
+        (dep.arrivalAirportCode ?? "JED").trim().toUpperCase() || "JED"
+      if (depArrival !== baseArrivalCode) continue
       const depCityCode = (
         cityById.get(dep.departureCityId)?.airportCode ?? ""
       )
@@ -6288,13 +7348,20 @@ async function findCanonicalSiblingPackageIds(
           continue
         }
       }
-      if (dep.returnFlightNumber && baseReturnFlightKey !== "ret") {
-        const depRetKey = canonicalizePackageFlightToken(dep.returnFlightNumber)
-        if (depRetKey && depRetKey !== baseReturnFlightKey) {
-          continue
-        }
-      }
+      const depKey = buildNormalizedCanonicalFlightKey({
+        gatewayCode: depCityCode || baseGatewayCode,
+        arrivalAirportCode: depArrival,
+        outboundDate: dep.departureDate,
+        returnDate: dep.returnDate,
+        airlineIataCode: baseEntry.cardBase.airlineIataCode,
+        outboundFlightNumber:
+          dep.outboundFlightNumber ?? baseEntry.cardBase.outboundFlightNumber,
+        returnFlightNumber: dep.returnFlightNumber ?? null,
+        packageMode: "with_flight",
+      })
+      if (!depKey) continue
       candidatePkgIds.add(dep.packageId)
+      stemDeps.push({ packageId: dep.packageId, depKey })
     }
 
     if (candidatePkgIds.size === 0) {
@@ -6306,7 +7373,6 @@ async function findCanonicalSiblingPackageIds(
       .select({
         id: schema.groupPackages.id,
         packageMode: schema.groupPackages.packageMode,
-        durationDays: schema.groupPackages.durationDays,
         isActive: schema.groupPackages.isActive,
       })
       .from(schema.groupPackages)
@@ -6314,20 +7380,29 @@ async function findCanonicalSiblingPackageIds(
         and(
           inArray(schema.groupPackages.id, candidateList),
           eq(schema.groupPackages.isActive, true),
-          eq(schema.groupPackages.packageMode, "with_flight"),
-          eq(schema.groupPackages.durationDays, baseDurationDays)
+          eq(schema.groupPackages.packageMode, "with_flight")
         )
       )
 
-    const matchingIds = pkgRows
-      .filter(
-        (p) =>
-          p.id !== basePkgId &&
-          p.packageMode === "with_flight" &&
-          p.durationDays === baseDurationDays &&
-          (p as { isActive?: boolean }).isActive !== false
-      )
-      .map((p) => p.id)
+    const activePkgIds = new Set(
+      pkgRows
+        .filter(
+          (p) =>
+            p.id !== basePkgId &&
+            p.packageMode === "with_flight" &&
+            (p as { isActive?: boolean }).isActive !== false
+        )
+        .map((p) => p.id)
+    )
+    const activeStemDeps = stemDeps.filter((d) => activePkgIds.has(d.packageId))
+    const clusterMap = buildCanonicalFlightClusterMap([
+      canonicalKey,
+      ...activeStemDeps.map((d) => d.depKey),
+    ])
+    const baseClusterKey = clusterMap.get(canonicalKey) ?? canonicalKey
+    const matchingIds = activeStemDeps
+      .filter((d) => (clusterMap.get(d.depKey) ?? d.depKey) === baseClusterKey)
+      .map((d) => d.packageId)
 
     return Array.from(new Set([basePkgId, ...matchingIds]))
   } catch {
@@ -6336,61 +7411,22 @@ async function findCanonicalSiblingPackageIds(
 }
 
 function mergeCanonicalInternalFlightEntries(
-  group: readonly InternalFlightEntry[]
+  fullGroup: readonly InternalFlightEntry[]
 ): InternalFlightEntry {
-  if (group.length === 1) {
-    return group[0]!
+  if (fullGroup.length === 1) {
+    return fullGroup[0]!
   }
 
-  const sortedPrimary = [...group].sort((a, b) => {
-    const aSoldOut =
-      a.cardBase.departureStatus === "sold_out" ||
-      a.cardBase.seatsRemaining <= 0
-    const bSoldOut =
-      b.cardBase.departureStatus === "sold_out" ||
-      b.cardBase.seatsRemaining <= 0
-    if (aSoldOut !== bSoldOut) return aSoldOut ? 1 : -1
-
-    const pa = a.defaultLowestPkr ?? Number.MAX_SAFE_INTEGER
-    const pb = b.defaultLowestPkr ?? Number.MAX_SAFE_INTEGER
-    if (pa !== pb) return pa - pb
-
-    if (a.isCurated !== b.isCurated) return a.isCurated ? -1 : 1
-    if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder
-    return a.cardBase.packageId.localeCompare(b.cardBase.packageId)
-  })
-
+  const group = filterActiveStandbyMembers(fullGroup)
+  const sortedPrimary = [...group].sort(compareFlightEntriesPrimary)
   const primary = sortedPrimary[0]!
-  const seatsRemaining = Math.max(
-    ...group.map((e) => Math.max(0, e.cardBase.seatsRemaining))
-  )
-  const totalSeats = Math.max(
-    seatsRemaining,
-    ...group.map((e) => Math.max(0, e.cardBase.totalSeats))
-  )
-  const departureStatus = resolveMergedDepartureStatus(
-    group.map((e) => ({
-      status: e.cardBase.departureStatus,
-      seatsRemaining: e.cardBase.seatsRemaining,
-    })),
-    seatsRemaining,
-    totalSeats
-  )
 
-  const winnersByPairKey = new Map<
+  const candidatesByPairKey = new Map<
     string,
-    {
-      option: InternalMatrixOption
-      soldOut: boolean
-      comparePrice: number
-      isCurated: boolean
-    }
+    TierMergeCandidate<InternalMatrixOption>[]
   >()
 
   for (const member of group) {
-    const memberSoldOut =
-      member.cardBase.departureStatus === "sold_out" ||
-      member.cardBase.seatsRemaining <= 0
     for (const opt of member.options) {
       const dto = opt.publicDto
       const pairKey = buildCanonicalOptionPairKey({
@@ -6398,41 +7434,98 @@ function mergeCanonicalInternalFlightEntries(
         madinahHotelName: dto.madinahHotelName,
         makkahNights: dto.makkahNights,
         madinahNights: dto.madinahNights,
+        stayLegCount: dto.stays?.length,
+        stays: dto.stays,
       })
-      const comparePrice = getComparisonBedPrice(dto)
-      const existing = winnersByPairKey.get(pairKey)
-      if (
-        !existing ||
-        isBetterMergedOption(
-          {
-            soldOut: memberSoldOut,
-            comparePrice,
-            isCurated: member.isCurated,
-            distanceMeters: dto.makkahDistanceMeters,
+      const optSeats = dto.seatsRemaining ?? member.cardBase.seatsRemaining
+      const cand: TierMergeCandidate<InternalMatrixOption> = {
+        option: opt,
+        offer: {
+          sourcePackageId: dto.sourcePackageId ?? member.cardBase.packageId,
+          sourceDepartureId:
+            dto.sourceDepartureId ?? member.cardBase.departureId,
+          optionCode: dto.optionCode,
+          supplierTier: member.supplierTier,
+          priorityRank: member.priorityRank,
+          visibilityMode: member.visibilityMode,
+          departureStatus: member.cardBase.departureStatus,
+          seatsRemaining: optSeats,
+          netByTier: {
+            sharing: opt.netSharingPkr,
+            quint: opt.netQuintPkr,
+            quad: opt.netQuadPkr,
+            triple: opt.netTriplePkr,
+            double: opt.netDoublePkr,
           },
-          {
-            soldOut: existing.soldOut,
-            comparePrice: existing.comparePrice,
-            isCurated: existing.isCurated,
-            distanceMeters: existing.option.publicDto.makkahDistanceMeters,
-          }
-        )
-      ) {
-        winnersByPairKey.set(pairKey, {
-          option: opt,
-          soldOut: memberSoldOut,
-          comparePrice,
+          retailByTier: {
+            sharing: dto.sharingPricePkr,
+            quint: dto.quintPricePkr,
+            quad: dto.quadPricePkr,
+            triple: dto.triplePricePkr,
+            double: dto.doublePricePkr,
+          },
           isCurated: member.isCurated,
-        })
+          distanceMeters: dto.makkahDistanceMeters,
+        },
+        attribution: {
+          sourcePackageId: dto.sourcePackageId ?? member.cardBase.packageId,
+          sourceDepartureId:
+            dto.sourceDepartureId ?? member.cardBase.departureId,
+          optionCode: dto.optionCode,
+          seatsRemaining: optSeats,
+          includesVisa: dto.includesVisa ?? member.cardBase.includesVisa,
+          includesTransport:
+            dto.includesTransport ?? member.cardBase.includesTransport,
+          includesZiyarat:
+            dto.includesZiyarat ?? member.cardBase.includesZiyarat,
+          giftedInclusions: [
+            ...(dto.giftedInclusions ?? member.cardBase.giftedInclusions ?? []),
+          ],
+          mealIncluded:
+            dto.mealIncluded !== undefined
+              ? dto.mealIncluded
+              : member.mealIncludedRaw,
+          baggageAllowance:
+            dto.baggageAllowance !== undefined
+              ? dto.baggageAllowance
+              : member.cardBase.baggageAllowance,
+          roomOccupancyRules: {
+            ...(dto.roomOccupancyRules ?? member.roomOccupancyRules),
+          },
+          childWithoutBedPricePkr: toNonNegInt(dto.childWithoutBedPricePkr),
+          infantPricePkr: toNonNegInt(dto.infantPricePkr),
+        },
+      }
+      const bucket = candidatesByPairKey.get(pairKey)
+      if (bucket) {
+        bucket.push(cand)
+      } else {
+        candidatesByPairKey.set(pairKey, [cand])
       }
     }
   }
 
-  const mergedOptions = Array.from(winnersByPairKey.values()).map(
-    (w) => w.option
-  )
-  const optionByCode = new Map<string, InternalMatrixOption>()
+  const mergedOptions: InternalMatrixOption[] = []
+  for (const bucket of candidatesByPairKey.values()) {
+    const merged = mergeOptionCandidatesByTier(bucket)
+    const leadDto = merged.leadOption.publicDto
+    mergedOptions.push({
+      ...merged.leadOption,
+      publicDto: {
+        ...leadDto,
+        sharingPricePkr: merged.prices.sharingPricePkr,
+        quintPricePkr: merged.prices.quintPricePkr,
+        quadPricePkr: merged.prices.quadPricePkr,
+        triplePricePkr: merged.prices.triplePricePkr,
+        doublePricePkr: merged.prices.doublePricePkr,
+        lowestPositivePricePkr: merged.prices.lowestPositivePricePkr,
+        lowestPositiveRoomType: merged.prices.lowestPositiveRoomType,
+        ...(merged.tierWinners ? { tierWinners: merged.tierWinners } : {}),
+      },
+    })
+  }
 
+  const optionByCode = new Map<string, InternalMatrixOption>()
   const registerOptCodes = (opt: InternalMatrixOption) => {
     if (!optionByCode.has(opt.publicDto.optionCode)) {
       optionByCode.set(opt.publicDto.optionCode, opt)
@@ -6470,12 +7563,12 @@ function mergeCanonicalInternalFlightEntries(
   }
 
   const contributingPackageIds = Array.from(
-    new Set(group.map((e) => e.cardBase.packageId))
+    new Set(fullGroup.map((e) => e.cardBase.packageId))
   )
-  const mergedGifted = sanitizeCardGiftedInclusions(
-    group.flatMap((e) => e.cardBase.giftedInclusions ?? []),
-    undefined
-  )
+  const hasOptionScopedGiftedInclusions =
+    computeHasOptionScopedGiftedInclusions(
+      mergedOptions.map((o) => o.publicDto)
+    )
 
   return {
     cardBase: {
@@ -6506,16 +7599,16 @@ function mergeCanonicalInternalFlightEntries(
       returnArrivesNextDay: group.some(
         (e) => e.cardBase.returnArrivesNextDay === true
       ),
-      baggageAllowance:
-        primary.cardBase.baggageAllowance ??
-        group.find((e) => Boolean(e.cardBase.baggageAllowance))?.cardBase
-          .baggageAllowance ??
-        null,
-      mealIncluded: group.some((e) => e.cardBase.mealIncluded),
-      seatsRemaining,
-      totalSeats,
-      departureStatus,
-      giftedInclusions: mergedGifted,
+      baggageAllowance: primary.cardBase.baggageAllowance,
+      mealIncluded: primary.cardBase.mealIncluded,
+      seatsRemaining: primary.cardBase.seatsRemaining,
+      totalSeats: primary.cardBase.totalSeats,
+      departureStatus: primary.cardBase.departureStatus,
+      includesVisa: primary.cardBase.includesVisa,
+      includesTransport: primary.cardBase.includesTransport,
+      includesZiyarat: primary.cardBase.includesZiyarat,
+      giftedInclusions: primary.cardBase.giftedInclusions ?? [],
+      hasOptionScopedGiftedInclusions,
       contributingPackageIds,
       totalOptionsCount: Math.max(
         mergedOptions.length,
@@ -6524,11 +7617,17 @@ function mergeCanonicalInternalFlightEntries(
       isFeatured: group.some((e) => e.cardBase.isFeatured),
     },
     supplierId: primary.supplierId,
+    supplierTier: primary.supplierTier,
+    priorityRank: primary.priorityRank,
+    visibilityMode: primary.visibilityMode,
+    roomOccupancyRules: primary.roomOccupancyRules,
+    mealIncludedRaw: primary.mealIncludedRaw,
     airlineId: primary.airlineId,
     departureCityId: primary.departureCityId,
     isCurated: primary.isCurated,
     sortOrder: primary.sortOrder,
     defaultLowestPkr,
+    defaultLowestNetPkr: computeLowestOptionNetPkr(mergedOptions),
     options: mergedOptions,
     optionByCode,
   }
@@ -6575,17 +7674,23 @@ export async function queryPublicFlightHotelOptions(
       const siblingEntryArrays = await Promise.all(
         otherIds.map((id) => getFlightEntriesForLookup({ packageId: id }))
       )
+      const allCandidateKeys: Array<string | null | undefined> = [canonicalKey]
+      for (const sEntries of siblingEntryArrays) {
+        for (const e of sEntries) {
+          allCandidateKeys.push(e.cardBase.canonicalFlightKey)
+        }
+      }
+      const clusterMap = buildCanonicalFlightClusterMap(allCandidateKeys)
+      const baseClusterKey = clusterMap.get(canonicalKey) ?? canonicalKey
       const groupEntries: InternalFlightEntry[] = [baseEntry]
       for (const sEntries of siblingEntryArrays) {
-        const matching = sEntries.filter(
-          (e) => e.cardBase.canonicalFlightKey === canonicalKey
-        )
-        const picked =
-          matching.find(
-            (e) =>
-              e.cardBase.departureStatus === "open" ||
-              e.cardBase.departureStatus === "filling_fast"
-          ) ?? matching[0]
+        const matching = sEntries.filter((e) => {
+          const sKey = e.cardBase.canonicalFlightKey
+          if (!sKey) return false
+          return (clusterMap.get(sKey) ?? sKey) === baseClusterKey
+        })
+        matching.sort(compareFlightEntriesPrimary)
+        const picked = matching[0]
         if (picked) {
           groupEntries.push(picked)
         }
@@ -6728,13 +7833,28 @@ export async function resolveServerBookingOptionPricing(input: {
           )
         )
         const targetCanonicalKey = matchedEntry.cardBase.canonicalFlightKey
+        const allCandidateKeys: Array<string | null | undefined> = [
+          targetCanonicalKey,
+        ]
+        for (const entries of siblingEntriesList) {
+          for (const sEntry of entries) {
+            allCandidateKeys.push(sEntry.cardBase.canonicalFlightKey)
+          }
+        }
+        const clusterMap = buildCanonicalFlightClusterMap(allCandidateKeys)
+        const targetClusterKey =
+          clusterMap.get(targetCanonicalKey) ?? targetCanonicalKey
         const siblingHits: Array<{
           entry: InternalFlightEntry
           option: InternalMatrixOption
         }> = []
         for (const entries of siblingEntriesList) {
           for (const sEntry of entries) {
-            if (sEntry.cardBase.canonicalFlightKey !== targetCanonicalKey) {
+            const sKey = sEntry.cardBase.canonicalFlightKey
+            if (
+              !sKey ||
+              (clusterMap.get(sKey) ?? sKey) !== targetClusterKey
+            ) {
               continue
             }
             const opt = sEntry.optionByCode.get(requestedCode)
@@ -6744,16 +7864,67 @@ export async function resolveServerBookingOptionPricing(input: {
           }
         }
         if (siblingHits.length > 0) {
-          siblingHits.sort((a, b) => {
-            const aSoldOut =
-              a.entry.cardBase.departureStatus === "sold_out" ||
-              a.entry.cardBase.seatsRemaining <= 0
-            const bSoldOut =
-              b.entry.cardBase.departureStatus === "sold_out" ||
-              b.entry.cardBase.seatsRemaining <= 0
-            if (aSoldOut !== bSoldOut) return aSoldOut ? 1 : -1
-            return 0
-          })
+          siblingHits.sort((a, b) =>
+            compareVendorCandidatesForTier(
+              {
+                sourcePackageId: a.entry.cardBase.packageId,
+                sourceDepartureId: a.entry.cardBase.departureId,
+                optionCode: a.option.publicDto.optionCode,
+                supplierTier: a.entry.supplierTier,
+                priorityRank: a.entry.priorityRank,
+                visibilityMode: a.entry.visibilityMode,
+                departureStatus: a.entry.cardBase.departureStatus,
+                seatsRemaining:
+                  a.option.publicDto.seatsRemaining ??
+                  a.entry.cardBase.seatsRemaining,
+                netByTier: {
+                  sharing: a.option.netSharingPkr,
+                  quint: a.option.netQuintPkr,
+                  quad: a.option.netQuadPkr,
+                  triple: a.option.netTriplePkr,
+                  double: a.option.netDoublePkr,
+                },
+                retailByTier: {
+                  sharing: a.option.publicDto.sharingPricePkr,
+                  quint: a.option.publicDto.quintPricePkr,
+                  quad: a.option.publicDto.quadPricePkr,
+                  triple: a.option.publicDto.triplePricePkr,
+                  double: a.option.publicDto.doublePricePkr,
+                },
+                isCurated: a.entry.isCurated,
+                distanceMeters: a.option.publicDto.makkahDistanceMeters,
+              },
+              {
+                sourcePackageId: b.entry.cardBase.packageId,
+                sourceDepartureId: b.entry.cardBase.departureId,
+                optionCode: b.option.publicDto.optionCode,
+                supplierTier: b.entry.supplierTier,
+                priorityRank: b.entry.priorityRank,
+                visibilityMode: b.entry.visibilityMode,
+                departureStatus: b.entry.cardBase.departureStatus,
+                seatsRemaining:
+                  b.option.publicDto.seatsRemaining ??
+                  b.entry.cardBase.seatsRemaining,
+                netByTier: {
+                  sharing: b.option.netSharingPkr,
+                  quint: b.option.netQuintPkr,
+                  quad: b.option.netQuadPkr,
+                  triple: b.option.netTriplePkr,
+                  double: b.option.netDoublePkr,
+                },
+                retailByTier: {
+                  sharing: b.option.publicDto.sharingPricePkr,
+                  quint: b.option.publicDto.quintPricePkr,
+                  quad: b.option.publicDto.quadPricePkr,
+                  triple: b.option.publicDto.triplePricePkr,
+                  double: b.option.publicDto.doublePricePkr,
+                },
+                isCurated: b.entry.isCurated,
+                distanceMeters: b.option.publicDto.makkahDistanceMeters,
+              },
+              input.roomType
+            )
+          )
           matchedEntry = siblingHits[0]!.entry
           matchedOption = siblingHits[0]!.option
         }
@@ -6763,17 +7934,70 @@ export async function resolveServerBookingOptionPricing(input: {
       return null
     }
   } else {
-    // Pick cheapest option that has a positive price for the requested roomType
+    // Pick winning option via policy comparator for the requested roomType
     const candidates = matchedEntry.options.filter(
       (o) => (getOptionPriceForRoom(o.publicDto, input.roomType) ?? 0) > 0
     )
     if (candidates.length > 0) {
-      candidates.sort(
-        (a, b) =>
-          (getOptionPriceForRoom(a.publicDto, input.roomType) ??
-            Number.MAX_SAFE_INTEGER) -
-          (getOptionPriceForRoom(b.publicDto, input.roomType) ??
-            Number.MAX_SAFE_INTEGER)
+      const entryRef = matchedEntry
+      candidates.sort((a, b) =>
+        compareVendorCandidatesForTier(
+          {
+            sourcePackageId: entryRef.cardBase.packageId,
+            sourceDepartureId: entryRef.cardBase.departureId,
+            optionCode: a.publicDto.optionCode,
+            supplierTier: entryRef.supplierTier,
+            priorityRank: entryRef.priorityRank,
+            visibilityMode: entryRef.visibilityMode,
+            departureStatus: entryRef.cardBase.departureStatus,
+            seatsRemaining:
+              a.publicDto.seatsRemaining ?? entryRef.cardBase.seatsRemaining,
+            netByTier: {
+              sharing: a.netSharingPkr,
+              quint: a.netQuintPkr,
+              quad: a.netQuadPkr,
+              triple: a.netTriplePkr,
+              double: a.netDoublePkr,
+            },
+            retailByTier: {
+              sharing: a.publicDto.sharingPricePkr,
+              quint: a.publicDto.quintPricePkr,
+              quad: a.publicDto.quadPricePkr,
+              triple: a.publicDto.triplePricePkr,
+              double: a.publicDto.doublePricePkr,
+            },
+            isCurated: entryRef.isCurated,
+            distanceMeters: a.publicDto.makkahDistanceMeters,
+          },
+          {
+            sourcePackageId: entryRef.cardBase.packageId,
+            sourceDepartureId: entryRef.cardBase.departureId,
+            optionCode: b.publicDto.optionCode,
+            supplierTier: entryRef.supplierTier,
+            priorityRank: entryRef.priorityRank,
+            visibilityMode: entryRef.visibilityMode,
+            departureStatus: entryRef.cardBase.departureStatus,
+            seatsRemaining:
+              b.publicDto.seatsRemaining ?? entryRef.cardBase.seatsRemaining,
+            netByTier: {
+              sharing: b.netSharingPkr,
+              quint: b.netQuintPkr,
+              quad: b.netQuadPkr,
+              triple: b.netTriplePkr,
+              double: b.netDoublePkr,
+            },
+            retailByTier: {
+              sharing: b.publicDto.sharingPricePkr,
+              quint: b.publicDto.quintPricePkr,
+              quad: b.publicDto.quadPricePkr,
+              triple: b.publicDto.triplePricePkr,
+              double: b.publicDto.doublePricePkr,
+            },
+            isCurated: entryRef.isCurated,
+            distanceMeters: b.publicDto.makkahDistanceMeters,
+          },
+          input.roomType
+        )
       )
       matchedOption = candidates[0]
     } else {
@@ -6804,9 +8028,14 @@ export async function resolveServerBookingOptionPricing(input: {
     durationDays: matchedEntry.cardBase.durationDays,
     makkahNights: matchedEntry.cardBase.makkahNights,
     madinahNights: matchedEntry.cardBase.madinahNights,
-    includesVisa: matchedEntry.cardBase.includesVisa,
-    includesTransport: matchedEntry.cardBase.includesTransport,
-    includesZiyarat: matchedEntry.cardBase.includesZiyarat,
+    includesVisa: dto.includesVisa ?? matchedEntry.cardBase.includesVisa,
+    includesTransport:
+      dto.includesTransport ?? matchedEntry.cardBase.includesTransport,
+    includesZiyarat:
+      dto.includesZiyarat ?? matchedEntry.cardBase.includesZiyarat,
+    giftedInclusions: dto.giftedInclusions ? [...dto.giftedInclusions] : [],
+    mealIncluded: dto.mealIncluded ?? null,
+    baggageAllowance: dto.baggageAllowance ?? null,
     supplierId: matchedEntry.supplierId,
     airlineId: matchedEntry.airlineId,
     departureId: matchedEntry.cardBase.departureId,

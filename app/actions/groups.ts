@@ -10,6 +10,7 @@ import { db, withTransaction, type TransactionClient } from "@/db"
 import * as schema from "@/db/schema"
 import { recordAuditLog } from "@/lib/audit-log"
 import { requireAdmin, requireSuperAdmin } from "@/lib/auth-guard"
+import { bumpInventoryRevisionTx } from "@/lib/domain/inventory-revision"
 import { computeInventorySeatStatus } from "@/lib/domain/seat-status"
 import { extractClientIp } from "@/lib/rate-limit"
 import {
@@ -506,6 +507,75 @@ async function upsertGroupPackageInTx(
           ? true
           : existingRow.hasCustomMarkup
 
+    const nextLockRetailPrices = resetToSupplierMarkup
+      ? false
+      : retailPriceChanged
+        ? true
+        : isSuperAdmin && markupChanged && hasExplicitCustomMarkup
+          ? false
+          : Boolean(existingRow.lockRetailPrices)
+
+    const existingByVendorRefMap = new Map<
+      string,
+      (typeof existingMultiOptions)[number]
+    >()
+    for (const prevOpt of existingMultiOptions) {
+      if (prevOpt.vendorExternalRef) {
+        existingByVendorRefMap.set(prevOpt.vendorExternalRef, prevOpt)
+      }
+    }
+
+    const multiHotelOptionsHotelsChanged =
+      !shouldPreserveExistingMultiOptions &&
+      mergedMultiOptions.some((opt) => {
+        const prev =
+          existingNetMap.get(opt.pkgCode) ??
+          (opt.vendorExternalRef
+            ? existingByVendorRefMap.get(opt.vendorExternalRef)
+            : undefined)
+        if (!prev) return true
+        return (
+          opt.makkahHotelName !== prev.makkahHotelName ||
+          (opt.makkahDistance ?? "") !== (prev.makkahDistance ?? "") ||
+          Boolean(opt.makkahShuttle) !== Boolean(prev.makkahShuttle) ||
+          opt.madinahHotelName !== prev.madinahHotelName ||
+          (opt.madinahDistance ?? "") !== (prev.madinahDistance ?? "") ||
+          Boolean(opt.madinahShuttle) !== Boolean(prev.madinahShuttle)
+        )
+      })
+
+    const hotelsChanged =
+      (validated.makkahHotelId || null) !==
+        (existingRow.makkahHotelId ?? null) ||
+      (validated.madinahHotelId || null) !==
+        (existingRow.madinahHotelId ?? null) ||
+      (validated.makkahHotelNameSnapshot !== undefined &&
+        (validated.makkahHotelNameSnapshot || null) !==
+          existingRow.makkahHotelNameSnapshot) ||
+      (validated.madinahHotelNameSnapshot !== undefined &&
+        (validated.madinahHotelNameSnapshot || null) !==
+          existingRow.madinahHotelNameSnapshot) ||
+      (validated.makkahDistanceMeters !== undefined &&
+        validated.makkahDistanceMeters !== existingRow.makkahDistanceMeters) ||
+      (validated.madinahDistanceMeters !== undefined &&
+        validated.madinahDistanceMeters !==
+          existingRow.madinahDistanceMeters) ||
+      (validated.makkahStars !== undefined &&
+        validated.makkahStars !== existingRow.makkahStars) ||
+      (validated.madinahStars !== undefined &&
+        validated.madinahStars !== existingRow.madinahStars) ||
+      (validated.makkahIsShuttle !== undefined &&
+        validated.makkahIsShuttle !== existingRow.makkahIsShuttle) ||
+      (validated.madinahIsShuttle !== undefined &&
+        validated.madinahIsShuttle !== existingRow.madinahIsShuttle) ||
+      multiHotelOptionsHotelsChanged
+
+    const nextLockCuratedHotels = resetToSupplierMarkup
+      ? false
+      : hotelsChanged
+        ? true
+        : Boolean(existingRow.lockCuratedHotels)
+
     const contentOrPricingChanged =
       validated.title !== existingRow.title ||
       resolvedSlug !== existingRow.slug ||
@@ -515,10 +585,7 @@ async function upsertGroupPackageInTx(
       validated.makkahNights !== existingRow.makkahNights ||
       validated.madinahNights !== existingRow.madinahNights ||
       (validated.airlineId || null) !== (existingRow.airlineId ?? null) ||
-      (validated.makkahHotelId || null) !==
-        (existingRow.makkahHotelId ?? null) ||
-      (validated.madinahHotelId || null) !==
-        (existingRow.madinahHotelId ?? null) ||
+      hotelsChanged ||
       validated.includesVisa !== existingRow.includesVisa ||
       validated.includesTransport !== existingRow.includesTransport ||
       validated.includesZiyarat !== existingRow.includesZiyarat ||
@@ -632,6 +699,8 @@ async function upsertGroupPackageInTx(
         giftedInclusions: validated.giftedInclusions,
         multiHotelOptions: mergedMultiOptions,
         highlights: validated.highlights,
+        lockRetailPrices: nextLockRetailPrices,
+        lockCuratedHotels: nextLockCuratedHotels,
         isCuratedInStudio: nextIsCuratedInStudio,
         isFeatured: validated.isFeatured,
         isActive: validated.isActive,
@@ -679,6 +748,8 @@ async function upsertGroupPackageInTx(
         tx
       )
     }
+
+    await bumpInventoryRevisionTx(tx)
 
     return { previousSlug, packageRow: updated }
   }
@@ -751,6 +822,12 @@ async function upsertGroupPackageInTx(
             hasCustomMarkup: insertHasCustomMarkup,
           }
         : {}),
+      lockRetailPrices: Boolean(
+        isSuperAdmin &&
+          validated.supplierId &&
+          !resetToSupplierMarkup &&
+          !hasExplicitCustomMarkup
+      ),
       isCuratedInStudio: true,
       giftedInclusions: validated.giftedInclusions,
       multiHotelOptions: sanitizedMultiHotelOptions,
@@ -778,6 +855,8 @@ async function upsertGroupPackageInTx(
       tx
     )
   }
+
+  await bumpInventoryRevisionTx(tx)
 
   return { previousSlug: null, packageRow: inserted }
 }
@@ -921,6 +1000,8 @@ async function upsertGroupDepartureInTx(
       )
     }
 
+    await bumpInventoryRevisionTx(tx)
+
     return updated
   }
 
@@ -990,6 +1071,8 @@ async function upsertGroupDepartureInTx(
       tx
     )
   }
+
+  await bumpInventoryRevisionTx(tx)
 
   return inserted
 }
@@ -1280,6 +1363,8 @@ export async function toggleGroupPackageActive(id: string, isActive: boolean) {
       },
       tx
     )
+
+    await bumpInventoryRevisionTx(tx)
   })
 
   revalidateGroupInventoryPaths({
@@ -1330,6 +1415,8 @@ export async function deleteGroupPackage(id: string) {
         },
         tx
       )
+
+      await bumpInventoryRevisionTx(tx)
     })
 
     revalidateGroupInventoryPaths({
@@ -1376,6 +1463,8 @@ export async function deleteGroupPackage(id: string) {
           },
           tx
         )
+
+        await bumpInventoryRevisionTx(tx)
       })
 
       revalidateGroupInventoryPaths({
@@ -1720,6 +1809,8 @@ export async function cloneGroupDepartureBatch(rawInput: unknown) {
         tx
       )
 
+      await bumpInventoryRevisionTx(tx)
+
       return { pkgSlug: sourceRow.pkgSlug, clonedBatches }
     })
 
@@ -1769,16 +1860,23 @@ export async function deleteGroupDeparture(id: string) {
   }
 
   try {
-    await db
-      .delete(schema.groupDepartures)
-      .where(eq(schema.groupDepartures.id, idCheck.data))
+    await withTransaction(async (tx) => {
+      await tx
+        .delete(schema.groupDepartures)
+        .where(eq(schema.groupDepartures.id, idCheck.data))
 
-    await recordAuditLog({
-      actorId: session.user.id,
-      actorRole: session.user.role,
-      action: "group_departure.delete",
-      entityType: "group_departure",
-      entityId: idCheck.data,
+      await recordAuditLog(
+        {
+          actorId: session.user.id,
+          actorRole: session.user.role,
+          action: "group_departure.delete",
+          entityType: "group_departure",
+          entityId: idCheck.data,
+        },
+        tx
+      )
+
+      await bumpInventoryRevisionTx(tx)
     })
 
     revalidateGroupInventoryPaths({ packagesMutated: true })
@@ -1789,22 +1887,29 @@ export async function deleteGroupDeparture(id: string) {
     }
   } catch (err: unknown) {
     if (isForeignKeyError(err)) {
-      await db
-        .update(schema.groupDepartures)
-        .set({
-          status: "closed",
-          closedReason: "manual_admin",
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.groupDepartures.id, idCheck.data))
+      await withTransaction(async (tx) => {
+        await tx
+          .update(schema.groupDepartures)
+          .set({
+            status: "closed",
+            closedReason: "manual_admin",
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.groupDepartures.id, idCheck.data))
 
-      await recordAuditLog({
-        actorId: session.user.id,
-        actorRole: session.user.role,
-        action: "group_departure.soft_close",
-        entityType: "group_departure",
-        entityId: idCheck.data,
-        after: { status: "closed" },
+        await recordAuditLog(
+          {
+            actorId: session.user.id,
+            actorRole: session.user.role,
+            action: "group_departure.soft_close",
+            entityType: "group_departure",
+            entityId: idCheck.data,
+            after: { status: "closed" },
+          },
+          tx
+        )
+
+        await bumpInventoryRevisionTx(tx)
       })
 
       revalidateGroupInventoryPaths({ packagesMutated: true })
@@ -1887,7 +1992,7 @@ export async function upsertGroupTicket(rawInput: unknown) {
     const saved = await withTransaction(async (tx) => {
       if (validated.id) {
         const lockRes = await tx.execute(
-          sql`SELECT id, booked_seats, supplier_id, adult_price_pkr, child_price_pkr, infant_price_pkr, markup_mode, markup_value, has_custom_markup FROM group_tickets WHERE id = ${validated.id} FOR UPDATE`
+          sql`SELECT id, booked_seats, supplier_id, adult_price_pkr, child_price_pkr, infant_price_pkr, markup_mode, markup_value, has_custom_markup, lock_retail_prices FROM group_tickets WHERE id = ${validated.id} FOR UPDATE`
         )
         const lockedRow = (
           lockRes as unknown as {
@@ -1901,6 +2006,7 @@ export async function upsertGroupTicket(rawInput: unknown) {
               markup_mode?: "fixed_pkr" | "percent" | null
               markup_value?: number | null
               has_custom_markup?: boolean
+              lock_retail_prices?: boolean
             }>
           }
         ).rows?.[0]
@@ -1978,6 +2084,20 @@ export async function upsertGroupTicket(rawInput: unknown) {
               ? true
               : Boolean(lockedRow.has_custom_markup)
 
+        const markupChanged =
+          (validated.markupMode !== undefined &&
+            validated.markupMode !== (lockedRow.markup_mode ?? null)) ||
+          (validated.markupValue !== undefined &&
+            validated.markupValue !== (lockedRow.markup_value ?? null))
+
+        const nextLockRetailPrices = resetToSupplierMarkup
+          ? false
+          : retailPriceChanged
+            ? true
+            : isSuperAdmin && markupChanged && hasExplicitCustomMarkup
+              ? false
+              : Boolean(lockedRow.lock_retail_prices)
+
         const effectiveStatus = computeEffectiveBatchStatus(
           validated.status,
           validated.totalSeats,
@@ -2050,6 +2170,7 @@ export async function upsertGroupTicket(rawInput: unknown) {
                   hasCustomMarkup: nextHasCustomMarkup,
                 }
               : {}),
+            lockRetailPrices: nextLockRetailPrices,
             isFeatured: validated.isFeatured,
             isActive: validated.isActive,
             sortOrder: validated.sortOrder,
@@ -2076,6 +2197,8 @@ export async function upsertGroupTicket(rawInput: unknown) {
           },
           tx
         )
+
+        await bumpInventoryRevisionTx(tx)
 
         return updated
       }
@@ -2169,6 +2292,12 @@ export async function upsertGroupTicket(rawInput: unknown) {
                 hasCustomMarkup: insertHasCustomMarkup,
               }
             : {}),
+          lockRetailPrices: Boolean(
+            isSuperAdmin &&
+              validated.supplierId &&
+              !resetToSupplierMarkup &&
+              !hasExplicitCustomMarkup
+          ),
           isFeatured: validated.isFeatured,
           isActive: validated.isActive,
           sortOrder: validated.sortOrder,
@@ -2191,6 +2320,8 @@ export async function upsertGroupTicket(rawInput: unknown) {
         },
         tx
       )
+
+      await bumpInventoryRevisionTx(tx)
 
       return inserted
     })
@@ -2344,6 +2475,8 @@ export async function toggleGroupTicketActive(id: string, isActive: boolean) {
       tx
     )
 
+    await bumpInventoryRevisionTx(tx)
+
     return updated
   })
 
@@ -2389,6 +2522,8 @@ export async function deleteGroupTicket(id: string) {
         },
         tx
       )
+
+      await bumpInventoryRevisionTx(tx)
     })
 
     revalidateGroupInventoryPaths({ ticketsMutated: true })
@@ -2430,6 +2565,8 @@ export async function deleteGroupTicket(id: string) {
           },
           tx
         )
+
+        await bumpInventoryRevisionTx(tx)
       })
 
       revalidateGroupInventoryPaths({ ticketsMutated: true })

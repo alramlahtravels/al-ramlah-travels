@@ -387,6 +387,16 @@ function normalizeMcpCommand(triggerCfg) {
 function checkMultiHarnessMcpParity() {
   const failures = []
   const expectedGscDir = path.resolve(REPO_ROOT, "services", "mcp-gsc")
+  const expectedVendorMcps = [
+    { key: "upsky", dirName: "upsky-mcp" },
+    { key: "saer", dirName: "saer-mcp" },
+    { key: "tfctours", dirName: "tfctours-mcp" },
+    { key: "jinnah", dirName: "jinnah-travels-mcp" },
+    { key: "rahimia", dirName: "rahimia-mcp" },
+  ]
+  const vendorFingerprints = new Map(
+    expectedVendorMcps.map((v) => [v.key, []])
+  )
   // `.mcp.json` & `.gemini/settings.json` resolve relative to `REPO_ROOT`,
   // `web/.mcp.json` resolves relative to `WEB_DIR`, and the Antigravity plugin
   // `.agents/plugins/al-ramlah-workspace/mcp_config.json` resolves relative to
@@ -565,6 +575,53 @@ function checkMultiHarnessMcpParity() {
             authFile: typeof gscAuthFile === "string" ? gscAuthFile : "",
           })
         }
+
+        for (const vendor of expectedVendorMcps) {
+          const expectedEntrypoint = path.resolve(
+            REPO_ROOT,
+            "..",
+            vendor.dirName,
+            "dist",
+            "index.js"
+          )
+          const vendorCfg = parsed?.mcpServers?.[vendor.key]
+          if (!vendorCfg || typeof vendorCfg !== "object") {
+            failures.push(
+              `${rel} is missing required mcpServers.${vendor.key} entry`
+            )
+            continue
+          }
+          const normalized = normalizeMcpCommand(vendorCfg)
+          if (normalized.command !== "node") {
+            failures.push(
+              `${rel} mcpServers.${vendor.key} command must be "node" (found "${normalized.command}")`
+            )
+          }
+          const rawEntryArg = normalized.args[0]
+          let resolvedEntrypoint = ""
+          if (!rawEntryArg || typeof rawEntryArg !== "string") {
+            failures.push(
+              `${rel} mcpServers.${vendor.key} args must specify path to ${vendor.dirName}/dist/index.js`
+            )
+          } else {
+            const expandedEntryArg = rawEntryArg.replaceAll(
+              "${PLUGIN_ROOT}",
+              baseDir
+            )
+            resolvedEntrypoint = path.resolve(baseDir, expandedEntryArg)
+            if (resolvedEntrypoint !== expectedEntrypoint) {
+              failures.push(
+                `${rel} mcpServers.${vendor.key} arg "${rawEntryArg}" resolves to "${resolvedEntrypoint}", expected "${expectedEntrypoint}"`
+              )
+            }
+          }
+          vendorFingerprints.get(vendor.key).push({
+            rel,
+            command: normalized.command,
+            resolvedEntrypoint,
+            extraArgsCount: Math.max(0, normalized.args.length - 1),
+          })
+        }
       }
     } catch (err) {
       failures.push(`Invalid JSON in ${rel}: ${err.message}`)
@@ -599,11 +656,47 @@ function checkMultiHarnessMcpParity() {
     }
   }
 
+  let vendorParityCount = 0
+  for (const vendor of expectedVendorMcps) {
+    const entries = vendorFingerprints.get(vendor.key) ?? []
+    const expectedEntrypoint = path.resolve(
+      REPO_ROOT,
+      "..",
+      vendor.dirName,
+      "dist",
+      "index.js"
+    )
+    let ok = entries.length === liveMcpCount
+    if (entries.length > 0) {
+      const first = entries[0]
+      if (
+        first.command !== "node" ||
+        first.resolvedEntrypoint !== expectedEntrypoint ||
+        first.extraArgsCount !== 0
+      ) {
+        ok = false
+      }
+      for (const item of entries.slice(1)) {
+        if (
+          item.command !== first.command ||
+          item.resolvedEntrypoint !== first.resolvedEntrypoint ||
+          item.extraArgsCount !== first.extraArgsCount
+        ) {
+          ok = false
+          failures.push(
+            `Vendor MCP (${vendor.key}) mismatch: ${item.rel} (${item.command} ${item.resolvedEntrypoint}) !== ${first.rel} (${first.command} ${first.resolvedEntrypoint})`
+          )
+        }
+      }
+    }
+    if (ok) vendorParityCount++
+  }
+
   return {
     id: 3,
     name: "Multi-Harness MCP Parity",
     passed: failures.length === 0,
-    detail: `${validCount}/${targets.length} configs valid (${gscFingerprints.length}/${liveMcpCount} gsc MCP parity locked)`,
+    detail: `${validCount}/${targets.length} configs valid (${gscFingerprints.length}/${liveMcpCount} gsc + ${vendorParityCount}/${expectedVendorMcps.length} vendor MCP parity locked)`,
     failures,
   }
 }

@@ -34,6 +34,7 @@ import {
   groupTickets,
   hajjPackages,
 } from "./packages"
+import type { InquirySnapshot } from "./jsonb-parsers"
 import { suppliers } from "./suppliers"
 
 // ==========================================
@@ -194,6 +195,7 @@ export const applications = pgTable(
     // Traveller Counts
     adults: integer("adults").notNull().default(1),
     children: integer("children").notNull().default(0),
+    childrenWithoutBed: integer("children_without_bed").notNull().default(0),
     infants: integer("infants").notNull().default(0),
     totalPassportCount: integer("total_passport_count").notNull(), // Adults + Children + Infants
     bedAndSeatCount: integer("bed_and_seat_count").notNull(), // Adults + Children (Infants occupy 0 beds / 0 seats)
@@ -259,10 +261,19 @@ export const applications = pgTable(
       unknown
     > | null>(),
 
-    // B2B Supplier Attribution
+    // B2B Supplier Attribution & Immutable Snapshot (`Spec 0062`)
     supplierId: uuid("supplier_id").references(() => suppliers.id, {
       onDelete: "restrict",
     }),
+    inquirySnapshotJson: jsonb(
+      "inquiry_snapshot_json"
+    ).$type<InquirySnapshot | null>(),
+    vendorExternalRefSnapshot: varchar("vendor_external_ref_snapshot", {
+      length: 160,
+    }),
+    rawOptionRefSnapshot: varchar("raw_option_ref_snapshot", { length: 200 }),
+    upstreamSourceSnapshot: varchar("upstream_source_snapshot", { length: 64 }),
+    supplierPnr: varchar("supplier_pnr", { length: 64 }),
 
     // Direct Booking Financials & Payment Rollups (`OD-12`)
     agreedTotalPkr: bigint("agreed_total_pkr", { mode: "number" })
@@ -341,6 +352,10 @@ export const applications = pgTable(
     check(
       "chk_applications_traveller_invariants",
       sql`${table.adults} >= 1 AND ${table.children} >= 0 AND ${table.infants} >= 0 AND ${table.totalPassportCount} = (${table.adults} + ${table.children} + ${table.infants}) AND ${table.bedAndSeatCount} = (${table.adults} + ${table.children}) AND (${table.ksaArrivalDate} IS NULL OR ${table.ksaDepartureDate} IS NULL OR ${table.ksaDepartureDate} >= ${table.ksaArrivalDate})`
+    ),
+    check(
+      "chk_applications_cwb_bounds",
+      sql`${table.childrenWithoutBed} >= 0 AND ${table.childrenWithoutBed} <= ${table.children}`
     ),
     check(
       "chk_applications_financials_non_negative",

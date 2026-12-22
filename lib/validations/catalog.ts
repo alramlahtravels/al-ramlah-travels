@@ -622,7 +622,14 @@ export const supplierSchema = z.object({
     ),
   codePrefix: z.string().trim().min(1).max(12).toUpperCase(),
   vendorAdapter: z
-    .enum(["manual", "upsky_mcp", "saer_mcp", "tfc_mcp", "jinnah_mcp"])
+    .enum([
+      "manual",
+      "upsky_mcp",
+      "saer_mcp",
+      "tfc_mcp",
+      "jinnah_mcp",
+      "rahimia_mcp",
+    ])
     .default("manual"),
   umrahMarkupMode: z.enum(["fixed_pkr", "percent"]).default("fixed_pkr"),
   umrahMarkupValue: z.number().int().min(0).max(50_000_000).default(20_000),

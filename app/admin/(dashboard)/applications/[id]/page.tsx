@@ -2,12 +2,15 @@ import * as React from "react"
 import type { Metadata } from "next"
 import Link from "next/link"
 import { notFound } from "next/navigation"
-import { and, asc, desc, eq, inArray } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, isNull, or } from "drizzle-orm"
 import { ArrowLeft } from "lucide-react"
 import { z } from "zod"
 
 import { getAdminApplicationDocumentPortalData } from "@/app/actions/pilgrim-documents"
-import { ApplicationDossier } from "@/components/admin/applications/application-dossier"
+import {
+  ApplicationDossier,
+  type InventoryReassignCandidate,
+} from "@/components/admin/applications/application-dossier"
 import { BookingPricingAndPaymentCard } from "@/components/admin/applications/booking-pricing-and-payment-card"
 import { PostTripReviewCard } from "@/components/admin/applications/post-trip-review-card"
 import {
@@ -20,8 +23,17 @@ import {
 } from "@/components/ui/breadcrumb"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
+import {
+  parseInquirySnapshotJsonb,
+  parseMultiHotelOptionsJsonb,
+} from "@/db/schema/jsonb-parsers"
 import { requireAdminPageSession } from "@/lib/auth-guard"
 import { BRAND_GOOGLE_REVIEW_URL } from "@/lib/constants/brand"
+import {
+  evaluateApplicationVendorDrift,
+  sanitizeInquirySnapshotForStaff,
+} from "@/lib/domain/application-drift"
+import { getPktTodayIso } from "@/lib/domain/date-chaining"
 import { resolveAnchorReturnDateIso } from "@/lib/domain/pilgrim-documents"
 import { calculateApplicationRateHints } from "@/lib/domain/quote-hints"
 import {
@@ -30,6 +42,7 @@ import {
   GOOGLE_REVIEW_AUDIT_ACTION,
 } from "@/lib/seo/google-review-qr"
 import { buildMediaProxyPath } from "@/lib/storage/r2"
+import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
 
 export const metadata: Metadata = {
   title: "Pilgrim Booking Dossier & Payments | Al Ramlah Travels Admin",
@@ -104,6 +117,62 @@ export default async function ApplicationDetailPage({
   }
 
   const isSuperAdmin = session.user.role === "super_admin"
+  const todayPktIso = getPktTodayIso()
+  const canReassignOrSwap =
+    (application.source === "group_booking" ||
+      application.source === "group_ticket") &&
+    ["pending_quote", "quoted", "revision_requested", "approved"].includes(
+      application.status
+    )
+
+  const staffInquirySnapshot = sanitizeInquirySnapshotForStaff(
+    application.inquirySnapshotJson
+  )
+  const superAdminInquirySnapshot = isSuperAdmin
+    ? parseInquirySnapshotJsonb(application.inquirySnapshotJson)
+    : null
+
+  const stayHotelIds = Array.from(
+    new Set(
+      application.hotelStays
+        .map((s) => s.hotelId)
+        .filter((hid): hid is string => Boolean(hid))
+    )
+  )
+  const stayCities = Array.from(
+    new Set(
+      application.hotelStays
+        .map((s) => s.city)
+        .filter(
+          (c): c is "makkah" | "madinah" => c === "makkah" || c === "madinah"
+        )
+    )
+  )
+  const vendorBenchmarkFilters = [
+    ...(application.includeVisa
+      ? [eq(schema.vendorCatalogRates.rateKind, "umrah_visa")]
+      : []),
+    ...(application.includeTransport
+      ? [eq(schema.vendorCatalogRates.rateKind, "transport_route")]
+      : []),
+    ...(application.includeHotels && stayHotelIds.length > 0
+      ? [
+          and(
+            eq(schema.vendorCatalogRates.rateKind, "hotel_nightly"),
+            inArray(schema.vendorCatalogRates.hotelId, stayHotelIds)
+          ),
+        ]
+      : []),
+    ...(application.includeHotels && stayCities.length > 0
+      ? [
+          and(
+            eq(schema.vendorCatalogRates.rateKind, "hotel_nightly"),
+            isNull(schema.vendorCatalogRates.hotelId),
+            inArray(schema.vendorCatalogRates.city, stayCities)
+          ),
+        ]
+      : []),
+  ]
 
   const [
     ziyaratPlacesResult,
@@ -112,11 +181,15 @@ export default async function ApplicationDetailPage({
     transportSectors,
     transportRates,
     visaRates,
+    vendorCatalogRatesRows,
     settings,
     suppliers,
     paymentsHistory,
     documentPortalData,
     latestReviewOutreachRow,
+    driftReport,
+    candidateDepartureRows,
+    candidateTicketRows,
   ] = await Promise.all([
     application.selectedZiyaratPlaceIds &&
     application.selectedZiyaratPlaceIds.length > 0
@@ -146,6 +219,34 @@ export default async function ApplicationDetailPage({
       : Promise.resolve([]),
     isSuperAdmin ? db.query.transportRates.findMany() : Promise.resolve([]),
     isSuperAdmin ? db.query.visaRates.findMany() : Promise.resolve([]),
+    isSuperAdmin && vendorBenchmarkFilters.length > 0
+      ? db
+          .select({
+            rateKind: schema.vendorCatalogRates.rateKind,
+            hotelId: schema.vendorCatalogRates.hotelId,
+            city: schema.vendorCatalogRates.city,
+            title: schema.vendorCatalogRates.title,
+            routeOrVehicle: schema.vendorCatalogRates.routeOrVehicle,
+            primaryNetPkr: schema.vendorCatalogRates.primaryNetPkr,
+            secondaryNetPkr: schema.vendorCatalogRates.secondaryNetPkr,
+            supplierName: schema.suppliers.name,
+          })
+          .from(schema.vendorCatalogRates)
+          .innerJoin(
+            schema.suppliers,
+            eq(schema.vendorCatalogRates.supplierId, schema.suppliers.id)
+          )
+          .where(or(...vendorBenchmarkFilters))
+          .orderBy(desc(schema.vendorCatalogRates.lastSyncedAt))
+          .limit(200)
+          .catch((err) => {
+            console.error(
+              "[application-detail] vendor catalog rates query failed:",
+              err
+            )
+            return []
+          })
+      : Promise.resolve([]),
     isSuperAdmin ? db.query.agencySettings.findFirst() : Promise.resolve(null),
     isSuperAdmin
       ? db.query.suppliers
@@ -191,7 +292,184 @@ export default async function ApplicationDetailPage({
           .limit(1)
           .then((rows) => rows[0] ?? null)
       : Promise.resolve(null),
+    isSuperAdmin
+      ? evaluateApplicationVendorDrift(db, application.id).catch((err) => {
+          console.error("[application-detail] drift evaluation failed:", err)
+          return null
+        })
+      : Promise.resolve(null),
+    canReassignOrSwap && application.source === "group_booking"
+      ? db
+          .select({
+            id: schema.groupDepartures.id,
+            batchCode: schema.groupDepartures.batchCode,
+            departureDate: schema.groupDepartures.departureDate,
+            returnDate: schema.groupDepartures.returnDate,
+            totalSeats: schema.groupDepartures.totalSeats,
+            bookedSeats: schema.groupDepartures.bookedSeats,
+            packageId: schema.groupPackages.id,
+            packageTitle: schema.groupPackages.title,
+            quadPricePkr: schema.groupPackages.quadPricePkr,
+            quadPriceOverridePkr: schema.groupDepartures.quadPriceOverridePkr,
+            sharingPricePkr: schema.groupPackages.sharingPricePkr,
+            sharingPriceOverridePkr:
+              schema.groupDepartures.sharingPriceOverridePkr,
+            multiHotelOptions: schema.groupPackages.multiHotelOptions,
+            departureCityName: schema.departureCities.cityName,
+            airportCode: schema.departureCities.airportCode,
+            supplierId: schema.groupPackages.supplierId,
+          })
+          .from(schema.groupDepartures)
+          .innerJoin(
+            schema.groupPackages,
+            eq(schema.groupDepartures.packageId, schema.groupPackages.id)
+          )
+          .innerJoin(
+            schema.departureCities,
+            eq(schema.groupDepartures.departureCityId, schema.departureCities.id)
+          )
+          .where(
+            and(
+              eq(schema.groupPackages.isActive, true),
+              inArray(schema.groupDepartures.status, ["open", "filling_fast"]),
+              gte(schema.groupDepartures.departureDate, todayPktIso),
+              ...(isSuperAdmin
+                ? []
+                : [
+                    application.supplierId
+                      ? eq(
+                          schema.groupPackages.supplierId,
+                          application.supplierId
+                        )
+                      : isNull(schema.groupPackages.supplierId),
+                  ])
+            )
+          )
+          .orderBy(asc(schema.groupDepartures.departureDate))
+          .limit(80)
+          .catch((err) => {
+            console.error("[application-detail] departure candidates failed:", err)
+            return []
+          })
+      : Promise.resolve([]),
+    canReassignOrSwap && application.source === "group_ticket"
+      ? db
+          .select({
+            id: schema.groupTickets.id,
+            ticketCode: schema.groupTickets.ticketCode,
+            sector: schema.groupTickets.sector,
+            airlineNameSnapshot: schema.groupTickets.airlineNameSnapshot,
+            outboundDate: schema.groupTickets.outboundDate,
+            returnDate: schema.groupTickets.returnDate,
+            totalSeats: schema.groupTickets.totalSeats,
+            bookedSeats: schema.groupTickets.bookedSeats,
+            adultPricePkr: schema.groupTickets.adultPricePkr,
+            supplierId: schema.groupTickets.supplierId,
+          })
+          .from(schema.groupTickets)
+          .where(
+            and(
+              eq(schema.groupTickets.isActive, true),
+              inArray(schema.groupTickets.status, ["open", "filling_fast"]),
+              gte(schema.groupTickets.outboundDate, todayPktIso),
+              ...(isSuperAdmin
+                ? []
+                : [
+                    application.supplierId
+                      ? eq(
+                          schema.groupTickets.supplierId,
+                          application.supplierId
+                        )
+                      : isNull(schema.groupTickets.supplierId),
+                  ])
+            )
+          )
+          .orderBy(asc(schema.groupTickets.outboundDate))
+          .limit(80)
+          .catch((err) => {
+            console.error("[application-detail] ticket candidates failed:", err)
+            return []
+          })
+      : Promise.resolve([]),
   ])
+
+  const supplierNameMap = new Map(
+    isSuperAdmin ? suppliers.map((s) => [s.id, s.name]) : []
+  )
+
+  const inventoryCandidates: InventoryReassignCandidate[] =
+    application.source === "group_booking"
+      ? candidateDepartureRows.map((row) => {
+          const availableSeats = Math.max(0, row.totalSeats - row.bookedSeats)
+          const displayCode = isSuperAdmin
+            ? row.batchCode
+            : maskPublicVendorCode(row.batchCode)
+          const fromPrice =
+            row.sharingPriceOverridePkr ??
+            (row.sharingPricePkr > 0 ? row.sharingPricePkr : null) ??
+            row.quadPriceOverridePkr ??
+            (row.quadPricePkr > 0 ? row.quadPricePkr : null)
+          const parsedOptions = parseMultiHotelOptionsJsonb(
+            row.multiHotelOptions
+          ).map((opt) => ({
+            code: isSuperAdmin ? opt.pkgCode : maskPublicVendorCode(opt.pkgCode),
+            label: opt.label,
+            makkahHotelName: opt.makkahHotelName,
+            madinahHotelName: opt.madinahHotelName,
+          }))
+
+          return {
+            id: row.id,
+            kind: "departure",
+            code: displayCode,
+            label: `${row.packageTitle} · ${row.departureDate} (${availableSeats} left)`,
+            packageId: row.packageId,
+            packageTitle: row.packageTitle,
+            departureDate: row.departureDate,
+            returnDate: row.returnDate,
+            availableSeats,
+            departureCityLabel: `${row.departureCityName} (${row.airportCode})`,
+            priceSummary:
+              fromPrice && fromPrice > 0
+                ? `From PKR ${Math.round(fromPrice).toLocaleString("en-PK")}`
+                : null,
+            supplierId: isSuperAdmin ? row.supplierId : null,
+            supplierName:
+              isSuperAdmin && row.supplierId
+                ? (supplierNameMap.get(row.supplierId) ?? null)
+                : null,
+            options: parsedOptions,
+          }
+        })
+      : application.source === "group_ticket"
+        ? candidateTicketRows.map((row) => {
+            const availableSeats = Math.max(0, row.totalSeats - row.bookedSeats)
+            const displayCode = isSuperAdmin
+              ? row.ticketCode
+              : maskPublicVendorCode(row.ticketCode)
+
+            return {
+              id: row.id,
+              kind: "ticket",
+              code: displayCode,
+              label: `${row.airlineNameSnapshot} · ${row.sector} · ${row.outboundDate} (${availableSeats} left)`,
+              sector: row.sector,
+              airlineName: row.airlineNameSnapshot,
+              departureDate: row.outboundDate,
+              returnDate: row.returnDate,
+              availableSeats,
+              priceSummary:
+                row.adultPricePkr > 0
+                  ? `PKR ${Math.round(row.adultPricePkr).toLocaleString("en-PK")}/adult`
+                  : null,
+              supplierId: isSuperAdmin ? row.supplierId : null,
+              supplierName:
+                isSuperAdmin && row.supplierId
+                  ? (supplierNameMap.get(row.supplierId) ?? null)
+                  : null,
+            }
+          })
+        : []
 
   const anchorReturnDateIso = resolveAnchorReturnDateIso({
     ksaDepartureDate: application.ksaDepartureDate,
@@ -279,6 +557,7 @@ export default async function ApplicationDetailPage({
             transportSectors,
             transportRates,
             visaRates,
+            vendorCatalogRates: vendorCatalogRatesRows,
           },
           sarToPkrRate
         )
@@ -332,10 +611,15 @@ export default async function ApplicationDetailPage({
         }
       : null
 
-  // T-061: Deep-redact wholesale net cost, commission, supplier attribution, SAR tariffs & internal notes for non-super_admin
+  // T-061: Deep-redact wholesale net cost, commission, supplier attribution, SAR tariffs, snapshots & internal notes for non-super_admin
   const safeDossierApplication = isSuperAdmin
     ? {
         ...application,
+        inquirySnapshotJson: null,
+        vendorExternalRefSnapshot: application.vendorExternalRefSnapshot,
+        rawOptionRefSnapshot: application.rawOptionRefSnapshot,
+        upstreamSourceSnapshot: application.upstreamSourceSnapshot,
+        supplierPnr: application.supplierPnr,
         groupPackage: application.groupPackage
           ? {
               ...application.groupPackage,
@@ -361,6 +645,14 @@ export default async function ApplicationDetailPage({
         supplierNetCostPkr: 0,
         commissionPkr: 0,
         internalAdminNotes: null,
+        inquirySnapshotJson: null,
+        vendorExternalRefSnapshot: null,
+        rawOptionRefSnapshot: null,
+        upstreamSourceSnapshot: null,
+        supplierPnr: null,
+        selectedHotelOptionCode: application.selectedHotelOptionCode
+          ? maskPublicVendorCode(application.selectedHotelOptionCode)
+          : null,
         ziyaratVehicle: application.ziyaratVehicle
           ? {
               ...application.ziyaratVehicle,
@@ -373,6 +665,8 @@ export default async function ApplicationDetailPage({
               ...application.groupPackage,
               supplierId: null,
               vendorExternalRef: null,
+              upstreamSource: null,
+              priceBasis: "b2b_net" as const,
               netSharingPkr: null,
               netQuintPkr: null,
               netQuadPkr: null,
@@ -382,11 +676,13 @@ export default async function ApplicationDetailPage({
               netInfantPkr: null,
               markupMode: null,
               markupValue: null,
+              hasCustomMarkup: false,
               lastSyncedAt: null,
               multiHotelOptions: (
                 application.groupPackage.multiHotelOptions ?? []
               ).map((opt) => ({
                 ...opt,
+                pkgCode: maskPublicVendorCode(opt.pkgCode),
                 vendorExternalRef: undefined,
                 netSharingPkr: null,
                 netQuintPkr: null,
@@ -407,6 +703,9 @@ export default async function ApplicationDetailPage({
         groupDeparture: application.groupDeparture
           ? {
               ...application.groupDeparture,
+              batchCode: maskPublicVendorCode(
+                application.groupDeparture.batchCode
+              ),
               vendorExternalRef: null,
               lastSyncedAt: null,
             }
@@ -414,6 +713,9 @@ export default async function ApplicationDetailPage({
         groupTicket: application.groupTicket
           ? {
               ...application.groupTicket,
+              ticketCode: maskPublicVendorCode(
+                application.groupTicket.ticketCode
+              ),
               supplierId: null,
               vendorExternalRef: null,
               upstreamSource: null,
@@ -422,6 +724,7 @@ export default async function ApplicationDetailPage({
               netInfantPkr: null,
               markupMode: null,
               markupValue: null,
+              hasCustomMarkup: false,
               lastSyncedAt: null,
             }
           : null,
@@ -546,6 +849,13 @@ export default async function ApplicationDetailPage({
             application={safeDossierApplication}
             ziyaratPlaces={ziyaratPlacesResult}
             documentPortal={documentPortalData}
+            isSuperAdmin={isSuperAdmin}
+            staffInquirySnapshot={staffInquirySnapshot}
+            superAdminInquirySnapshot={
+              isSuperAdmin ? superAdminInquirySnapshot : null
+            }
+            driftReport={isSuperAdmin ? driftReport : null}
+            inventoryCandidates={inventoryCandidates}
           />
         </div>
 
@@ -560,6 +870,7 @@ export default async function ApplicationDetailPage({
             portalPath={
               documentPortalData?.unlocked ? documentPortalData.portalPath : null
             }
+            driftReport={isSuperAdmin ? driftReport : null}
           />
 
           {application.status === "approved" && reviewEligibility && (

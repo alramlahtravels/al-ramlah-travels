@@ -320,6 +320,7 @@ function createFakeTransport(
         total: 0,
       },
     }),
+    fetchRahimiaSummary: async () => emptyPayload("rahimia"),
     ...overrides,
   }
 }
@@ -838,40 +839,49 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
         saveState(paths, state)
 
         const posted: Array<Record<string, unknown>> = []
-        await executeVendorSyncCommand(
-          parseVendorSyncCliArgs(["run", "--manual", "--vendor=saer"]),
-          {
-            homeDir,
-            paths,
-            transport: createFakeTransport(
-              {
-                fetchSaerSummary: async (): Promise<SaerExportPayload> => ({
-                  schemaVersion: "al-ramlah-vendor-sync/v2",
-                  vendor: "saer",
-                  exportedAtIso: "2026-12-08T08:00:00.000Z",
-                  packages: [],
-                  tickets: [makeTicket("saer-tkt-live", "umrah", "saer")],
-                  ticketsComplete: true,
-                }),
+        const runSaerEmpty = async (tsMs: number) =>
+          executeVendorSyncCommand(
+            parseVendorSyncCliArgs(["run", "--manual", "--vendor=saer"]),
+            {
+              homeDir,
+              paths,
+              transport: createFakeTransport(
+                {
+                  fetchSaerSummary: async (): Promise<SaerExportPayload> => ({
+                    schemaVersion: "al-ramlah-vendor-sync/v2",
+                    vendor: "saer",
+                    exportedAtIso: new Date(tsMs).toISOString(),
+                    packages: [],
+                    tickets: [makeTicket("saer-tkt-live", "umrah", "saer")],
+                    ticketsComplete: true,
+                  }),
+                },
+                homeDir
+              ),
+              fetchImpl: async (_u, init) => {
+                posted.push(
+                  JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
+                )
+                return new Response(JSON.stringify({ ok: true }), { status: 200 })
               },
-              homeDir
-            ),
-            fetchImpl: async (_u, init) => {
-              posted.push(
-                JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
-              )
-              return new Response(JSON.stringify({ ok: true }), { status: 200 })
-            },
-            sleepFn: async () => undefined,
-            nowFn: () => nowMs,
-            syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
-            syncTokenOverride: TEST_SYNC_TOKEN,
-            logOutput: () => undefined,
-          }
-        )
+              sleepFn: async () => undefined,
+              nowFn: () => tsMs,
+              syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
+              syncTokenOverride: TEST_SYNC_TOKEN,
+              logOutput: () => undefined,
+            }
+          )
 
+        // Spec 0063 AC-2: 2->0 trips the band drop-ratio breaker on scan 1 (1/2) and confirms empty recon on scan 2 (2/2)
+        await runSaerEmpty(nowMs)
         expect(posted).toHaveLength(1)
-        expect(posted[0]?.reconciliation).toMatchObject({
+        const scan1Recon = posted[0]?.reconciliation as Record<string, unknown>
+        expect(scan1Recon.activePackageRefs).toBeUndefined()
+        expect(scan1Recon.activeTicketRefs).toEqual(["saer-tkt-live"])
+
+        await runSaerEmpty(nowMs + 45 * 60_000)
+        expect(posted).toHaveLength(2)
+        expect(posted[1]?.reconciliation).toMatchObject({
           activePackageRefs: [],
           activeTicketRefs: ["saer-tkt-live"],
           scopeComplete: true,
@@ -880,7 +890,7 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
         })
       }
 
-      // 2. SAER: 1 package + 0 tickets with ticketsComplete=true -> activeTicketRefs: [], scopeComplete: true
+      // 2. SAER: 1 package + 0 tickets with ticketsComplete=true -> breaker holds 1/2, confirms 2/2 with activeTicketRefs: [], scopeComplete: true
       //    vs ticketsComplete=false -> activeTicketRefs omitted and scopeComplete omitted
       {
         const homeDir = makeTempHome()
@@ -948,28 +958,36 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
         expect(reconIncomplete.activeTicketRefs).toBeUndefined()
         expect(reconIncomplete.scopeComplete).toBeUndefined()
 
-        // Complete 0-ticket scan -> activeTicketRefs: [], scopeComplete: true
+        // Complete 0-ticket scan #1 trips ticket drop-ratio breaker (1/2); scan #2 confirms activeTicketRefs: [], scopeComplete: true
         ticketsComplete = true
-        await executeVendorSyncCommand(
-          parseVendorSyncCliArgs(["run", "--manual", "--vendor=saer"]),
-          {
-            homeDir,
-            paths,
-            transport,
-            fetchImpl: async (_u, init) => {
-              posted.push(
-                JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
-              )
-              return new Response(JSON.stringify({ ok: true }), { status: 200 })
-            },
-            sleepFn: async () => undefined,
-            nowFn: () => nowMs + 45 * 60_000,
-            syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
-            syncTokenOverride: TEST_SYNC_TOKEN,
-            logOutput: () => undefined,
-          }
-        )
-        expect(posted[1]?.reconciliation).toMatchObject({
+        const runSaerTicketComplete = async (tsMs: number) =>
+          executeVendorSyncCommand(
+            parseVendorSyncCliArgs(["run", "--manual", "--vendor=saer"]),
+            {
+              homeDir,
+              paths,
+              transport,
+              fetchImpl: async (_u, init) => {
+                posted.push(
+                  JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
+                )
+                return new Response(JSON.stringify({ ok: true }), { status: 200 })
+              },
+              sleepFn: async () => undefined,
+              nowFn: () => tsMs,
+              syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
+              syncTokenOverride: TEST_SYNC_TOKEN,
+              logOutput: () => undefined,
+            }
+          )
+
+        await runSaerTicketComplete(nowMs + 45 * 60_000)
+        expect(
+          loadOrInitState(paths).state.vendors.saer.consecutiveDropConfirmations
+            .tickets?.consecutiveLowRatioRuns
+        ).toBe(1)
+        await runSaerTicketComplete(nowMs + 90 * 60_000)
+        expect(posted[posted.length - 1]?.reconciliation).toMatchObject({
           activePackageRefs: ["saer:flight:FLT-SOLO"],
           activeTicketRefs: [],
           scopeComplete: true,
@@ -977,7 +995,7 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
         })
       }
 
-      // 3. UpSky: 0 packages + 1 ticket (prior had vanished package) -> activePackageRefs: [], scopeComplete: true
+      // 3. UpSky: 0 packages + 1 ticket (prior had vanished package) -> breaker holds 1/2, confirms 2/2
       {
         const homeDir = makeTempHome()
         const paths = resolveVendorSyncPaths({ homeDir })
@@ -988,46 +1006,55 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
         saveState(paths, state)
 
         const posted: Array<Record<string, unknown>> = []
-        await executeVendorSyncCommand(
-          parseVendorSyncCliArgs(["run", "--manual", "--vendor=upsky"]),
-          {
-            homeDir,
-            paths,
-            transport: createFakeTransport(
-              {
-                fetchUpskySummary: async () => ({
-                  schemaVersion: "al-ramlah-vendor-sync/v2",
-                  vendor: "upsky",
-                  exportedAtIso: "2026-12-08T08:00:00.000Z",
-                  packages: [],
-                  tickets: [makeTicket("upk-tkt-1", "umrah", "upsky")],
-                }),
+        const runUpskyEmpty = async (tsMs: number) =>
+          executeVendorSyncCommand(
+            parseVendorSyncCliArgs(["run", "--manual", "--vendor=upsky"]),
+            {
+              homeDir,
+              paths,
+              transport: createFakeTransport(
+                {
+                  fetchUpskySummary: async () => ({
+                    schemaVersion: "al-ramlah-vendor-sync/v2",
+                    vendor: "upsky",
+                    exportedAtIso: new Date(tsMs).toISOString(),
+                    packages: [],
+                    tickets: [makeTicket("upk-tkt-1", "umrah", "upsky")],
+                  }),
+                },
+                homeDir
+              ),
+              fetchImpl: async (_u, init) => {
+                posted.push(
+                  JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
+                )
+                return new Response(JSON.stringify({ ok: true }), { status: 200 })
               },
-              homeDir
-            ),
-            fetchImpl: async (_u, init) => {
-              posted.push(
-                JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
-              )
-              return new Response(JSON.stringify({ ok: true }), { status: 200 })
-            },
-            sleepFn: async () => undefined,
-            nowFn: () => nowMs,
-            syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
-            syncTokenOverride: TEST_SYNC_TOKEN,
-            logOutput: () => undefined,
-          }
-        )
+              sleepFn: async () => undefined,
+              nowFn: () => tsMs,
+              syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
+              syncTokenOverride: TEST_SYNC_TOKEN,
+              logOutput: () => undefined,
+            }
+          )
 
+        await runUpskyEmpty(nowMs)
         expect(posted).toHaveLength(1)
-        expect(posted[0]?.reconciliation).toMatchObject({
+        expect(
+          (posted[0]?.reconciliation as Record<string, unknown>)
+            .activePackageRefs
+        ).toBeUndefined()
+
+        await runUpskyEmpty(nowMs + 45 * 60_000)
+        expect(posted).toHaveLength(2)
+        expect(posted[1]?.reconciliation).toMatchObject({
           activePackageRefs: [],
           activeTicketRefs: ["upk-tkt-1"],
           scopeComplete: true,
         })
       }
 
-      // 4. TFC: 1 package + 0 tickets (prior had vanished ticket) -> activeTicketRefs: [], scopeComplete: true
+      // 4. TFC: 1 package + 0 tickets (prior had vanished ticket) -> breaker holds 1/2, confirms 2/2
       {
         const homeDir = makeTempHome()
         const paths = resolveVendorSyncPaths({ homeDir })
@@ -1038,45 +1065,54 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
         saveState(paths, state)
 
         const posted: Array<Record<string, unknown>> = []
-        await executeVendorSyncCommand(
-          parseVendorSyncCliArgs(["run", "--manual", "--vendor=tfc"]),
-          {
-            homeDir,
-            paths,
-            transport: createFakeTransport(
-              {
-                fetchTfcSummary: async () => ({
-                  schemaVersion: "al-ramlah-vendor-sync/v2",
-                  vendor: "tfctours",
-                  exportedAtIso: "2026-12-08T08:00:00.000Z",
-                  packages: [
-                    {
-                      ...makeSaerPackage("TFC-1", "2026-12-25"),
-                      vendorExternalRef: "tfc:pkg:1",
-                      flightGroupKey: "tfc:pkg:1",
-                    },
-                  ],
-                  tickets: [],
-                }),
+        const runTfcEmpty = async (tsMs: number) =>
+          executeVendorSyncCommand(
+            parseVendorSyncCliArgs(["run", "--manual", "--vendor=tfc"]),
+            {
+              homeDir,
+              paths,
+              transport: createFakeTransport(
+                {
+                  fetchTfcSummary: async () => ({
+                    schemaVersion: "al-ramlah-vendor-sync/v2",
+                    vendor: "tfctours",
+                    exportedAtIso: new Date(tsMs).toISOString(),
+                    packages: [
+                      {
+                        ...makeSaerPackage("TFC-1", "2026-12-25"),
+                        vendorExternalRef: "tfc:pkg:1",
+                        flightGroupKey: "tfc:pkg:1",
+                      },
+                    ],
+                    tickets: [],
+                  }),
+                },
+                homeDir
+              ),
+              fetchImpl: async (_u, init) => {
+                posted.push(
+                  JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
+                )
+                return new Response(JSON.stringify({ ok: true }), { status: 200 })
               },
-              homeDir
-            ),
-            fetchImpl: async (_u, init) => {
-              posted.push(
-                JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
-              )
-              return new Response(JSON.stringify({ ok: true }), { status: 200 })
-            },
-            sleepFn: async () => undefined,
-            nowFn: () => nowMs,
-            syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
-            syncTokenOverride: TEST_SYNC_TOKEN,
-            logOutput: () => undefined,
-          }
-        )
+              sleepFn: async () => undefined,
+              nowFn: () => tsMs,
+              syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
+              syncTokenOverride: TEST_SYNC_TOKEN,
+              logOutput: () => undefined,
+            }
+          )
 
+        await runTfcEmpty(nowMs)
         expect(posted).toHaveLength(1)
-        expect(posted[0]?.reconciliation).toMatchObject({
+        expect(
+          (posted[0]?.reconciliation as Record<string, unknown>)
+            .activeTicketRefs
+        ).toBeUndefined()
+
+        await runTfcEmpty(nowMs + 45 * 60_000)
+        expect(posted).toHaveLength(2)
+        expect(posted[1]?.reconciliation).toMatchObject({
           activePackageRefs: ["tfc:pkg:1"],
           activeTicketRefs: [],
           scopeComplete: true,

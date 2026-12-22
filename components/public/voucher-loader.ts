@@ -4,12 +4,18 @@ import QRCode from "qrcode"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
 import { DEPOSIT_PAID_PAYMENT_STATUS } from "@/db/schema/applications"
+import {
+  parseInquirySnapshotJsonb,
+  type InquirySnapshot,
+} from "@/db/schema/jsonb-parsers"
 import { getCompanyInfo, type CompanyInfo } from "@/lib/company-info"
+import { sanitizeInquirySnapshotForRole } from "@/lib/domain/inquiry-snapshot"
 import { summarizeLedgerEntries } from "@/lib/domain/payment-ledger"
 import {
   resolveGroupBookingItineraryWithSync,
   type ResolvedGroupBookingItinerary,
 } from "@/lib/domain/voucher-itinerary"
+import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
 
 export interface QrMatrixSvgSpec {
   viewBoxSize: number
@@ -109,6 +115,7 @@ export type PublicVoucherResolution =
         groupDepartureCode: string | null
         selectedRoomType: "sharing" | "quint" | "double" | "triple" | "quad" | null
         selectedHotelOptionCode: string | null
+        inquirySnapshot: InquirySnapshot | null
         groupItinerary: ResolvedGroupBookingItinerary
         groupTicket: {
           ticketCode: string
@@ -256,6 +263,11 @@ export async function resolvePublicVoucherByToken(
     }
   }
 
+  const publicSnapshot = sanitizeInquirySnapshotForRole(
+    parseInquirySnapshotJsonb(app.inquirySnapshotJson),
+    "public"
+  )
+
   const [ziyaratPlaceNames, groupItinerary] = await Promise.all([
     (async () => {
       if (!app.includeZiyarat || !app.selectedZiyaratPlaceIds?.length) {
@@ -268,6 +280,7 @@ export async function resolvePublicVoucherByToken(
         .map((p) => `${p.name} (${p.city === "makkah" ? "Makkah" : "Madinah"})`)
     })(),
     resolveGroupBookingItineraryWithSync({
+      inquirySnapshotJson: publicSnapshot,
       groupPackage: app.groupPackage,
       selectedHotelOptionCode: app.selectedHotelOptionCode,
       selectedRoomType: app.selectedRoomType,
@@ -326,9 +339,15 @@ export async function resolvePublicVoucherByToken(
       includeTransport: app.includeTransport,
       includeZiyarat: app.includeZiyarat,
       ksaArrivalDate:
-        app.ksaArrivalDate ?? groupItinerary.flight?.departureDate ?? null,
+        groupItinerary.resolutionTier === "snapshot" &&
+        groupItinerary.flight?.departureDate
+          ? groupItinerary.flight.departureDate
+          : (app.ksaArrivalDate ?? groupItinerary.flight?.departureDate ?? null),
       ksaDepartureDate:
-        app.ksaDepartureDate ?? groupItinerary.flight?.returnDate ?? null,
+        groupItinerary.resolutionTier === "snapshot" &&
+        groupItinerary.flight?.returnDate
+          ? groupItinerary.flight.returnDate
+          : (app.ksaDepartureDate ?? groupItinerary.flight?.returnDate ?? null),
       entryAirport:
         app.entryAirport === "JED" || app.entryAirport === "MED"
           ? app.entryAirport
@@ -339,33 +358,97 @@ export async function resolvePublicVoucherByToken(
           : null,
       calculatedVisaTier: app.calculatedVisaTier,
       decisionAt: app.decisionAt,
-      departureCityLabel: app.departureCity
-        ? `${app.departureCity.cityName} (${app.departureCity.airportCode})`
-        : groupItinerary.flight?.departureCityLabel ?? null,
-      airlineLabel: app.preferredAirline
-        ? `${app.preferredAirline.name} (${app.preferredAirline.iataCode})`
-        : app.groupTicket?.airlineNameSnapshot ??
-          groupItinerary.flight?.airlineLabel ??
-          null,
+      departureCityLabel:
+        groupItinerary.resolutionTier === "snapshot" &&
+        groupItinerary.flight?.departureCityLabel
+          ? groupItinerary.flight.departureCityLabel
+          : app.departureCity
+            ? `${app.departureCity.cityName} (${app.departureCity.airportCode})`
+            : (groupItinerary.flight?.departureCityLabel ?? null),
+      airlineLabel:
+        groupItinerary.resolutionTier === "snapshot" &&
+        groupItinerary.flight?.airlineLabel
+          ? groupItinerary.flight.airlineLabel
+          : app.preferredAirline
+            ? `${app.preferredAirline.name} (${app.preferredAirline.iataCode})`
+            : (app.groupTicket?.airlineNameSnapshot ??
+              groupItinerary.flight?.airlineLabel ??
+              null),
       groupPackageTitle: app.groupPackage?.title ?? null,
-      groupDepartureCode: app.groupDeparture?.batchCode ?? null,
+      groupDepartureCode:
+        publicSnapshot?.flight?.batchCode ??
+        (app.groupDeparture?.batchCode
+          ? maskPublicVendorCode(app.groupDeparture.batchCode) || null
+          : null),
       selectedRoomType: groupItinerary.selectedRoomType,
       selectedHotelOptionCode: app.selectedHotelOptionCode ?? null,
+      inquirySnapshot: publicSnapshot,
       groupItinerary,
       groupTicket: app.groupTicket
         ? {
-            ticketCode: app.groupTicket.ticketCode,
-            sector: app.groupTicket.sector,
-            airlineName: app.groupTicket.airlineNameSnapshot,
-            outboundFlightNumber: app.groupTicket.outboundFlightNumber,
-            outboundDate: app.groupTicket.outboundDate,
-            outboundTime: app.groupTicket.outboundTime,
-            returnFlightNumber: app.groupTicket.returnFlightNumber,
-            returnDate: app.groupTicket.returnDate,
-            returnTime: app.groupTicket.returnTime,
-            baggageAllowance: app.groupTicket.baggageAllowance,
-            mealIncluded: app.groupTicket.mealIncluded,
-            isRoundTrip: app.groupTicket.isRoundTrip,
+            ticketCode:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              publicSnapshot.flight?.batchCode
+                ? publicSnapshot.flight.batchCode
+                : maskPublicVendorCode(app.groupTicket.ticketCode),
+            sector:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              groupItinerary.flight?.sector
+                ? groupItinerary.flight.sector
+                : app.groupTicket.sector,
+            airlineName:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              publicSnapshot.flight?.airlineName
+                ? publicSnapshot.flight.airlineName
+                : app.groupTicket.airlineNameSnapshot,
+            outboundFlightNumber:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              publicSnapshot.flight?.outboundFlightNumber
+                ? publicSnapshot.flight.outboundFlightNumber
+                : app.groupTicket.outboundFlightNumber,
+            outboundDate:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              publicSnapshot.flight?.outboundDate
+                ? publicSnapshot.flight.outboundDate
+                : app.groupTicket.outboundDate,
+            outboundTime:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              publicSnapshot.flight?.outboundTime !== undefined
+                ? publicSnapshot.flight.outboundTime
+                : app.groupTicket.outboundTime,
+            returnFlightNumber:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              publicSnapshot.flight?.returnFlightNumber !== undefined
+                ? publicSnapshot.flight.returnFlightNumber
+                : app.groupTicket.returnFlightNumber,
+            returnDate:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              publicSnapshot.flight?.returnDate !== undefined
+                ? publicSnapshot.flight.returnDate
+                : app.groupTicket.returnDate,
+            returnTime:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              publicSnapshot.flight?.returnTime !== undefined
+                ? publicSnapshot.flight.returnTime
+                : app.groupTicket.returnTime,
+            baggageAllowance:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              publicSnapshot.flight?.baggageAllowance !== undefined
+                ? publicSnapshot.flight.baggageAllowance
+                : app.groupTicket.baggageAllowance,
+            mealIncluded:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              typeof publicSnapshot.flight?.mealIncluded === "boolean"
+                ? publicSnapshot.flight.mealIncluded
+                : app.groupTicket.mealIncluded,
+            isRoundTrip:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              publicSnapshot.flight
+                ? Boolean(
+                    publicSnapshot.flight.returnDate ||
+                      publicSnapshot.flight.returnFlightNumber
+                  )
+                : app.groupTicket.isRoundTrip,
           }
         : null,
       hotelStays: app.hotelStays.map((s) => ({

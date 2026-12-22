@@ -876,7 +876,7 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
           airlineIataCode: "SV",
           outboundFlight: {
             flightNumber: "SV-739",
-            departureDate: "2026-12-20",
+            departureDate: "2027-02-20", // Spec 0063 AC-3: keep fixture in future PKT window
             origin: "LHE",
             destination: "JED",
           },

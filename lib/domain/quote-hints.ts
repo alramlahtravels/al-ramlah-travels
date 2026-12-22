@@ -7,6 +7,27 @@ export interface RateHintBreakdown {
   breakdownLabel: string
 }
 
+export interface VendorCatalogRateBenchmark {
+  rateKind: "hotel_nightly" | "umrah_visa" | "transport_route"
+  hotelId?: string | null
+  city?: string | null
+  title: string
+  routeOrVehicle?: string | null
+  primaryNetPkr: number
+  secondaryNetPkr?: number | null
+  supplierName?: string | null
+}
+
+export interface WholesaleBenchmarkHint {
+  rateKind: "hotel_nightly" | "umrah_visa" | "transport_route"
+  title: string
+  routeOrVehicle: string | null
+  primaryNetPkr: number
+  secondaryNetPkr: number | null
+  supplierName: string | null
+  city: string | null
+}
+
 export interface ApplicationRateHintsResult {
   sarToPkrRate: number
   visaHint: RateHintBreakdown
@@ -16,6 +37,7 @@ export interface ApplicationRateHintsResult {
   ziyaratHint: RateHintBreakdown
   estimatedGrandTotalSar: number
   estimatedGrandTotalPkr: number
+  wholesaleBenchmarks?: WholesaleBenchmarkHint[]
 }
 
 export interface RateHintApplicationInput {
@@ -102,6 +124,8 @@ export interface RateHintCatalogInput {
     withMasar30DaysSar?: number
     pricePkr: number
   }>
+  /** Strictly optional, populated for `super_admin` callers only (`T-061`, `Spec 0067 ADM-11`). */
+  vendorCatalogRates?: ReadonlyArray<VendorCatalogRateBenchmark>
 }
 
 /**
@@ -494,6 +518,111 @@ export function calculateApplicationRateHints(
       ziyaratHint.totalPkr
   )
 
+  // ==========================================
+  // 6. WHOLESALE BENCHMARKS (SUPER ADMIN ONLY)
+  // ==========================================
+  let wholesaleBenchmarks: WholesaleBenchmarkHint[] | undefined
+  if (catalog.vendorCatalogRates && catalog.vendorCatalogRates.length > 0) {
+    const selectedHotelIds = new Set(
+      (application.hotelStays ?? []).map((s) => s.hotelId).filter(Boolean)
+    )
+    const selectedCities = new Set(
+      (application.hotelStays ?? []).map((s) => s.city)
+    )
+    const transportTokens = new Set<string>()
+    for (const seg of application.transportSegments ?? []) {
+      const sector = catalog.transportSectors?.find(
+        (s) => s.id === seg.sectorId || s.code === seg.sectorId
+      )
+      const vehicle = catalog.vehicles?.find((v) => v.id === seg.vehicleId)
+      if (sector?.code) transportTokens.add(sector.code.trim().toLowerCase())
+      if (vehicle?.name) transportTokens.add(vehicle.name.trim().toLowerCase())
+    }
+
+    const matched: WholesaleBenchmarkHint[] = []
+    const transportFallback: WholesaleBenchmarkHint[] = []
+    const seen = new Set<string>()
+    const kindOrder: Record<WholesaleBenchmarkHint["rateKind"], number> = {
+      hotel_nightly: 0,
+      umrah_visa: 1,
+      transport_route: 2,
+    }
+
+    const toHint = (
+      rate: VendorCatalogRateBenchmark
+    ): WholesaleBenchmarkHint => ({
+      rateKind: rate.rateKind,
+      title: rate.title,
+      routeOrVehicle: rate.routeOrVehicle ?? null,
+      primaryNetPkr: Math.round(rate.primaryNetPkr),
+      secondaryNetPkr:
+        typeof rate.secondaryNetPkr === "number" &&
+        Number.isFinite(rate.secondaryNetPkr)
+          ? Math.round(rate.secondaryNetPkr)
+          : null,
+      supplierName: rate.supplierName ?? null,
+      city: rate.city ?? null,
+    })
+
+    for (const rate of catalog.vendorCatalogRates) {
+      if (!Number.isFinite(rate.primaryNetPkr) || rate.primaryNetPkr < 0) {
+        continue
+      }
+      const dedupeKey = `${rate.rateKind}:${rate.title.trim().toLowerCase()}:${(rate.routeOrVehicle ?? "").trim().toLowerCase()}:${(rate.supplierName ?? "").trim().toLowerCase()}`
+      if (seen.has(dedupeKey)) continue
+
+      if (rate.rateKind === "umrah_visa" && application.includeVisa) {
+        seen.add(dedupeKey)
+        matched.push(toHint(rate))
+      } else if (rate.rateKind === "hotel_nightly" && application.includeHotels) {
+        const hotelMatch = Boolean(
+          rate.hotelId && selectedHotelIds.has(rate.hotelId)
+        )
+        const cityMatch = Boolean(
+          !rate.hotelId &&
+            (rate.city === "makkah" || rate.city === "madinah") &&
+            selectedCities.has(rate.city)
+        )
+        if (hotelMatch || cityMatch) {
+          seen.add(dedupeKey)
+          matched.push(toHint(rate))
+        }
+      } else if (
+        rate.rateKind === "transport_route" &&
+        application.includeTransport &&
+        (application.transportSegments?.length ?? 0) > 0
+      ) {
+        const haystack = `${rate.title} ${rate.routeOrVehicle ?? ""}`.toLowerCase()
+        const tokenMatch =
+          transportTokens.size > 0 &&
+          Array.from(transportTokens).some((tok) => tok && haystack.includes(tok))
+        if (tokenMatch) {
+          seen.add(dedupeKey)
+          matched.push(toHint(rate))
+        } else {
+          transportFallback.push(toHint(rate))
+        }
+      }
+    }
+
+    const hasMatchedTransport = matched.some(
+      (b) => b.rateKind === "transport_route"
+    )
+    if (!hasMatchedTransport && transportFallback.length > 0) {
+      for (const item of transportFallback
+        .sort((a, b) => a.primaryNetPkr - b.primaryNetPkr)
+        .slice(0, 5)) {
+        matched.push(item)
+      }
+    }
+
+    wholesaleBenchmarks = matched.sort((a, b) => {
+      const orderDiff = kindOrder[a.rateKind] - kindOrder[b.rateKind]
+      if (orderDiff !== 0) return orderDiff
+      return a.primaryNetPkr - b.primaryNetPkr
+    })
+  }
+
   return {
     sarToPkrRate: conversionRate,
     visaHint,
@@ -503,5 +632,6 @@ export function calculateApplicationRateHints(
     ziyaratHint,
     estimatedGrandTotalSar,
     estimatedGrandTotalPkr,
+    ...(wholesaleBenchmarks !== undefined ? { wholesaleBenchmarks } : {}),
   }
 }

@@ -25,7 +25,10 @@ import type {
   VendorSyncKind,
 } from "@/db/schema/suppliers"
 import { requireAdmin, requireSuperAdmin } from "@/lib/auth-guard"
+import { getVendorSqlPrefixPattern } from "@/lib/domain/vendor-registry"
 import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
+
+const VENDOR_SQL_PREFIX_PATTERN = getVendorSqlPrefixPattern()
 
 export interface StudioPaginationMeta {
   page: number
@@ -520,7 +523,7 @@ async function loadStudioPackagesPageInternal(
               or(
                 isSuperAdmin
                   ? sql`${schema.groupDepartures.batchCode} ILIKE ${pattern} ESCAPE '\\'`
-                  : sql`REGEXP_REPLACE(${schema.groupDepartures.batchCode}, '^(sar|upk|tfc|jnh|saer|upsky|jinnah)-', 'ART-', 'i') ILIKE ${pattern} ESCAPE '\\'`,
+                  : sql`REGEXP_REPLACE(${schema.groupDepartures.batchCode}, '${sql.raw(VENDOR_SQL_PREFIX_PATTERN)}', 'ART-', 'i') ILIKE ${pattern} ESCAPE '\\'`,
                 sql`${schema.groupDepartures.outboundFlightNumber} ILIKE ${pattern} ESCAPE '\\'`,
                 sql`${schema.groupDepartures.returnFlightNumber} ILIKE ${pattern} ESCAPE '\\'`,
                 sql`${schema.departureCities.cityName} ILIKE ${pattern} ESCAPE '\\'`,
@@ -798,6 +801,7 @@ async function loadStudioPackagesPageInternal(
         ? safeSlimOptions
         : safeSlimOptions.map((opt) => ({
             ...opt,
+            pkgCode: maskPublicVendorCode(opt.pkgCode),
             vendorExternalRef: undefined,
             netSharingPkr: null,
             netQuintPkr: null,
@@ -889,7 +893,7 @@ async function loadStudioTicketsPageInternal(
     const searchClauses: SQL[] = [
       isSuperAdmin
         ? sql`${schema.groupTickets.ticketCode} ILIKE ${pattern} ESCAPE '\\'`
-        : sql`REGEXP_REPLACE(${schema.groupTickets.ticketCode}, '^(sar|upk|tfc|jnh|saer|upsky|jinnah)-', 'ART-', 'i') ILIKE ${pattern} ESCAPE '\\'`,
+        : sql`REGEXP_REPLACE(${schema.groupTickets.ticketCode}, '${sql.raw(VENDOR_SQL_PREFIX_PATTERN)}', 'ART-', 'i') ILIKE ${pattern} ESCAPE '\\'`,
       sql`${schema.groupTickets.sector} ILIKE ${pattern} ESCAPE '\\'`,
       sql`${schema.groupTickets.originCode} ILIKE ${pattern} ESCAPE '\\'`,
       sql`${schema.groupTickets.destinationCode} ILIKE ${pattern} ESCAPE '\\'`,
@@ -1368,6 +1372,417 @@ export async function queryStagedVendorSyncItemsAction(rawInput: unknown = {}) {
         err instanceof Error
           ? err.message
           : "Failed to load staged vendor sync queue.",
+    }
+  }
+}
+
+// ==========================================
+// SPEC 0067 — STUDIO SYNC CONTROL PLANE & QUARANTINED ITEMS (`ADM-08`, `ADM-09`)
+// ==========================================
+
+export interface VendorSyncSettingsDto {
+  id: string
+  globalEnabled: boolean
+  windowStartPkt: string
+  windowEndPkt: string
+  cadenceMinutes: number
+  dropBreakerRatio: number
+  dropBreakerConfirmations: number
+  updatedAt: string | null
+}
+
+export interface VendorSyncRunSummaryDto {
+  id: string
+  runId: string
+  supplierId: string
+  supplierName: string
+  supplierCodePrefix: string
+  vendorAdapter: VendorAdapter
+  triggerKind: string
+  phase: string
+  status: string
+  startedAt: string
+  finishedAt: string | null
+  httpStatus: number | null
+  cooldownUntil: string | null
+  itemsFetched: number
+  itemsChanged: number
+  itemsPublished: number
+  itemsStaged: number
+  itemsQuarantined: number
+  itemsClosed: number
+  dropRatioPrev: number | null
+  dropRatioCurr: number | null
+  errorSummary: string | null
+}
+
+export interface StudioSyncAlertDto {
+  supplierId: string
+  supplierName: string
+  kind: "cooldown" | "drop_breaker" | "failed"
+  message: string
+  untilIso: string | null
+}
+
+export interface StudioSyncControlPlaneDto {
+  settings: VendorSyncSettingsDto
+  recentRuns: VendorSyncRunSummaryDto[]
+  activeAlerts: StudioSyncAlertDto[]
+}
+
+export interface QuarantinedVendorSyncItemDto {
+  id: string
+  supplierId: string
+  supplierName: string
+  supplierCodePrefix: string
+  vendorAdapter: VendorAdapter
+  itemKind: VendorSyncKind
+  vendorExternalRef: string
+  flightGroupKey: string | null
+  upstreamSource: string | null
+  title: string
+  quarantineReason: string
+  lastSyncedAt: string
+}
+
+export interface QuarantinedVendorSyncPageResult {
+  items: QuarantinedVendorSyncItemDto[]
+  page: number
+  pageSize: number
+  totalCount: number
+  totalPages: number
+}
+
+const quarantinedVendorSyncQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+  supplierId: z.union([z.literal("all"), z.string().uuid()]).optional(),
+  itemKind: z
+    .enum(["all", "umrah_package", "group_ticket"])
+    .optional()
+    .default("all"),
+})
+
+function toIsoOrNull(val: Date | string | null | undefined): string | null {
+  if (!val) return null
+  const d = val instanceof Date ? val : new Date(String(val))
+  return Number.isNaN(d.getTime()) ? null : d.toISOString()
+}
+
+/**
+ * Loads global `vendor_sync_settings`, latest 25 `vendor_sync_runs`, and active
+ * cooldown / drop-breaker / failure alerts per supplier (`requireSuperAdmin` enforced).
+ */
+export async function loadStudioSyncControlPlaneInternal(): Promise<StudioSyncControlPlaneDto> {
+  await requireSuperAdmin()
+  const nowMs = Date.now()
+
+  const [settingsRows, runRows] = await Promise.all([
+    db
+      .select({
+        id: schema.vendorSyncSettings.id,
+        globalEnabled: schema.vendorSyncSettings.globalEnabled,
+        windowStartPkt: schema.vendorSyncSettings.windowStartPkt,
+        windowEndPkt: schema.vendorSyncSettings.windowEndPkt,
+        cadenceMinutes: schema.vendorSyncSettings.cadenceMinutes,
+        dropBreakerRatio: schema.vendorSyncSettings.dropBreakerRatio,
+        dropBreakerConfirmations:
+          schema.vendorSyncSettings.dropBreakerConfirmations,
+        updatedAt: schema.vendorSyncSettings.updatedAt,
+      })
+      .from(schema.vendorSyncSettings)
+      .where(eq(schema.vendorSyncSettings.id, "default"))
+      .limit(1),
+    db
+      .select({
+        id: schema.vendorSyncRuns.id,
+        runId: schema.vendorSyncRuns.runId,
+        supplierId: schema.vendorSyncRuns.supplierId,
+        supplierName: schema.suppliers.name,
+        supplierCodePrefix: schema.suppliers.codePrefix,
+        vendorAdapter: schema.suppliers.vendorAdapter,
+        triggerKind: schema.vendorSyncRuns.triggerKind,
+        phase: schema.vendorSyncRuns.phase,
+        status: schema.vendorSyncRuns.status,
+        startedAt: schema.vendorSyncRuns.startedAt,
+        finishedAt: schema.vendorSyncRuns.finishedAt,
+        httpStatus: schema.vendorSyncRuns.httpStatus,
+        cooldownUntil: schema.vendorSyncRuns.cooldownUntil,
+        itemsFetched: schema.vendorSyncRuns.itemsFetched,
+        itemsChanged: schema.vendorSyncRuns.itemsChanged,
+        itemsPublished: schema.vendorSyncRuns.itemsPublished,
+        itemsStaged: schema.vendorSyncRuns.itemsStaged,
+        itemsQuarantined: schema.vendorSyncRuns.itemsQuarantined,
+        itemsClosed: schema.vendorSyncRuns.itemsClosed,
+        dropRatioPrev: schema.vendorSyncRuns.dropRatioPrev,
+        dropRatioCurr: schema.vendorSyncRuns.dropRatioCurr,
+        errorSummary: schema.vendorSyncRuns.errorSummary,
+      })
+      .from(schema.vendorSyncRuns)
+      .innerJoin(
+        schema.suppliers,
+        eq(schema.vendorSyncRuns.supplierId, schema.suppliers.id)
+      )
+      .orderBy(desc(schema.vendorSyncRuns.startedAt))
+      .limit(25),
+  ])
+
+  const row = settingsRows[0]
+  const settings: VendorSyncSettingsDto = row
+    ? {
+        id: row.id,
+        globalEnabled: Boolean(row.globalEnabled),
+        windowStartPkt: row.windowStartPkt,
+        windowEndPkt: row.windowEndPkt,
+        cadenceMinutes: Number(row.cadenceMinutes),
+        dropBreakerRatio: Number(row.dropBreakerRatio),
+        dropBreakerConfirmations: Number(row.dropBreakerConfirmations),
+        updatedAt: toIsoOrNull(row.updatedAt),
+      }
+    : {
+        id: "default",
+        globalEnabled: false,
+        windowStartPkt: "09:00",
+        windowEndPkt: "23:00",
+        cadenceMinutes: 45,
+        dropBreakerRatio: 0.5,
+        dropBreakerConfirmations: 2,
+        updatedAt: null,
+      }
+
+  const recentRuns: VendorSyncRunSummaryDto[] = runRows.map((run) => ({
+    id: run.id,
+    runId: run.runId,
+    supplierId: run.supplierId,
+    supplierName: run.supplierName,
+    supplierCodePrefix: run.supplierCodePrefix,
+    vendorAdapter: run.vendorAdapter,
+    triggerKind: run.triggerKind,
+    phase: run.phase,
+    status: run.status,
+    startedAt: toIsoOrNull(run.startedAt) ?? new Date(nowMs).toISOString(),
+    finishedAt: toIsoOrNull(run.finishedAt),
+    httpStatus: run.httpStatus ?? null,
+    cooldownUntil: toIsoOrNull(run.cooldownUntil),
+    itemsFetched: toInt(run.itemsFetched),
+    itemsChanged: toInt(run.itemsChanged),
+    itemsPublished: toInt(run.itemsPublished),
+    itemsStaged: toInt(run.itemsStaged),
+    itemsQuarantined: toInt(run.itemsQuarantined),
+    itemsClosed: toInt(run.itemsClosed),
+    dropRatioPrev:
+      typeof run.dropRatioPrev === "number" ? run.dropRatioPrev : null,
+    dropRatioCurr:
+      typeof run.dropRatioCurr === "number" ? run.dropRatioCurr : null,
+    errorSummary: run.errorSummary ?? null,
+  }))
+
+  const latestBySupplier = new Map<string, VendorSyncRunSummaryDto>()
+  for (const run of recentRuns) {
+    if (!latestBySupplier.has(run.supplierId)) {
+      latestBySupplier.set(run.supplierId, run)
+    }
+  }
+
+  const activeAlerts: StudioSyncAlertDto[] = []
+  for (const run of latestBySupplier.values()) {
+    const cooldownActive =
+      run.cooldownUntil !== null &&
+      new Date(run.cooldownUntil).getTime() > nowMs
+    if (run.status === "drop_breaker") {
+      activeAlerts.push({
+        supplierId: run.supplierId,
+        supplierName: run.supplierName,
+        kind: "drop_breaker",
+        message:
+          run.errorSummary ||
+          `Drop-breaker paused reconciliation for ${run.supplierName}.`,
+        untilIso: run.cooldownUntil,
+      })
+    } else if (run.status === "failed") {
+      activeAlerts.push({
+        supplierId: run.supplierId,
+        supplierName: run.supplierName,
+        kind: "failed",
+        message:
+          run.errorSummary || `Latest sync run failed for ${run.supplierName}.`,
+        untilIso: run.cooldownUntil,
+      })
+    } else if (cooldownActive) {
+      activeAlerts.push({
+        supplierId: run.supplierId,
+        supplierName: run.supplierName,
+        kind: "cooldown",
+        message:
+          run.errorSummary ||
+          `${run.supplierName} is in cooldown after upstream rate limit or error.`,
+        untilIso: run.cooldownUntil,
+      })
+    }
+  }
+
+  return {
+    settings,
+    recentRuns,
+    activeAlerts,
+  }
+}
+
+async function queryQuarantinedVendorSyncItemsUnchecked(
+  input: z.infer<typeof quarantinedVendorSyncQuerySchema>
+): Promise<QuarantinedVendorSyncPageResult> {
+  const conditions: SQL[] = [eq(schema.vendorSyncItems.status, "quarantined")]
+
+  if (input.supplierId && input.supplierId !== "all") {
+    conditions.push(eq(schema.vendorSyncItems.supplierId, input.supplierId))
+  }
+  if (input.itemKind !== "all") {
+    conditions.push(eq(schema.vendorSyncItems.itemKind, input.itemKind))
+  }
+
+  const whereClause = and(...conditions)
+  const countRows = await db
+    .select({ count: sql<number>`COUNT(*)::int` })
+    .from(schema.vendorSyncItems)
+    .innerJoin(
+      schema.suppliers,
+      eq(schema.vendorSyncItems.supplierId, schema.suppliers.id)
+    )
+    .where(whereClause)
+
+  const totalCount = countRows[0]?.count ?? 0
+  const totalPages = Math.max(1, Math.ceil(totalCount / input.pageSize))
+  const safePage = Math.min(input.page, totalPages)
+  const offset = (safePage - 1) * input.pageSize
+
+  if (totalCount === 0) {
+    return {
+      items: [],
+      page: safePage,
+      pageSize: input.pageSize,
+      totalCount: 0,
+      totalPages: 1,
+    }
+  }
+
+  const rows = await db
+    .select({
+      id: schema.vendorSyncItems.id,
+      supplierId: schema.vendorSyncItems.supplierId,
+      supplierName: schema.suppliers.name,
+      supplierCodePrefix: schema.suppliers.codePrefix,
+      vendorAdapter: schema.suppliers.vendorAdapter,
+      itemKind: schema.vendorSyncItems.itemKind,
+      vendorExternalRef: schema.vendorSyncItems.vendorExternalRef,
+      flightGroupKey: schema.vendorSyncItems.flightGroupKey,
+      upstreamSource: schema.vendorSyncItems.upstreamSource,
+      payloadJson: schema.vendorSyncItems.payloadJson,
+      lastSyncedAt: schema.vendorSyncItems.lastSyncedAt,
+    })
+    .from(schema.vendorSyncItems)
+    .innerJoin(
+      schema.suppliers,
+      eq(schema.vendorSyncItems.supplierId, schema.suppliers.id)
+    )
+    .where(whereClause)
+    .orderBy(desc(schema.vendorSyncItems.lastSyncedAt))
+    .limit(input.pageSize)
+    .offset(offset)
+
+  const items: QuarantinedVendorSyncItemDto[] = rows.map((row) => {
+    const payload =
+      row.payloadJson &&
+      typeof row.payloadJson === "object" &&
+      !Array.isArray(row.payloadJson)
+        ? (row.payloadJson as Record<string, unknown>)
+        : {}
+
+    const rawReason =
+      typeof payload.quarantineReason === "string" &&
+      payload.quarantineReason.trim()
+        ? payload.quarantineReason.trim()
+        : typeof payload._quarantineReason === "string" &&
+            payload._quarantineReason.trim()
+          ? payload._quarantineReason.trim()
+          : "Validation or domain rule failure"
+
+    const rawTitle =
+      typeof payload.title === "string" && payload.title.trim()
+        ? payload.title.trim()
+        : typeof payload.sector === "string" && payload.sector.trim()
+          ? payload.sector.trim()
+          : typeof payload.sectorSummary === "string" &&
+              payload.sectorSummary.trim()
+            ? payload.sectorSummary.trim()
+            : row.vendorExternalRef
+
+    return {
+      id: row.id,
+      supplierId: row.supplierId,
+      supplierName: row.supplierName,
+      supplierCodePrefix: row.supplierCodePrefix,
+      vendorAdapter: row.vendorAdapter,
+      itemKind: row.itemKind,
+      vendorExternalRef: row.vendorExternalRef,
+      flightGroupKey: row.flightGroupKey,
+      upstreamSource: row.upstreamSource,
+      title: rawTitle,
+      quarantineReason: rawReason,
+      lastSyncedAt:
+        toIsoOrNull(row.lastSyncedAt) ?? new Date().toISOString(),
+    }
+  })
+
+  return {
+    items,
+    page: safePage,
+    pageSize: input.pageSize,
+    totalCount,
+    totalPages,
+  }
+}
+
+/**
+ * Super-admin loader for quarantined `vendor_sync_items` (`requireSuperAdmin` enforced).
+ */
+export async function loadQuarantinedVendorSyncItemsPageInternal(input?: {
+  page?: number
+  pageSize?: number
+  supplierId?: string
+  itemKind?: "all" | VendorSyncKind
+}): Promise<QuarantinedVendorSyncPageResult> {
+  await requireSuperAdmin()
+  const parsed = quarantinedVendorSyncQuerySchema.parse(input ?? {})
+  return queryQuarantinedVendorSyncItemsUnchecked(parsed)
+}
+
+/**
+ * Server-paginated Quarantined Vendor Sync Items query action (`requireSuperAdmin` only).
+ */
+export async function loadQuarantinedVendorSyncItemsPageAction(
+  rawInput?: unknown
+) {
+  await requireSuperAdmin()
+  const parsed = quarantinedVendorSyncQuerySchema.safeParse(rawInput ?? {})
+  if (!parsed.success) {
+    return {
+      success: false as const,
+      error:
+        parsed.error.issues[0]?.message ??
+        "Invalid quarantined vendor sync query parameters.",
+    }
+  }
+
+  try {
+    const data = await queryQuarantinedVendorSyncItemsUnchecked(parsed.data)
+    return { success: true as const, data }
+  } catch (err: unknown) {
+    return {
+      success: false as const,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to load quarantined vendor sync items.",
     }
   }
 }

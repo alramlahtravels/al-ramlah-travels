@@ -6,9 +6,10 @@ import { and, eq, inArray, sql } from "drizzle-orm"
 import { z } from "zod"
 import { db, withTransaction, type TransactionClient } from "@/db"
 import * as schema from "@/db/schema"
-import { parseMultiHotelOptionsJsonb } from "@/db/schema/jsonb-parsers"
 import { recordAuditLog } from "@/lib/audit-log"
 import { requireAdmin, requireSuperAdmin } from "@/lib/auth-guard"
+import { bumpInventoryRevisionTx } from "@/lib/domain/inventory-revision"
+import { supportsSupplierCommission } from "@/lib/domain/vendor-registry"
 import {
   addDaysToIsoDate,
   buildNeutralPackageBatchCode,
@@ -19,6 +20,7 @@ import {
   computeSyncedTotalSeats,
   computeVendorInfantRetailPricePkr,
   computeVendorRetailPricePkr,
+  deriveVendorPriceBasis,
   formatFlightBaggageAllowance,
   formatVendorHotelDistanceLabel,
   inferPackageTierFromSpecs,
@@ -27,6 +29,7 @@ import {
   normalizeHotelStarRating,
   parseStagedPackagePayload,
   parseStagedTicketPayload,
+  recalculateSupplierInventoryTx,
   resolveCleanAirlineIdentity,
   resolveVendorDurationDays,
   sanitizeVendorFreeText,
@@ -95,30 +98,6 @@ function cleanSyncedHotelName(
   const sanitized = sanitizeVendorFreeText(rawName)
   const scrubbed = scrubVendorBrandNames(sanitized)
   return scrubbed || sanitized || fallback
-}
-
-function adjustNetCostForCommissionDelta(
-  prevNet: number | null | undefined,
-  commissionDelta: number
-): number | null {
-  if (prevNet === null || prevNet === undefined) {
-    return null
-  }
-  if (prevNet <= 0) {
-    return 0
-  }
-  if (commissionDelta === 0) {
-    return prevNet
-  }
-  return Math.max(0, prevNet - commissionDelta)
-}
-
-function adjustOptionalNetCostForCommissionDelta(
-  prevNet: number | null | undefined,
-  commissionDelta: number
-): number | null | undefined {
-  if (prevNet === undefined) return undefined
-  return adjustNetCostForCommissionDelta(prevNet, commissionDelta)
 }
 
 const MAX_MANUAL_SYNC_IMPORT_BYTES = Math.floor(3.5 * 1024 * 1024)
@@ -866,8 +845,8 @@ export async function updateSupplierMarkupAndRecalculateAction(
           ? resolvedNextCommission
           : prevCommission
       const supportsCommissionDeduction =
-        existingSupplier.vendorAdapter === "upsky_mcp" ||
-        existingSupplier.vendorAdapter === "jinnah_mcp"
+        existingSupplier.supportsCommissionDeduction === true ||
+        supportsSupplierCommission(existingSupplier.vendorAdapter)
       const commissionDelta = supportsCommissionDeduction
         ? nextCommission - prevCommission
         : 0
@@ -888,402 +867,19 @@ export async function updateSupplierMarkupAndRecalculateAction(
         })
         .where(eq(schema.suppliers.id, input.supplierId))
 
-      const [supplierPackages, supplierTickets] = await Promise.all([
-        tx
-          .select()
-          .from(schema.groupPackages)
-          .where(eq(schema.groupPackages.supplierId, input.supplierId)),
-        tx
-          .select()
-          .from(schema.groupTickets)
-          .where(eq(schema.groupTickets.supplierId, input.supplierId)),
-      ])
-
-      const pkgUpdates: Array<{
-        id: string
-        netSharingPkr: number | null
-        netQuintPkr: number | null
-        netQuadPkr: number | null
-        netTriplePkr: number | null
-        netDoublePkr: number | null
-        sharingPricePkr: number
-        quintPricePkr: number
-        quadPricePkr: number
-        triplePricePkr: number
-        doublePricePkr: number
-        childWithoutBedPricePkr: number
-        infantPricePkr: number
-        multiHotelOptions: (typeof schema.groupPackages.$inferSelect)["multiHotelOptions"]
-      }> = []
-      let skippedCustomPackagesCount = 0
-
-      for (const pkg of supplierPackages) {
-        if (pkg.hasCustomMarkup === true && !input.overwriteCustomMarkups) {
-          skippedCustomPackagesCount += 1
-          continue
-        }
-
-        const nextNetSharingPkr = adjustNetCostForCommissionDelta(
-          pkg.netSharingPkr,
-          commissionDelta
-        )
-        const nextNetQuintPkr = adjustNetCostForCommissionDelta(
-          pkg.netQuintPkr,
-          commissionDelta
-        )
-        const nextNetQuadPkr = adjustNetCostForCommissionDelta(
-          pkg.netQuadPkr,
-          commissionDelta
-        )
-        const nextNetTriplePkr = adjustNetCostForCommissionDelta(
-          pkg.netTriplePkr,
-          commissionDelta
-        )
-        const nextNetDoublePkr = adjustNetCostForCommissionDelta(
-          pkg.netDoublePkr,
-          commissionDelta
-        )
-
-        const hasAnyNet =
-          (nextNetSharingPkr ?? 0) > 0 ||
-          (nextNetQuintPkr ?? 0) > 0 ||
-          (nextNetQuadPkr ?? 0) > 0 ||
-          (nextNetTriplePkr ?? 0) > 0 ||
-          (nextNetDoublePkr ?? 0) > 0
-
-        const parsedMulti = parseMultiHotelOptionsJsonb(pkg.multiHotelOptions)
-        const updatedMulti = parsedMulti.map((opt) => {
-          const optNetSharing = adjustOptionalNetCostForCommissionDelta(
-            opt.netSharingPkr,
-            commissionDelta
-          )
-          const optNetQuint = adjustOptionalNetCostForCommissionDelta(
-            opt.netQuintPkr,
-            commissionDelta
-          )
-          const optNetQuad = adjustOptionalNetCostForCommissionDelta(
-            opt.netQuadPkr,
-            commissionDelta
-          )
-          const optNetTriple = adjustOptionalNetCostForCommissionDelta(
-            opt.netTriplePkr,
-            commissionDelta
-          )
-          const optNetDouble = adjustOptionalNetCostForCommissionDelta(
-            opt.netDoublePkr,
-            commissionDelta
-          )
-
-          return {
-            ...opt,
-            ...(optNetSharing !== undefined
-              ? { netSharingPkr: optNetSharing }
-              : {}),
-            ...(optNetQuint !== undefined ? { netQuintPkr: optNetQuint } : {}),
-            ...(optNetQuad !== undefined ? { netQuadPkr: optNetQuad } : {}),
-            ...(optNetTriple !== undefined
-              ? { netTriplePkr: optNetTriple }
-              : {}),
-            ...(optNetDouble !== undefined
-              ? { netDoublePkr: optNetDouble }
-              : {}),
-            sharingPricePkr:
-              optNetSharing !== undefined && optNetSharing !== null
-                ? computeVendorRetailPricePkr(
-                    optNetSharing,
-                    input.umrahMarkupMode,
-                    input.umrahMarkupValue
-                  )
-                : opt.sharingPricePkr,
-            quintPricePkr:
-              optNetQuint !== undefined && optNetQuint !== null
-                ? computeVendorRetailPricePkr(
-                    optNetQuint,
-                    input.umrahMarkupMode,
-                    input.umrahMarkupValue
-                  )
-                : (opt.quintPricePkr ?? 0),
-            quadPricePkr:
-              optNetQuad !== undefined && optNetQuad !== null
-                ? computeVendorRetailPricePkr(
-                    optNetQuad,
-                    input.umrahMarkupMode,
-                    input.umrahMarkupValue
-                  )
-                : opt.quadPricePkr,
-            triplePricePkr:
-              optNetTriple !== undefined && optNetTriple !== null
-                ? computeVendorRetailPricePkr(
-                    optNetTriple,
-                    input.umrahMarkupMode,
-                    input.umrahMarkupValue
-                  )
-                : opt.triplePricePkr,
-            doublePricePkr:
-              optNetDouble !== undefined && optNetDouble !== null
-                ? computeVendorRetailPricePkr(
-                    optNetDouble,
-                    input.umrahMarkupMode,
-                    input.umrahMarkupValue
-                  )
-                : opt.doublePricePkr,
-          }
-        })
-
-        pkgUpdates.push({
-          id: pkg.id,
-          netSharingPkr: nextNetSharingPkr,
-          netQuintPkr: nextNetQuintPkr,
-          netQuadPkr: nextNetQuadPkr,
-          netTriplePkr: nextNetTriplePkr,
-          netDoublePkr: nextNetDoublePkr,
-          sharingPricePkr: hasAnyNet
-            ? computeVendorRetailPricePkr(
-                nextNetSharingPkr,
-                input.umrahMarkupMode,
-                input.umrahMarkupValue
-              )
-            : pkg.sharingPricePkr,
-          quintPricePkr: hasAnyNet
-            ? computeVendorRetailPricePkr(
-                nextNetQuintPkr,
-                input.umrahMarkupMode,
-                input.umrahMarkupValue
-              )
-            : pkg.quintPricePkr,
-          quadPricePkr: hasAnyNet
-            ? computeVendorRetailPricePkr(
-                nextNetQuadPkr,
-                input.umrahMarkupMode,
-                input.umrahMarkupValue
-              )
-            : pkg.quadPricePkr,
-          triplePricePkr: hasAnyNet
-            ? computeVendorRetailPricePkr(
-                nextNetTriplePkr,
-                input.umrahMarkupMode,
-                input.umrahMarkupValue
-              )
-            : pkg.triplePricePkr,
-          doublePricePkr: hasAnyNet
-            ? computeVendorRetailPricePkr(
-                nextNetDoublePkr,
-                input.umrahMarkupMode,
-                input.umrahMarkupValue
-              )
-            : pkg.doublePricePkr,
-          childWithoutBedPricePkr: hasAnyNet
-            ? computeVendorRetailPricePkr(
-                pkg.netChildWithoutBedPkr,
-                input.umrahMarkupMode,
-                input.umrahMarkupValue
-              )
-            : pkg.childWithoutBedPricePkr,
-          infantPricePkr:
-            (pkg.netInfantPkr ?? 0) > 0
-              ? computeVendorInfantRetailPricePkr(
-                  pkg.netInfantPkr,
-                  input.umrahMarkupMode,
-                  input.umrahMarkupValue
-                )
-              : pkg.infantPricePkr,
-          multiHotelOptions: updatedMulti,
-        })
-      }
-
-      if (pkgUpdates.length > 0) {
-        const nowIso = now.toISOString()
-        const chunkSize = 150
-        for (let i = 0; i < pkgUpdates.length; i += chunkSize) {
-          const chunk = pkgUpdates.slice(i, i + chunkSize)
-          const valuesSql = sql.join(
-            chunk.map(
-              (u) => sql`(
-                ${u.id}::uuid,
-                ${u.netSharingPkr}::bigint,
-                ${u.netQuintPkr}::bigint,
-                ${u.netQuadPkr}::bigint,
-                ${u.netTriplePkr}::bigint,
-                ${u.netDoublePkr}::bigint,
-                ${u.sharingPricePkr}::bigint,
-                ${u.quintPricePkr}::bigint,
-                ${u.quadPricePkr}::bigint,
-                ${u.triplePricePkr}::bigint,
-                ${u.doublePricePkr}::bigint,
-                ${u.childWithoutBedPricePkr}::bigint,
-                ${u.infantPricePkr}::bigint,
-                ${input.umrahMarkupMode}::markup_mode,
-                ${input.umrahMarkupValue}::integer,
-                ${JSON.stringify(u.multiHotelOptions)}::jsonb
-              )`
-            ),
-            sql`, `
-          )
-          await tx.execute(sql`
-            UPDATE group_packages AS gp
-            SET
-              net_sharing_pkr = v.net_sharing_pkr,
-              net_quint_pkr = v.net_quint_pkr,
-              net_quad_pkr = v.net_quad_pkr,
-              net_triple_pkr = v.net_triple_pkr,
-              net_double_pkr = v.net_double_pkr,
-              sharing_price_pkr = v.sharing_price_pkr,
-              quint_price_pkr = v.quint_price_pkr,
-              quad_price_pkr = v.quad_price_pkr,
-              triple_price_pkr = v.triple_price_pkr,
-              double_price_pkr = v.double_price_pkr,
-              child_without_bed_price_pkr = v.child_without_bed_price_pkr,
-              infant_price_pkr = v.infant_price_pkr,
-              markup_mode = v.markup_mode,
-              markup_value = v.markup_value,
-              has_custom_markup = false,
-              multi_hotel_options = v.multi_hotel_options,
-              updated_at = ${nowIso}::timestamptz
-            FROM (VALUES ${valuesSql}) AS v(
-              id, net_sharing_pkr, net_quint_pkr, net_quad_pkr,
-              net_triple_pkr, net_double_pkr, sharing_price_pkr,
-              quint_price_pkr, quad_price_pkr, triple_price_pkr,
-              double_price_pkr, child_without_bed_price_pkr,
-              infant_price_pkr, markup_mode, markup_value, multi_hotel_options
-            )
-            WHERE gp.id = v.id
-          `)
-
-          const depValuesSql = sql.join(
-            chunk.map(
-              (u) => sql`(
-                ${u.id}::uuid,
-                ${u.sharingPricePkr}::bigint,
-                ${u.quintPricePkr}::bigint,
-                ${u.quadPricePkr}::bigint,
-                ${u.triplePricePkr}::bigint,
-                ${u.doublePricePkr}::bigint
-              )`
-            ),
-            sql`, `
-          )
-          await tx.execute(sql`
-            UPDATE group_departures AS gd
-            SET
-              sharing_price_override_pkr = CASE
-                WHEN gd.sharing_price_override_pkr IS NOT NULL
-                THEN NULLIF(v.sharing_price_pkr, 0)
-                ELSE NULL
-              END,
-              quint_price_override_pkr = CASE
-                WHEN gd.quint_price_override_pkr IS NOT NULL
-                THEN NULLIF(v.quint_price_pkr, 0)
-                ELSE NULL
-              END,
-              quad_price_override_pkr = CASE
-                WHEN gd.quad_price_override_pkr IS NOT NULL
-                THEN NULLIF(v.quad_price_pkr, 0)
-                ELSE NULL
-              END,
-              triple_price_override_pkr = CASE
-                WHEN gd.triple_price_override_pkr IS NOT NULL
-                THEN NULLIF(v.triple_price_pkr, 0)
-                ELSE NULL
-              END,
-              double_price_override_pkr = CASE
-                WHEN gd.double_price_override_pkr IS NOT NULL
-                THEN NULLIF(v.double_price_pkr, 0)
-                ELSE NULL
-              END,
-              updated_at = ${nowIso}::timestamptz
-            FROM (VALUES ${depValuesSql}) AS v(
-              package_id, sharing_price_pkr, quint_price_pkr,
-              quad_price_pkr, triple_price_pkr, double_price_pkr
-            )
-            WHERE gd.package_id = v.package_id
-              AND (
-                gd.sharing_price_override_pkr IS NOT NULL
-                OR gd.quint_price_override_pkr IS NOT NULL
-                OR gd.quad_price_override_pkr IS NOT NULL
-                OR gd.triple_price_override_pkr IS NOT NULL
-                OR gd.double_price_override_pkr IS NOT NULL
-              )
-          `)
-        }
-      }
-
-      const ticketUpdates: Array<{
-        id: string
-        adultPricePkr: number
-        childPricePkr: number
-        infantPricePkr: number
-      }> = []
-      let skippedCustomTicketsCount = 0
-
-      for (const t of supplierTickets) {
-        if (t.hasCustomMarkup === true && !input.overwriteCustomMarkups) {
-          skippedCustomTicketsCount += 1
-          continue
-        }
-        if ((t.netAdultPkr ?? 0) <= 0) {
-          continue
-        }
-        ticketUpdates.push({
-          id: t.id,
-          adultPricePkr: Math.max(
-            1,
-            computeVendorRetailPricePkr(
-              t.netAdultPkr,
-              input.ticketMarkupMode,
-              input.ticketMarkupValue
-            )
-          ),
-          childPricePkr: computeVendorRetailPricePkr(
-            t.netChildPkr,
-            input.ticketMarkupMode,
-            input.ticketMarkupValue
-          ),
-          infantPricePkr:
-            (t.netInfantPkr ?? 0) > 0
-              ? computeVendorInfantRetailPricePkr(
-                  t.netInfantPkr,
-                  input.ticketMarkupMode,
-                  input.ticketMarkupValue
-                )
-              : t.infantPricePkr,
-        })
-      }
-
-      if (ticketUpdates.length > 0) {
-        const nowIso = now.toISOString()
-        const chunkSize = 150
-        for (let i = 0; i < ticketUpdates.length; i += chunkSize) {
-          const chunk = ticketUpdates.slice(i, i + chunkSize)
-          const valuesSql = sql.join(
-            chunk.map(
-              (t) => sql`(
-                ${t.id}::uuid,
-                ${t.adultPricePkr}::bigint,
-                ${t.childPricePkr}::bigint,
-                ${t.infantPricePkr}::bigint,
-                ${input.ticketMarkupMode}::markup_mode,
-                ${input.ticketMarkupValue}::integer
-              )`
-            ),
-            sql`, `
-          )
-          await tx.execute(sql`
-            UPDATE group_tickets AS gt
-            SET
-              adult_price_pkr = v.adult_price_pkr,
-              child_price_pkr = v.child_price_pkr,
-              infant_price_pkr = v.infant_price_pkr,
-              markup_mode = v.markup_mode,
-              markup_value = v.markup_value,
-              has_custom_markup = false,
-              updated_at = ${nowIso}::timestamptz
-            FROM (VALUES ${valuesSql}) AS v(
-              id, adult_price_pkr, child_price_pkr, infant_price_pkr, markup_mode, markup_value
-            )
-            WHERE gt.id = v.id
-          `)
-        }
-      }
+      const recalcStats = await recalculateSupplierInventoryTx(tx, {
+        supplierId: input.supplierId,
+        umrahMarkupMode: input.umrahMarkupMode,
+        umrahMarkupValue: input.umrahMarkupValue,
+        ticketMarkupMode: input.ticketMarkupMode,
+        ticketMarkupValue: input.ticketMarkupValue,
+        commissionDelta,
+        supportsCommissionDeduction,
+        recalcPackages: true,
+        recalcTickets: true,
+        overwriteCustomMarkups: input.overwriteCustomMarkups,
+        now,
+      })
 
       await recordAuditLog(
         {
@@ -1307,10 +903,7 @@ export async function updateSupplierMarkupAndRecalculateAction(
             commissionDeductionPkr: nextCommission,
             commissionDelta,
             overwriteCustomMarkups: input.overwriteCustomMarkups,
-            updatedPackagesCount: pkgUpdates.length,
-            updatedTicketsCount: ticketUpdates.length,
-            skippedCustomPackagesCount,
-            skippedCustomTicketsCount,
+            ...recalcStats,
           },
         },
         tx
@@ -1318,10 +911,7 @@ export async function updateSupplierMarkupAndRecalculateAction(
 
       return {
         supplierId: input.supplierId,
-        updatedPackagesCount: pkgUpdates.length,
-        updatedTicketsCount: ticketUpdates.length,
-        skippedCustomPackagesCount,
-        skippedCustomTicketsCount,
+        ...recalcStats,
       }
     })
 
@@ -1527,6 +1117,8 @@ export async function toggleInventoryActiveAction(rawInput: unknown) {
         tx
       )
 
+      await bumpInventoryRevisionTx(tx)
+
       return { targetSlug }
     })
 
@@ -1553,6 +1145,14 @@ export async function toggleInventoryActiveAction(rawInput: unknown) {
   }
 }
 
+const extendedCurateAndPublishStagedFlightGroupSchema =
+  curateAndPublishStagedFlightGroupSchema.extend({
+    selectedOptionRefs: z
+      .array(z.string().trim().min(1).max(160))
+      .max(512, "Cannot bundle more than 512 hotel options in one group package")
+      .optional(),
+  })
+
 /**
  * Curates 1..N staged `umrah_package` items (either legacy multi-row selections or Flight-Matrix
  * `hotelOptions[]` filtered via `selectedOptionRefs` + `primaryOptionRef`) into a live `group_packages`
@@ -1562,7 +1162,8 @@ export async function curateAndPublishStagedFlightGroupAction(
   rawInput: unknown
 ) {
   const session = await requireSuperAdmin()
-  const parsed = curateAndPublishStagedFlightGroupSchema.safeParse(rawInput)
+  const parsed =
+    extendedCurateAndPublishStagedFlightGroupSchema.safeParse(rawInput)
   if (!parsed.success) {
     return {
       success: false as const,
@@ -1621,10 +1222,7 @@ export async function curateAndPublishStagedFlightGroupAction(
               continue
             }
           } else {
-            chosenOptions =
-              pkg.hotelOptions.length > 50
-                ? pkg.hotelOptions.slice(0, 10)
-                : pkg.hotelOptions
+            chosenOptions = pkg.hotelOptions.slice(0, 512)
           }
 
           for (const opt of chosenOptions) {
@@ -1653,9 +1251,9 @@ export async function curateAndPublishStagedFlightGroupAction(
         )
       }
 
-      if (decodedEntries.length > 50) {
+      if (decodedEntries.length > 512) {
         throw new Error(
-          "Cannot bundle more than 50 hotel options in one group package."
+          "Cannot bundle more than 512 hotel options in one group package."
         )
       }
 
@@ -1983,6 +1581,11 @@ export async function curateAndPublishStagedFlightGroupAction(
         infantPricePkr: infantRetail,
         supplierId: supplier.id,
         vendorExternalRef: primaryPkg.vendorExternalRef,
+        upstreamSource: primaryPkg.upstreamSource ?? null,
+        priceBasis: deriveVendorPriceBasis(
+          supplier.vendorAdapter,
+          primaryPkg.upstreamSource
+        ),
         netSharingPkr: sharingNet,
         netQuintPkr: quintNet,
         netQuadPkr: quadNet,
@@ -2240,6 +1843,8 @@ export async function curateAndPublishStagedFlightGroupAction(
         },
         tx
       )
+
+      await bumpInventoryRevisionTx(tx)
 
       return {
         packageId: packageRow.id,
@@ -2588,6 +2193,8 @@ export async function publishStagedGroupTicketsAction(rawInput: unknown) {
         tx
       )
 
+      await bumpInventoryRevisionTx(tx)
+
       return {
         publishedCount: publishedTicketIds.length,
         ticketIds: publishedTicketIds,
@@ -2711,6 +2318,8 @@ export async function dismissVendorSyncItemsAction(rawInput: unknown) {
         tx
       )
 
+      await bumpInventoryRevisionTx(tx)
+
       return updated
     })
 
@@ -2728,6 +2337,276 @@ export async function dismissVendorSyncItemsAction(rawInput: unknown) {
         err instanceof Error
           ? err.message
           : "Failed to dismiss vendor sync items.",
+    }
+  }
+}
+
+// ==========================================
+// SPEC 0067 — SYNC CONTROL PLANE ACTIONS (`ADM-08`, `ADM-09`)
+// ==========================================
+
+const pktTimeSchema = z
+  .string()
+  .trim()
+  .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, "Use 24-hour HH:MM format (e.g. 09:00).")
+
+const updateVendorSyncSettingsSchema = z.object({
+  globalEnabled: z.boolean(),
+  windowStartPkt: pktTimeSchema,
+  windowEndPkt: pktTimeSchema,
+  cadenceMinutes: z.number().int().min(15).max(720),
+  dropBreakerRatio: z.number().finite().min(0.05).max(1),
+  dropBreakerConfirmations: z.number().int().min(1).max(5),
+})
+
+const toggleSupplierSyncFlagsSchema = z
+  .object({
+    supplierId: z.string().uuid("Invalid supplier ID."),
+    isActive: z.boolean().optional(),
+    autoUpdatePublishedOnSync: z.boolean().optional(),
+    autoPublishNewItems: z.boolean().optional(),
+  })
+  .refine(
+    (data) =>
+      data.isActive !== undefined ||
+      data.autoUpdatePublishedOnSync !== undefined ||
+      data.autoPublishNewItems !== undefined,
+    {
+      message: "Provide at least one supplier sync flag to update.",
+    }
+  )
+
+function revalidateSyncControlPlanePaths(): void {
+  for (const path of ["/admin/studio", "/admin/settings"]) {
+    try {
+      revalidatePath(path)
+    } catch {
+      // Safe no-op outside Next.js incremental cache runtime
+    }
+  }
+}
+
+/**
+ * Upserts the singleton `vendor_sync_settings` row (`id = 'default'`) controlling
+ * global drip-sync scheduling and drop-breaker thresholds (`super_admin` only).
+ */
+export async function updateVendorSyncSettingsAction(rawInput: unknown) {
+  const session = await requireSuperAdmin()
+  const parsed = updateVendorSyncSettingsSchema.safeParse(rawInput)
+  if (!parsed.success) {
+    return {
+      success: false as const,
+      error:
+        parsed.error.issues[0]?.message ||
+        "Invalid vendor sync settings payload.",
+    }
+  }
+
+  const normalizedRatio = Math.round(parsed.data.dropBreakerRatio * 100) / 100
+  const now = new Date()
+
+  try {
+    const saved = await withTransaction(async (tx) => {
+      const [before] = await tx
+        .select()
+        .from(schema.vendorSyncSettings)
+        .where(eq(schema.vendorSyncSettings.id, "default"))
+        .limit(1)
+
+      const [updated] = await tx
+        .insert(schema.vendorSyncSettings)
+        .values({
+          id: "default",
+          globalEnabled: parsed.data.globalEnabled,
+          windowStartPkt: parsed.data.windowStartPkt,
+          windowEndPkt: parsed.data.windowEndPkt,
+          cadenceMinutes: parsed.data.cadenceMinutes,
+          dropBreakerRatio: normalizedRatio,
+          dropBreakerConfirmations: parsed.data.dropBreakerConfirmations,
+          updatedByUserId: session.user.id,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: schema.vendorSyncSettings.id,
+          set: {
+            globalEnabled: parsed.data.globalEnabled,
+            windowStartPkt: parsed.data.windowStartPkt,
+            windowEndPkt: parsed.data.windowEndPkt,
+            cadenceMinutes: parsed.data.cadenceMinutes,
+            dropBreakerRatio: normalizedRatio,
+            dropBreakerConfirmations: parsed.data.dropBreakerConfirmations,
+            updatedByUserId: session.user.id,
+            updatedAt: now,
+          },
+        })
+        .returning()
+
+      await recordAuditLog(
+        {
+          actorId: session.user.id,
+          actorRole: session.user.role,
+          action: "vendor_sync.settings.updated",
+          entityType: "vendor_sync_settings",
+          entityId: "default",
+          before: before
+            ? {
+                globalEnabled: before.globalEnabled,
+                windowStartPkt: before.windowStartPkt,
+                windowEndPkt: before.windowEndPkt,
+                cadenceMinutes: before.cadenceMinutes,
+                dropBreakerRatio: before.dropBreakerRatio,
+                dropBreakerConfirmations: before.dropBreakerConfirmations,
+              }
+            : null,
+          after: {
+            globalEnabled: updated.globalEnabled,
+            windowStartPkt: updated.windowStartPkt,
+            windowEndPkt: updated.windowEndPkt,
+            cadenceMinutes: updated.cadenceMinutes,
+            dropBreakerRatio: updated.dropBreakerRatio,
+            dropBreakerConfirmations: updated.dropBreakerConfirmations,
+          },
+        },
+        tx
+      )
+
+      return updated
+    })
+
+    revalidateSyncControlPlanePaths()
+    return {
+      success: true as const,
+      settings: {
+        id: saved.id,
+        globalEnabled: saved.globalEnabled,
+        windowStartPkt: saved.windowStartPkt,
+        windowEndPkt: saved.windowEndPkt,
+        cadenceMinutes: saved.cadenceMinutes,
+        dropBreakerRatio: Number(saved.dropBreakerRatio),
+        dropBreakerConfirmations: saved.dropBreakerConfirmations,
+        updatedAt: saved.updatedAt.toISOString(),
+      },
+    }
+  } catch (err: unknown) {
+    return {
+      success: false as const,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to save vendor sync settings.",
+    }
+  }
+}
+
+/**
+ * Updates per-supplier sync flags (`isActive`, `autoUpdatePublishedOnSync`,
+ * `autoPublishNewItems`) with audit logging (`super_admin` only).
+ */
+export async function toggleSupplierSyncFlagsAction(rawInput: unknown) {
+  const session = await requireSuperAdmin()
+  const parsed = toggleSupplierSyncFlagsSchema.safeParse(rawInput)
+  if (!parsed.success) {
+    return {
+      success: false as const,
+      error:
+        parsed.error.issues[0]?.message ||
+        "Invalid supplier sync flags payload.",
+    }
+  }
+
+  const { supplierId, isActive, autoUpdatePublishedOnSync, autoPublishNewItems } =
+    parsed.data
+  const now = new Date()
+
+  try {
+    const saved = await withTransaction(async (tx) => {
+      const [before] = await tx
+        .select({
+          id: schema.suppliers.id,
+          name: schema.suppliers.name,
+          isActive: schema.suppliers.isActive,
+          autoUpdatePublishedOnSync: schema.suppliers.autoUpdatePublishedOnSync,
+          autoPublishNewItems: schema.suppliers.autoPublishNewItems,
+        })
+        .from(schema.suppliers)
+        .where(eq(schema.suppliers.id, supplierId))
+        .limit(1)
+
+      if (!before) {
+        return null
+      }
+
+      const [updated] = await tx
+        .update(schema.suppliers)
+        .set({
+          ...(isActive !== undefined ? { isActive } : {}),
+          ...(autoUpdatePublishedOnSync !== undefined
+            ? { autoUpdatePublishedOnSync }
+            : {}),
+          ...(autoPublishNewItems !== undefined ? { autoPublishNewItems } : {}),
+          updatedAt: now,
+        })
+        .where(eq(schema.suppliers.id, supplierId))
+        .returning({
+          id: schema.suppliers.id,
+          name: schema.suppliers.name,
+          isActive: schema.suppliers.isActive,
+          autoUpdatePublishedOnSync: schema.suppliers.autoUpdatePublishedOnSync,
+          autoPublishNewItems: schema.suppliers.autoPublishNewItems,
+        })
+
+      if (!updated) {
+        return null
+      }
+
+      await recordAuditLog(
+        {
+          actorId: session.user.id,
+          actorRole: session.user.role,
+          action: "vendor_sync.supplier_flags.updated",
+          entityType: "supplier",
+          entityId: supplierId,
+          before: {
+            isActive: before.isActive,
+            autoUpdatePublishedOnSync: before.autoUpdatePublishedOnSync,
+            autoPublishNewItems: before.autoPublishNewItems,
+          },
+          after: {
+            isActive: updated.isActive,
+            autoUpdatePublishedOnSync: updated.autoUpdatePublishedOnSync,
+            autoPublishNewItems: updated.autoPublishNewItems,
+          },
+        },
+        tx
+      )
+
+      return updated
+    })
+
+    if (!saved) {
+      return {
+        success: false as const,
+        error: "Supplier record not found.",
+      }
+    }
+
+    revalidateSyncControlPlanePaths()
+    return {
+      success: true as const,
+      supplier: {
+        id: saved.id,
+        isActive: saved.isActive,
+        autoUpdatePublishedOnSync: saved.autoUpdatePublishedOnSync,
+        autoPublishNewItems: saved.autoPublishNewItems,
+      },
+    }
+  } catch (err: unknown) {
+    return {
+      success: false as const,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to update supplier sync flags.",
     }
   }
 }

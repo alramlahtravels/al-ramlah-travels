@@ -257,7 +257,7 @@ describe("Board room-type parity, Admin SLA RSC safety, and OG image hygiene", (
     )
     expect(boardSource).toContain("f.totalOptionsCount > 1")
     expect(boardSource).toContain(
-      "deferredFilters.roomType !== initialFilters.roomType"
+      "deferredFilters.roomType !== effectiveInitialFilters.roomType"
     )
   })
 

@@ -23,6 +23,131 @@ export interface RunSeedOptions {
   resetOperationalData?: boolean
 }
 
+export interface RahimiaHotelOidSeed {
+  readonly city: "makkah" | "madinah"
+  readonly vendorHotelRef: string
+  readonly aliasName: string
+  readonly canonicalHotelName: string
+  readonly distanceMeters: number | null
+  readonly accessType: "walking" | "shuttle"
+  readonly starRating: number | null
+}
+
+/**
+ * Verbatim 12/12 master `HotelOid` GUIDs from Rahimia Group (`Report 07` §4)
+ * seeded into `hotel_aliases` for deterministic Tier-1 canonical resolution.
+ */
+export const RAHIMIA_HOTEL_OID_SEEDS: readonly RahimiaHotelOidSeed[] = [
+  {
+    city: "makkah",
+    vendorHotelRef: "819d4712-1fb3-4e6e-84ec-a58b2a188bd9",
+    aliasName: "EMAAR AL KHAIR GOLDEN HOTEL MAKKAH (800 METER)",
+    canonicalHotelName: "Emaar Al Khair Golden Hotel",
+    distanceMeters: 800,
+    accessType: "walking",
+    starRating: null,
+  },
+  {
+    city: "makkah",
+    vendorHotelRef: "3c5c0bf9-1aea-4eb2-9e94-28efe1be9d6b",
+    aliasName: "ANWAR AL RAYAN MAKKAH (1200 METER)",
+    canonicalHotelName: "Anwar Al Rayan Makkah",
+    distanceMeters: 1200,
+    accessType: "walking",
+    starRating: null,
+  },
+  {
+    city: "makkah",
+    vendorHotelRef: "ac8c3b8f-b860-4654-b192-feb8078d1860",
+    aliasName: "RAWAFED AL ASMIAH SHUTTLE HOTEL MAKKAH",
+    canonicalHotelName: "Rawafed Al Asmiah Hotel",
+    distanceMeters: null,
+    accessType: "shuttle",
+    starRating: null,
+  },
+  {
+    city: "makkah",
+    vendorHotelRef: "f9001585-8d40-476a-a3c6-7fe78c1d1f7d",
+    aliasName: "AL JUHANI AJYAD MAKKAH / SHABAB DELMA 2 (500-550 METER)",
+    canonicalHotelName: "Al Juhani Ajyad Makkah",
+    distanceMeters: 550,
+    accessType: "walking",
+    starRating: null,
+  },
+  {
+    city: "makkah",
+    vendorHotelRef: "f636243f-9fea-4213-be56-33aa1672806b",
+    aliasName: "MATHAR AL JEWAR MAKKAH (500-550 METER)",
+    canonicalHotelName: "Mathar Al Jewar Makkah",
+    distanceMeters: 550,
+    accessType: "walking",
+    starRating: null,
+  },
+  {
+    city: "makkah",
+    vendorHotelRef: "17d9e365-ee76-4083-83ab-37fe9944eaad",
+    aliasName: "VOCO HOTEL",
+    canonicalHotelName: "Voco Makkah (an IHG Hotel)",
+    distanceMeters: null,
+    accessType: "walking",
+    starRating: 5,
+  },
+  {
+    city: "madinah",
+    vendorHotelRef: "9e615e4f-b814-4f6b-bcb6-3fdb7382367d",
+    aliasName: "MANAZIL AL MARJHAAN AL MADINA (1000 METER)",
+    canonicalHotelName: "Manazil Al Marjan Al Madinah",
+    distanceMeters: 1000,
+    accessType: "walking",
+    starRating: null,
+  },
+  {
+    city: "madinah",
+    vendorHotelRef: "6c3f5f3e-0e45-4ceb-8309-18e8d9ecd05e",
+    aliasName: "DIYAR SAFA MADINA (700-750 METER)",
+    canonicalHotelName: "Diyar Safa Madinah",
+    distanceMeters: 750,
+    accessType: "walking",
+    starRating: null,
+  },
+  {
+    city: "madinah",
+    vendorHotelRef: "6ab77b72-c85f-4e13-b3d3-ce29237e34de",
+    aliasName: "SHUQAQ FALAH AWALI/ NOZOL FALAH  AWALI (500-600 METER)",
+    canonicalHotelName: "Shuqaq Falah Awali",
+    distanceMeters: 600,
+    accessType: "walking",
+    starRating: null,
+  },
+  {
+    city: "madinah",
+    vendorHotelRef: "e5c66db1-e42f-42aa-aa3b-a0f08c76a1eb",
+    aliasName: "ARJWAN AL MADINAH /SIMILER MARKAZIA (250-300 METER)",
+    canonicalHotelName: "Arjwan Al Madinah",
+    distanceMeters: 300,
+    accessType: "walking",
+    starRating: null,
+  },
+  {
+    city: "madinah",
+    vendorHotelRef: "be851f6d-27c9-4c90-839c-da4361c79d8c",
+    aliasName: "ALKERAM ALJADID / ALKIRAM ALFIDI (350-400 METER)",
+    canonicalHotelName: "Alkeram Aljadid",
+    distanceMeters: 400,
+    accessType: "walking",
+    starRating: null,
+  },
+  {
+    city: "madinah",
+    vendorHotelRef: "eadb5dfd-7c61-4e22-835c-fa85cb6cc6fc",
+    aliasName: "NUSK AL MADINAH",
+    canonicalHotelName: "Nusk Al Madinah",
+    distanceMeters: null,
+    accessType: "walking",
+    starRating: 5,
+  },
+] as const
+
 function resolveBootstrapPassword(): string {
   const configured = process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim() ?? ""
   const isProd = process.env.NODE_ENV === "production"
@@ -2092,6 +2217,25 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       notes: "Connected via jinnah-travels-mcp public API v1 feed.",
       isActive: true,
     },
+    {
+      name: "Rahimia Group",
+      slug: "rahimia",
+      codePrefix: "RHM",
+      vendorAdapter: "rahimia_mcp",
+      supplierTier: "direct",
+      priorityRank: 15,
+      defaultPriceBasis: "b2b_net",
+      supportsCommissionDeduction: false,
+      umrahMarkupMode: "fixed_pkr",
+      umrahMarkupValue: 20000,
+      ticketMarkupMode: "fixed_pkr",
+      ticketMarkupValue: 4000,
+      commissionDeductionPkr: 0,
+      autoUpdatePublishedOnSync: true,
+      notes:
+        "Connected via rahimia-mcp HTTP feed (paused until --stage-only verification).",
+      isActive: false,
+    },
   ]
 
   for (const vendor of vendorsData) {
@@ -2103,6 +2247,20 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
           name: vendor.name,
           codePrefix: vendor.codePrefix,
           vendorAdapter: vendor.vendorAdapter,
+          ...(vendor.supplierTier !== undefined
+            ? { supplierTier: vendor.supplierTier }
+            : {}),
+          ...(vendor.priorityRank !== undefined
+            ? { priorityRank: vendor.priorityRank }
+            : {}),
+          ...(vendor.defaultPriceBasis !== undefined
+            ? { defaultPriceBasis: vendor.defaultPriceBasis }
+            : {}),
+          ...(vendor.supportsCommissionDeduction !== undefined
+            ? {
+                supportsCommissionDeduction: vendor.supportsCommissionDeduction,
+              }
+            : {}),
           umrahMarkupMode: vendor.umrahMarkupMode,
           umrahMarkupValue: vendor.umrahMarkupValue,
           ticketMarkupMode: vendor.ticketMarkupMode,
@@ -2120,8 +2278,154 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
     }
   }
   console.log(
-    "   ✅ 4 MCP suppliers seeded (UpSky, SAER.PK, The Flight Centre, Jinnah Travels)."
+    "   ✅ 5 MCP suppliers seeded (UpSky, SAER.PK, The Flight Centre, Jinnah Travels, Rahimia Group)."
   )
+
+  const rahimiaSupplier = await db.query.suppliers.findFirst({
+    where: eq(schema.suppliers.slug, "rahimia"),
+    columns: { id: true },
+  })
+  if (rahimiaSupplier) {
+    let rahimiaAliasesEnsured = 0
+    for (const entry of RAHIMIA_HOTEL_OID_SEEDS) {
+      const existingByRef = await db.query.hotelAliases.findFirst({
+        where: and(
+          eq(schema.hotelAliases.supplierId, rahimiaSupplier.id),
+          eq(schema.hotelAliases.vendorHotelRef, entry.vendorHotelRef)
+        ),
+        columns: { id: true },
+      })
+      if (existingByRef) {
+        rahimiaAliasesEnsured += 1
+        continue
+      }
+
+      const canonicalFromAlias = canonicalizeHotelName(
+        entry.city,
+        entry.aliasName
+      )
+      const canonicalFromName = canonicalizeHotelName(
+        entry.city,
+        entry.canonicalHotelName
+      )
+      const canonicalKey =
+        canonicalFromAlias.canonicalKey || canonicalFromName.canonicalKey
+      const normalizedAlias = (
+        canonicalFromAlias.normalizedAlias ||
+        entry.aliasName.trim().toLowerCase()
+      ).slice(0, 160)
+
+      if (!canonicalKey || !normalizedAlias) {
+        continue
+      }
+
+      const existingHotel = await db.query.hotels.findFirst({
+        where: and(
+          eq(schema.hotels.city, entry.city),
+          eq(schema.hotels.canonicalKey, canonicalKey)
+        ),
+        columns: { id: true },
+      })
+
+      let resolvedHotelId: string | null = existingHotel?.id ?? null
+
+      if (!resolvedHotelId) {
+        const distanceLabel =
+          entry.distanceMeters !== null
+            ? `${entry.distanceMeters}m ${entry.accessType === "shuttle" ? "(Shuttle)" : "Walk"}`
+            : entry.accessType === "shuttle"
+              ? "Shuttle Service (Distance TBD)"
+              : "Distance Pending Verification"
+
+        const [insertedHotel] = await db
+          .insert(schema.hotels)
+          .values({
+            name: entry.canonicalHotelName,
+            city: entry.city,
+            canonicalKey,
+            starRating: entry.starRating,
+            distanceMeters: entry.distanceMeters,
+            distanceLabel,
+            accessType: entry.accessType,
+            imageUrl: "",
+            galleryUrls: [],
+            googleMapsUrl: buildFallbackGoogleMapsUrl(
+              entry.canonicalHotelName,
+              entry.city
+            ),
+            isVerified: false,
+            isFeatured: false,
+            isActive: true,
+          })
+          .onConflictDoNothing()
+          .returning({ id: schema.hotels.id })
+        resolvedHotelId = insertedHotel?.id ?? null
+
+        if (!resolvedHotelId) {
+          const afterConflict = await db.query.hotels.findFirst({
+            where: and(
+              eq(schema.hotels.city, entry.city),
+              eq(schema.hotels.canonicalKey, canonicalKey)
+            ),
+            columns: { id: true },
+          })
+          resolvedHotelId = afterConflict?.id ?? null
+        }
+      }
+
+      if (!resolvedHotelId) {
+        continue
+      }
+
+      const existingByNorm = await db.query.hotelAliases.findFirst({
+        where: and(
+          eq(schema.hotelAliases.city, entry.city),
+          eq(schema.hotelAliases.normalizedAlias, normalizedAlias)
+        ),
+        columns: { id: true, supplierId: true, vendorHotelRef: true },
+      })
+
+      if (existingByNorm) {
+        if (
+          existingByNorm.supplierId === null &&
+          existingByNorm.vendorHotelRef === null
+        ) {
+          await db
+            .update(schema.hotelAliases)
+            .set({
+              supplierId: rahimiaSupplier.id,
+              vendorHotelRef: entry.vendorHotelRef,
+            })
+            .where(eq(schema.hotelAliases.id, existingByNorm.id))
+          rahimiaAliasesEnsured += 1
+        } else if (
+          existingByNorm.supplierId !== rahimiaSupplier.id ||
+          existingByNorm.vendorHotelRef !== entry.vendorHotelRef
+        ) {
+          console.warn(
+            `   ⚠️ Skipping Rahimia HotelOid alias "${entry.aliasName}" (city="${entry.city}", normalized="${normalizedAlias}", vendorHotelRef="${entry.vendorHotelRef}"): owned by supplierId="${existingByNorm.supplierId ?? "none"}", vendorHotelRef="${existingByNorm.vendorHotelRef ?? "none"}".`
+          )
+        }
+        continue
+      }
+
+      await db
+        .insert(schema.hotelAliases)
+        .values({
+          hotelId: resolvedHotelId,
+          city: entry.city,
+          aliasName: entry.aliasName,
+          normalizedAlias,
+          supplierId: rahimiaSupplier.id,
+          vendorHotelRef: entry.vendorHotelRef,
+        })
+        .onConflictDoNothing()
+      rahimiaAliasesEnsured += 1
+    }
+    console.log(
+      `   ✅ ${rahimiaAliasesEnsured}/${RAHIMIA_HOTEL_OID_SEEDS.length} Rahimia HotelOid aliases ensured.`
+    )
+  }
 
   // Package 1: Royal VIP
   const pkg1Slug = "royal-ramadan-15-day-luxury-umrah"

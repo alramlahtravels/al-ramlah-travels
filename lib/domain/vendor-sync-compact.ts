@@ -1,8 +1,10 @@
 import { logger } from "@/lib/logger"
-import type {
-  AlRamlahVendorSyncHotelOptionV2,
-  AlRamlahVendorSyncHotelV2,
-  AlRamlahVendorSyncPackageV2,
+import {
+  alRamlahVendorSyncStayLegV2Schema,
+  type AlRamlahVendorSyncHotelOptionV2,
+  type AlRamlahVendorSyncHotelV2,
+  type AlRamlahVendorSyncPackageV2,
+  type AlRamlahVendorSyncStayLegV2,
 } from "@/lib/validations/vendor-sync"
 
 export type CompactHotelTuple = [
@@ -11,6 +13,11 @@ export type CompactHotelTuple = [
   distanceMeters: number | null,
   isShuttle: 0 | 1,
   road: string | null,
+  orSimilar?: 0 | 1 | null,
+  googleMapsUrl?: string | null,
+  latitude?: number | null,
+  longitude?: number | null,
+  vendorHotelRef?: string | null,
 ]
 
 export type CompactHotelOptionTuple = [
@@ -26,7 +33,8 @@ export type CompactHotelOptionTuple = [
   double: number | null,
   childWithoutBed: number | null,
   infant: number | null,
-  titleOverride?: string,
+  titleOverride?: string | null,
+  stays?: AlRamlahVendorSyncStayLegV2[],
 ]
 
 export interface ExpandedHotelOption {
@@ -36,6 +44,7 @@ export interface ExpandedHotelOption {
   madinahNights: number
   makkahHotel: AlRamlahVendorSyncHotelV2
   madinahHotel: AlRamlahVendorSyncHotelV2 | null
+  stays?: AlRamlahVendorSyncStayLegV2[]
   trueNetPkr: {
     sharing: number | null
     quint: number | null
@@ -87,6 +96,110 @@ function getLowestPositiveBedNetPkr(
   return candidates.length > 0 ? Math.min(...candidates) : Number.POSITIVE_INFINITY
 }
 
+function isValidLatitude(val: unknown): val is number {
+  return typeof val === "number" && Number.isFinite(val) && val >= -90 && val <= 90
+}
+
+function isValidLongitude(val: unknown): val is number {
+  return (
+    typeof val === "number" && Number.isFinite(val) && val >= -180 && val <= 180
+  )
+}
+
+function normalizeStayLegs(
+  raw: unknown
+): AlRamlahVendorSyncStayLegV2[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const valid: AlRamlahVendorSyncStayLegV2[] = []
+  for (const entry of raw) {
+    if (valid.length >= 10) break
+    const parsed = alRamlahVendorSyncStayLegV2Schema.safeParse(entry)
+    if (parsed.success) {
+      valid.push(parsed.data)
+    }
+  }
+  return valid.length > 0 ? valid : undefined
+}
+
+function toCompactHotelTuple(h: AlRamlahVendorSyncHotelV2): CompactHotelTuple {
+  const tuple: CompactHotelTuple = [
+    h.name.trim(),
+    h.stars ?? null,
+    h.distanceMeters ?? null,
+    h.isShuttle ? 1 : 0,
+    h.road ?? null,
+  ]
+  const orSimilarSlot: 0 | 1 | null =
+    typeof h.orSimilar === "boolean" ? (h.orSimilar ? 1 : 0) : null
+  const mapsUrlSlot: string | null =
+    typeof h.googleMapsUrl === "string" && h.googleMapsUrl.trim()
+      ? h.googleMapsUrl.trim()
+      : null
+  const latSlot: number | null = isValidLatitude(h.latitude) ? h.latitude : null
+  const lngSlot: number | null = isValidLongitude(h.longitude)
+    ? h.longitude
+    : null
+  const refSlot: string | null =
+    typeof h.vendorHotelRef === "string" && h.vendorHotelRef.trim()
+      ? h.vendorHotelRef.trim()
+      : null
+
+  if (refSlot !== null) {
+    return [
+      tuple[0],
+      tuple[1],
+      tuple[2],
+      tuple[3],
+      tuple[4],
+      orSimilarSlot,
+      mapsUrlSlot,
+      latSlot,
+      lngSlot,
+      refSlot,
+    ]
+  }
+  if (lngSlot !== null) {
+    return [
+      tuple[0],
+      tuple[1],
+      tuple[2],
+      tuple[3],
+      tuple[4],
+      orSimilarSlot,
+      mapsUrlSlot,
+      latSlot,
+      lngSlot,
+    ]
+  }
+  if (latSlot !== null) {
+    return [
+      tuple[0],
+      tuple[1],
+      tuple[2],
+      tuple[3],
+      tuple[4],
+      orSimilarSlot,
+      mapsUrlSlot,
+      latSlot,
+    ]
+  }
+  if (mapsUrlSlot !== null) {
+    return [
+      tuple[0],
+      tuple[1],
+      tuple[2],
+      tuple[3],
+      tuple[4],
+      orSimilarSlot,
+      mapsUrlSlot,
+    ]
+  }
+  if (orSimilarSlot !== null) {
+    return [tuple[0], tuple[1], tuple[2], tuple[3], tuple[4], orSimilarSlot]
+  }
+  return tuple
+}
+
 function hotelDedupeKey(h: AlRamlahVendorSyncHotelV2): string {
   return [
     h.name.trim().toLowerCase(),
@@ -94,6 +207,11 @@ function hotelDedupeKey(h: AlRamlahVendorSyncHotelV2): string {
     h.distanceMeters ?? "",
     h.isShuttle ? "1" : "0",
     (h.road ?? "").trim().toLowerCase(),
+    typeof h.orSimilar === "boolean" ? (h.orSimilar ? "1" : "0") : "",
+    (h.googleMapsUrl ?? "").trim(),
+    isValidLatitude(h.latitude) ? h.latitude : "",
+    isValidLongitude(h.longitude) ? h.longitude : "",
+    (h.vendorHotelRef ?? "").trim(),
   ].join("|")
 }
 
@@ -151,13 +269,7 @@ export function compactVendorPackagePayloadForStorage(
     const existing = hotelIndexMap.get(key)
     if (existing !== undefined) return existing
     const idx = compactHotels.length
-    compactHotels.push([
-      h.name.trim(),
-      h.stars ?? null,
-      h.distanceMeters ?? null,
-      h.isShuttle ? 1 : 0,
-      h.road ?? null,
-    ])
+    compactHotels.push(toCompactHotelTuple(h))
     hotelIndexMap.set(key, idx)
     return idx
   }
@@ -175,6 +287,45 @@ export function compactVendorPackagePayloadForStorage(
       ? `${opt.makkahHotel.name.trim()} & ${opt.madinahHotel.name.trim()}`
       : opt.makkahHotel.name.trim()
     const cleanTitle = (opt.title ?? "").trim()
+    const hasTitleOverride = Boolean(cleanTitle && cleanTitle !== defaultTitle)
+    const validStays = normalizeStayLegs(opt.stays)
+    if (validStays) {
+      const tupleWithStays: CompactHotelOptionTuple = [
+        cleanRef,
+        mIdx,
+        dIdx,
+        opt.makkahNights,
+        opt.madinahNights,
+        opt.trueNetPkr.sharing,
+        opt.trueNetPkr.quint,
+        opt.trueNetPkr.quad,
+        opt.trueNetPkr.triple,
+        opt.trueNetPkr.double,
+        opt.trueNetPkr.childWithoutBed,
+        opt.trueNetPkr.infant,
+        hasTitleOverride ? cleanTitle : null,
+        validStays,
+      ]
+      return tupleWithStays
+    }
+    if (hasTitleOverride) {
+      const tupleWithTitle: CompactHotelOptionTuple = [
+        cleanRef,
+        mIdx,
+        dIdx,
+        opt.makkahNights,
+        opt.madinahNights,
+        opt.trueNetPkr.sharing,
+        opt.trueNetPkr.quint,
+        opt.trueNetPkr.quad,
+        opt.trueNetPkr.triple,
+        opt.trueNetPkr.double,
+        opt.trueNetPkr.childWithoutBed,
+        opt.trueNetPkr.infant,
+        cleanTitle,
+      ]
+      return tupleWithTitle
+    }
     const tuple: CompactHotelOptionTuple = [
       cleanRef,
       mIdx,
@@ -189,9 +340,6 @@ export function compactVendorPackagePayloadForStorage(
       opt.trueNetPkr.childWithoutBed,
       opt.trueNetPkr.infant,
     ]
-    if (cleanTitle && cleanTitle !== defaultTitle) {
-      tuple.push(cleanTitle)
-    }
     return tuple
   })
 
@@ -213,6 +361,12 @@ function hydrateHotelTuple(
   const name = tuple[0].trim()
   if (!name) return null
   const rawDistance = toFiniteNullableNumber(tuple[2])
+  const orSimilarRaw = tuple[5]
+  const mapsUrlRaw = tuple[6]
+  const latRaw = tuple[7]
+  const lngRaw = tuple[8]
+  const refRaw = tuple[9]
+
   return {
     name,
     stars: toFiniteNullableNumber(tuple[1]),
@@ -220,6 +374,17 @@ function hydrateHotelTuple(
       rawDistance !== null && rawDistance >= 0 ? Math.round(rawDistance) : null,
     isShuttle: tuple[3] === 1,
     road: typeof tuple[4] === "string" && tuple[4].trim() ? tuple[4].trim() : null,
+    ...(orSimilarRaw === 0 || orSimilarRaw === 1
+      ? { orSimilar: orSimilarRaw === 1 }
+      : {}),
+    ...(typeof mapsUrlRaw === "string" && mapsUrlRaw.trim()
+      ? { googleMapsUrl: mapsUrlRaw.trim() }
+      : {}),
+    ...(isValidLatitude(latRaw) ? { latitude: latRaw } : {}),
+    ...(isValidLongitude(lngRaw) ? { longitude: lngRaw } : {}),
+    ...(typeof refRaw === "string" && refRaw.trim()
+      ? { vendorHotelRef: refRaw.trim() }
+      : {}),
   }
 }
 
@@ -244,11 +409,15 @@ function normalizeLegacyHotel(raw: unknown): AlRamlahVendorSyncHotelV2 | null {
               : null,
         }
       : {}),
-    ...(typeof raw.latitude === "number" && Number.isFinite(raw.latitude)
-      ? { latitude: raw.latitude }
-      : {}),
-    ...(typeof raw.longitude === "number" && Number.isFinite(raw.longitude)
-      ? { longitude: raw.longitude }
+    ...(isValidLatitude(raw.latitude) ? { latitude: raw.latitude } : {}),
+    ...(isValidLongitude(raw.longitude) ? { longitude: raw.longitude } : {}),
+    ...(raw.vendorHotelRef !== undefined
+      ? {
+          vendorHotelRef:
+            typeof raw.vendorHotelRef === "string"
+              ? raw.vendorHotelRef.trim() || null
+              : null,
+        }
       : {}),
   }
 }
@@ -271,6 +440,8 @@ function normalizeLegacyHotelOption(raw: unknown): ExpandedHotelOption | null {
       ? raw.title.trim()
       : defaultTitle
 
+  const stays = normalizeStayLegs(raw.stays)
+
   return {
     optionRef,
     title,
@@ -278,6 +449,7 @@ function normalizeLegacyHotelOption(raw: unknown): ExpandedHotelOption | null {
     madinahNights: toNonNegativeInt(raw.madinahNights, 0),
     makkahHotel,
     madinahHotel,
+    ...(stays ? { stays } : {}),
     trueNetPkr: {
       sharing: toFiniteNullableNumber(rawNet.sharing),
       quint: toFiniteNullableNumber(rawNet.quint),
@@ -376,6 +548,7 @@ export function expandVendorPayloadHotelOptions(
         typeof tuple[12] === "string" && tuple[12].trim()
           ? tuple[12].trim()
           : defaultTitle
+      const stays = normalizeStayLegs(tuple[13])
 
       expanded.push({
         optionRef,
@@ -384,6 +557,7 @@ export function expandVendorPayloadHotelOptions(
         madinahNights: toNonNegativeInt(tuple[4], 0),
         makkahHotel,
         madinahHotel,
+        ...(stays ? { stays } : {}),
         trueNetPkr: {
           sharing: toFiniteNullableNumber(tuple[5]),
           quint: toFiniteNullableNumber(tuple[6]),

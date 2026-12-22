@@ -13,7 +13,7 @@ import {
   or,
   sql,
 } from "drizzle-orm"
-import { db } from "@/db"
+import { db, type Database } from "@/db"
 import {
   applicationDocuments,
   applicationPayments,
@@ -33,7 +33,8 @@ import { agencySettings } from "@/db/schema/settings"
 import { vendorSyncItems } from "@/db/schema/suppliers"
 import { getCompanyInfo } from "@/lib/company-info"
 import { BRAND_GOOGLE_REVIEW_URL } from "@/lib/constants/brand"
-import { addDays } from "@/lib/domain/date-chaining"
+import { addDays, getPktTodayIso } from "@/lib/domain/date-chaining"
+import { bumpInventoryRevisionTx } from "@/lib/domain/inventory-revision"
 import { resolveAnchorReturnDateIso } from "@/lib/domain/pilgrim-documents"
 import { escapeHtml } from "@/lib/security/html-escape"
 import {
@@ -1652,9 +1653,14 @@ export async function runPiiAndMediaRetentionPurge(
       .where(
         and(
           lt(vendorSyncItems.lastSyncedAt, vendorSyncCutoff),
+          ne(vendorSyncItems.status, "dismissed"),
           or(
-            inArray(vendorSyncItems.status, ["staged", "dismissed"]),
+            eq(vendorSyncItems.status, "staged"),
             and(
+              inArray(vendorSyncItems.status, [
+                "removed_upstream",
+                "quarantined",
+              ]),
               inArray(vendorSyncItems.itemKind, [
                 "umrah_package",
                 "group_ticket",
@@ -1685,8 +1691,76 @@ export async function runPiiAndMediaRetentionPurge(
 
 export const runPiiAndMediaRetentionPurgeInline = runPiiAndMediaRetentionPurge
 
+export interface NightlyExpiredInventorySweepSummary {
+  todayPkt: string
+  closedDepartures: number
+  closedTickets: number
+  bumpedRevision: number | null
+}
+
 /**
- * Scheduled Cron #4: Nightly PII & Media Retention Purge (`T-074`, `OD-06`, `OD-07`).
+ * Nightly PKT expired-inventory closure sweep (`Spec 0063` AC-5).
+ * Marks past-dated `group_departures` (`open`/`filling_fast`) and active `group_tickets`
+ * as `closed` with `closedReason = 'expired'` (and `isActive = false` for tickets),
+ * atomically bumping `agency_settings.inventory_revision` whenever any row closes.
+ */
+export async function runNightlyExpiredInventorySweep(
+  database: Database = db,
+  now: Date = new Date()
+): Promise<NightlyExpiredInventorySweepSummary> {
+  const todayPkt = getPktTodayIso(now)
+
+  return database.transaction(async (tx) => {
+    const closedDepartureRows = await tx
+      .update(groupDepartures)
+      .set({
+        status: "closed",
+        closedReason: "expired",
+        updatedAt: now,
+      })
+      .where(
+        and(
+          lt(groupDepartures.departureDate, todayPkt),
+          inArray(groupDepartures.status, ["open", "filling_fast"])
+        )
+      )
+      .returning({ id: groupDepartures.id })
+
+    const closedTicketRows = await tx
+      .update(groupTickets)
+      .set({
+        status: "closed",
+        isActive: false,
+        closedReason: "expired",
+        updatedAt: now,
+      })
+      .where(
+        and(
+          lt(groupTickets.outboundDate, todayPkt),
+          eq(groupTickets.isActive, true)
+        )
+      )
+      .returning({ id: groupTickets.id })
+
+    const closedDepartures = closedDepartureRows.length
+    const closedTickets = closedTicketRows.length
+    let bumpedRevision: number | null = null
+
+    if (closedDepartures + closedTickets > 0) {
+      bumpedRevision = await bumpInventoryRevisionTx(tx)
+    }
+
+    return {
+      todayPkt,
+      closedDepartures,
+      closedTickets,
+      bumpedRevision,
+    }
+  })
+}
+
+/**
+ * Scheduled Cron #4: Nightly PII & Media Retention Purge + Expired-Inventory Sweep (`T-074`, `OD-06`, `OD-07`, `Spec 0063` AC-5).
  * Runs once nightly at `03:30 PKT` (`Asia/Karachi`, `PRODUCTION` only, `concurrencyLimit: 1`).
  */
 export const piiAndMediaRetentionPurgeSchedule = schedules.task({
@@ -1710,7 +1784,16 @@ export const piiAndMediaRetentionPurgeSchedule = schedules.task({
         staleRateLimitRowsDeleted: summary.staleRateLimitRowsDeleted,
         staleVendorSyncItemsDeleted: summary.staleVendorSyncItemsDeleted,
       })
-      return summary
+
+      const expirySweep = await runNightlyExpiredInventorySweep(db, new Date())
+      logger.info("Completed nightly expired-inventory closure sweep", {
+        todayPkt: expirySweep.todayPkt,
+        closedDepartures: expirySweep.closedDepartures,
+        closedTickets: expirySweep.closedTickets,
+        bumpedRevision: expirySweep.bumpedRevision,
+      })
+
+      return { ...summary, expirySweep }
     } catch (error) {
       return rethrowAsTaskError(
         error,

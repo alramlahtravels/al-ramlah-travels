@@ -25,8 +25,10 @@ import { db } from "@/db"
 import * as schema from "@/db/schema"
 import { requireAdminPageSession } from "@/lib/auth-guard"
 import { getCompanyInfo } from "@/lib/company-info"
+import { sanitizeInquirySnapshotForRole } from "@/lib/domain/inquiry-snapshot"
 import { summarizeLedgerEntries } from "@/lib/domain/payment-ledger"
 import { resolveGroupBookingItineraryWithSync } from "@/lib/domain/voucher-itinerary"
+import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
 
 export const metadata = {
   title: "Official Pilgrim Confirmation Voucher | Al Ramlah Travels",
@@ -178,7 +180,18 @@ export default async function ApplicationVoucherPage({
     )
   }
 
+  const isSuperAdmin = session.user.role === "super_admin"
+  const formatVoucherCode = (code: string | null | undefined): string => {
+    const trimmed = (code ?? "").trim()
+    if (!trimmed) return ""
+    return isSuperAdmin ? trimmed : maskPublicVendorCode(trimmed)
+  }
+
   const resolvedItinerary = await resolveGroupBookingItineraryWithSync({
+    inquirySnapshotJson: sanitizeInquirySnapshotForRole(
+      app.inquirySnapshotJson,
+      isSuperAdmin ? "super_admin" : "staff"
+    ),
     groupPackage: app.groupPackage,
     selectedHotelOptionCode: app.selectedHotelOptionCode,
     selectedRoomType: app.selectedRoomType,
@@ -188,6 +201,85 @@ export default async function ApplicationVoucherPage({
     departureCity: app.departureCity,
     preferredAirline: app.preferredAirline,
   })
+
+  const isSnapshot = resolvedItinerary.resolutionTier === "snapshot"
+  const resolvedFlight = resolvedItinerary.flight
+  const preferSnapshotStays = isSnapshot && resolvedItinerary.stays.length > 0
+  const displayBatchCode = formatVoucherCode(
+    isSnapshot
+      ? resolvedFlight?.batchCode
+      : (resolvedFlight?.batchCode ?? app.groupDeparture?.batchCode)
+  )
+  const displayTicketCode = formatVoucherCode(
+    isSnapshot
+      ? resolvedFlight?.ticketCode
+      : (resolvedFlight?.ticketCode ?? app.groupTicket?.ticketCode)
+  )
+  const travelDatesLabel =
+    isSnapshot && resolvedFlight?.departureDate
+      ? `${resolvedFlight.departureDate}${
+          resolvedFlight.returnDate ? ` → ${resolvedFlight.returnDate}` : ""
+        }`
+      : app.ksaArrivalDate && app.ksaDepartureDate
+        ? `${app.ksaArrivalDate} → ${app.ksaDepartureDate}`
+        : resolvedFlight?.departureDate
+          ? `${resolvedFlight.departureDate}${
+              resolvedFlight.returnDate ? ` → ${resolvedFlight.returnDate}` : ""
+            }`
+          : app.groupDeparture
+            ? `${app.groupDeparture.departureDate} → ${app.groupDeparture.returnDate}`
+            : app.groupTicket
+              ? `${app.groupTicket.outboundDate}${
+                  app.groupTicket.returnDate
+                    ? ` → ${app.groupTicket.returnDate}`
+                    : ""
+                }`
+              : "Confirmed per Flight Ticket"
+  const isTicketFlight =
+    resolvedFlight?.kind === "group_ticket" || Boolean(app.groupTicket)
+  const useSnapshotTicketFlight =
+    isSnapshot && resolvedFlight?.kind === "group_ticket"
+  const ticketAirlineLabel = useSnapshotTicketFlight
+    ? (resolvedFlight.airlineLabel ?? "Confirmed Carrier")
+    : (resolvedFlight?.airlineLabel ??
+      app.groupTicket?.airlineNameSnapshot ??
+      "Confirmed Carrier")
+  const ticketSectorLabel = useSnapshotTicketFlight
+    ? (resolvedFlight.sector ?? "Confirmed Sector")
+    : (resolvedFlight?.sector ?? app.groupTicket?.sector ?? "Confirmed Sector")
+  const ticketOutboundFlightNo = useSnapshotTicketFlight
+    ? (resolvedFlight.outboundFlightNumber ?? "Confirmed")
+    : (resolvedFlight?.outboundFlightNumber ??
+      app.groupTicket?.outboundFlightNumber ??
+      "Confirmed")
+  const ticketOutboundDate = useSnapshotTicketFlight
+    ? (resolvedFlight.departureDate ?? "")
+    : (resolvedFlight?.departureDate ?? app.groupTicket?.outboundDate ?? "")
+  const ticketOutboundTime = useSnapshotTicketFlight
+    ? (resolvedFlight.outboundTime ?? null)
+    : (resolvedFlight?.outboundTime ?? app.groupTicket?.outboundTime ?? null)
+  const ticketReturnDate = useSnapshotTicketFlight
+    ? (resolvedFlight.returnDate ?? null)
+    : (resolvedFlight?.returnDate ?? app.groupTicket?.returnDate ?? null)
+  const ticketReturnFlightNo = useSnapshotTicketFlight
+    ? (resolvedFlight.returnFlightNumber ?? null)
+    : (resolvedFlight?.returnFlightNumber ??
+      app.groupTicket?.returnFlightNumber ??
+      null)
+  const ticketReturnTime = useSnapshotTicketFlight
+    ? (resolvedFlight.returnTime ?? null)
+    : (resolvedFlight?.returnTime ?? app.groupTicket?.returnTime ?? null)
+  const ticketIsRoundTrip = useSnapshotTicketFlight
+    ? Boolean(resolvedFlight.isRoundTrip)
+    : Boolean(resolvedFlight?.isRoundTrip ?? app.groupTicket?.isRoundTrip)
+  const ticketBaggageAllowance = useSnapshotTicketFlight
+    ? (resolvedFlight.baggageAllowance ?? null)
+    : (resolvedFlight?.baggageAllowance ??
+      app.groupTicket?.baggageAllowance ??
+      null)
+  const ticketMealIncluded = useSnapshotTicketFlight
+    ? Boolean(resolvedFlight.mealIncluded)
+    : Boolean(resolvedFlight?.mealIncluded ?? app.groupTicket?.mealIncluded)
 
   const baseAppUrl = (
     process.env.NEXT_PUBLIC_APP_URL?.trim() || "https://alramlahtravels.com"
@@ -285,26 +377,14 @@ export default async function ApplicationVoucherPage({
                 Travel Dates
               </span>
               <p className="mt-1 text-sm font-bold text-foreground tabular-nums">
-                {app.ksaArrivalDate && app.ksaDepartureDate
-                  ? `${app.ksaArrivalDate} → ${app.ksaDepartureDate}`
-                  : app.groupDeparture
-                    ? `${app.groupDeparture.departureDate} → ${app.groupDeparture.returnDate}`
-                    : app.groupTicket
-                      ? `${app.groupTicket.outboundDate}${
-                          app.groupTicket.returnDate
-                            ? ` → ${app.groupTicket.returnDate}`
-                            : ""
-                        }`
-                      : "Confirmed per Flight Ticket"}
+                {travelDatesLabel}
               </p>
               <p className="text-xs text-muted-foreground">
                 {app.totalKsaDays ? `${app.totalKsaDays} Days` : "Confirmed"} •{" "}
                 {app.groupPackage?.title
                   ? [
                       `${app.groupPackage.title}${
-                        app.groupDeparture?.batchCode
-                          ? ` (${app.groupDeparture.batchCode})`
-                          : ""
+                        displayBatchCode ? ` (${displayBatchCode})` : ""
                       }`,
                       resolvedItinerary.selectedRoomTierLabel,
                     ]
@@ -314,8 +394,8 @@ export default async function ApplicationVoucherPage({
                     ? app.calculatedVisaTier === "long_term"
                       ? "Long-Term Visa"
                       : "Short-Term Visa"
-                    : app.groupTicket
-                      ? app.groupTicket.sector
+                    : isTicketFlight
+                      ? ticketSectorLabel
                       : "Confirmed Itinerary"}
               </p>
             </div>
@@ -341,45 +421,38 @@ export default async function ApplicationVoucherPage({
                 <Plane className="size-4 text-gold" aria-hidden="true" />
                 <span>Flight &amp; Airport Routing</span>
               </h3>
-              {app.groupTicket ? (
+              {isTicketFlight ? (
                 <div className="grid grid-cols-1 gap-4 pt-1 text-xs sm:grid-cols-4">
                   <div>
                     <span className="block text-muted-foreground">Carrier &amp; Sector</span>
                     <span className="font-semibold">
-                      {app.groupTicket.airlineNameSnapshot} ·{" "}
-                      {app.groupTicket.sector}
+                      {ticketAirlineLabel} · {ticketSectorLabel}
                     </span>
                     <span className="mt-0.5 block text-muted-foreground">
                       Ticket:{" "}
                       <span className="font-mono tabular-nums">
-                        {app.groupTicket.ticketCode}
+                        {displayTicketCode || "Confirmed"}
                       </span>
                     </span>
                   </div>
                   <div>
                     <span className="block text-muted-foreground">Outbound Flight</span>
                     <span className="font-mono font-semibold tabular-nums">
-                      {app.groupTicket.outboundFlightNumber} ·{" "}
-                      {app.groupTicket.outboundDate}
-                      {app.groupTicket.outboundTime
-                        ? ` (${app.groupTicket.outboundTime})`
-                        : ""}
+                      {ticketOutboundFlightNo}
+                      {ticketOutboundDate ? ` · ${ticketOutboundDate}` : ""}
+                      {ticketOutboundTime ? ` (${ticketOutboundTime})` : ""}
                     </span>
                   </div>
                   <div>
                     <span className="block text-muted-foreground">
-                      {app.groupTicket.returnDate
-                        ? "Return Flight"
-                        : "Sector Type"}
+                      {ticketReturnDate ? "Return Flight" : "Sector Type"}
                     </span>
                     <span className="font-mono font-semibold tabular-nums">
-                      {app.groupTicket.returnDate
-                        ? `${app.groupTicket.returnFlightNumber ?? "Confirmed"} · ${app.groupTicket.returnDate}${
-                            app.groupTicket.returnTime
-                              ? ` (${app.groupTicket.returnTime})`
-                              : ""
+                      {ticketReturnDate
+                        ? `${ticketReturnFlightNo ?? "Confirmed"} · ${ticketReturnDate}${
+                            ticketReturnTime ? ` (${ticketReturnTime})` : ""
                           }`
-                        : app.groupTicket.isRoundTrip
+                        : ticketIsRoundTrip
                           ? "Round Trip"
                           : "One-Way Sector"}
                     </span>
@@ -387,12 +460,12 @@ export default async function ApplicationVoucherPage({
                   <div>
                     <span className="block text-muted-foreground">Baggage &amp; Meal</span>
                     <span className="font-semibold">
-                      {app.groupTicket.baggageAllowance ?? "Airline Standard"}
-                      {app.groupTicket.mealIncluded ? " · Meal Included" : ""}
+                      {ticketBaggageAllowance ?? "Airline Standard"}
+                      {ticketMealIncluded ? " · Meal Included" : ""}
                     </span>
                   </div>
                 </div>
-              ) : resolvedItinerary.flight?.kind === "group_package" ? (
+              ) : resolvedFlight?.kind === "group_package" ? (
                 <div className="flex flex-col gap-2.5 pt-1 text-xs">
                   <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
                     <div>
@@ -400,7 +473,7 @@ export default async function ApplicationVoucherPage({
                         Departure Origin
                       </span>
                       <span className="font-semibold">
-                        {resolvedItinerary.flight.departureCityLabel ??
+                        {resolvedFlight.departureCityLabel ??
                           "Confirmed Gateway"}
                       </span>
                     </div>
@@ -409,11 +482,8 @@ export default async function ApplicationVoucherPage({
                         Carrier &amp; Batch
                       </span>
                       <span className="font-semibold">
-                        {resolvedItinerary.flight.airlineLabel ??
-                          "Confirmed Carrier"}
-                        {resolvedItinerary.flight.batchCode
-                          ? ` · ${resolvedItinerary.flight.batchCode}`
-                          : ""}
+                        {resolvedFlight.airlineLabel ?? "Confirmed Carrier"}
+                        {displayBatchCode ? ` · ${displayBatchCode}` : ""}
                       </span>
                     </div>
                     <div>
@@ -421,51 +491,51 @@ export default async function ApplicationVoucherPage({
                         Outbound Flight
                       </span>
                       <span className="font-mono font-semibold tabular-nums">
-                        {resolvedItinerary.flight.outboundFlightNumber ?? "Group Block"}
-                        {resolvedItinerary.flight.departureDate
-                          ? ` · ${resolvedItinerary.flight.departureDate}`
+                        {resolvedFlight.outboundFlightNumber ?? "Group Block"}
+                        {resolvedFlight.departureDate
+                          ? ` · ${resolvedFlight.departureDate}`
                           : ""}
                       </span>
                     </div>
                     <div>
                       <span className="block text-muted-foreground">
-                        {resolvedItinerary.flight.returnFlightNumber
+                        {resolvedFlight.returnFlightNumber
                           ? "Return Flight"
                           : "Baggage Allowance"}
                       </span>
                       <span className="font-mono font-semibold tabular-nums">
-                        {resolvedItinerary.flight.returnFlightNumber
-                          ? `${resolvedItinerary.flight.returnFlightNumber}${
-                              resolvedItinerary.flight.returnDate
-                                ? ` · ${resolvedItinerary.flight.returnDate}`
+                        {resolvedFlight.returnFlightNumber
+                          ? `${resolvedFlight.returnFlightNumber}${
+                              resolvedFlight.returnDate
+                                ? ` · ${resolvedFlight.returnDate}`
                                 : ""
                             }`
-                          : (resolvedItinerary.flight.baggageAllowance ??
+                          : (resolvedFlight.baggageAllowance ??
                             "Airline Standard")}
                       </span>
                     </div>
                   </div>
-                  {(resolvedItinerary.flight.baggageAllowance ||
-                    resolvedItinerary.flight.flightScheduleSummary ||
-                    resolvedItinerary.flight.routingNote) && (
+                  {(resolvedFlight.baggageAllowance ||
+                    resolvedFlight.flightScheduleSummary ||
+                    resolvedFlight.routingNote) && (
                     <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border/70 pt-2 text-xs text-muted-foreground">
-                      {resolvedItinerary.flight.baggageAllowance &&
-                        resolvedItinerary.flight.returnFlightNumber && (
+                      {resolvedFlight.baggageAllowance &&
+                        resolvedFlight.returnFlightNumber && (
                           <span>
                             <strong className="text-foreground">Baggage:</strong>{" "}
-                            {resolvedItinerary.flight.baggageAllowance}
+                            {resolvedFlight.baggageAllowance}
                           </span>
                         )}
-                      {resolvedItinerary.flight.flightScheduleSummary && (
+                      {resolvedFlight.flightScheduleSummary && (
                         <span>
                           <strong className="text-foreground">Schedule:</strong>{" "}
-                          {resolvedItinerary.flight.flightScheduleSummary}
+                          {resolvedFlight.flightScheduleSummary}
                         </span>
                       )}
-                      {resolvedItinerary.flight.routingNote && (
+                      {resolvedFlight.routingNote && (
                         <span>
                           <strong className="text-foreground">Routing:</strong>{" "}
-                          {resolvedItinerary.flight.routingNote}
+                          {resolvedFlight.routingNote}
                         </span>
                       )}
                     </div>
@@ -518,7 +588,7 @@ export default async function ApplicationVoucherPage({
                   <span>Confirmed Hotel Accommodations</span>
                 </h3>
                 <div className="flex flex-col gap-2.5 pt-1">
-                  {app.hotelStays.length > 0
+                  {!preferSnapshotStays && app.hotelStays.length > 0
                     ? app.hotelStays.map((stay, idx) => (
                         <div
                           key={stay.id}
@@ -569,6 +639,7 @@ export default async function ApplicationVoucherPage({
                             >
                               {stay.hotelName}
                               {stay.starRating ? ` (${stay.starRating}★)` : ""}
+                              {stay.orSimilar ? " (or similar)" : ""}
                             </p>
                             {stay.distanceLabel ? (
                               <span className="text-xs text-muted-foreground">
@@ -578,9 +649,15 @@ export default async function ApplicationVoucherPage({
                           </div>
                           <div className="sm:text-right">
                             <span className="block font-mono font-semibold tabular-nums">
-                              {stay.nights > 0
-                                ? `${stay.nights} ${stay.nights === 1 ? "Night" : "Nights"} Confirmed`
-                                : "Group Allocation Confirmed"}
+                              {stay.checkInDate && stay.checkOutDate
+                                ? `${stay.checkInDate} → ${stay.checkOutDate}${
+                                    stay.nights > 0
+                                      ? ` (${stay.nights} ${stay.nights === 1 ? "Night" : "Nights"})`
+                                      : ""
+                                  }`
+                                : stay.nights > 0
+                                  ? `${stay.nights} ${stay.nights === 1 ? "Night" : "Nights"} Confirmed`
+                                  : "Group Allocation Confirmed"}
                             </span>
                             {resolvedItinerary.selectedRoomTierLabel ? (
                               <span className="text-xs text-muted-foreground">

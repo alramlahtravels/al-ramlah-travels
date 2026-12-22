@@ -82,6 +82,10 @@ export interface QuickDrawerApplicationItem {
     ticketCode: string
     sector: string
   } | null
+  bookedHotelsSummary?: string | null
+  bookedRoomType?: string | null
+  supplierName?: string | null
+  vendorAdapter?: string | null
 }
 
 interface ApplicationQuickDrawerProps {
@@ -90,6 +94,7 @@ interface ApplicationQuickDrawerProps {
   onOpenChange: (open: boolean) => void
   slaHours?: number
   nowMs?: number
+  isSuperAdmin?: boolean
 }
 
 function getSourceLabel(source: QuickDrawerApplicationItem["source"]): string {
@@ -111,6 +116,7 @@ export function ApplicationQuickDrawer({
   onOpenChange,
   slaHours = 24,
   nowMs = 0,
+  isSuperAdmin = false,
 }: ApplicationQuickDrawerProps) {
   if (!application) {
     return (
@@ -172,9 +178,29 @@ export function ApplicationQuickDrawer({
                 <span className="font-mono text-sm font-bold text-primary">
                   {application.referenceNumber}
                 </span>
-                <Badge variant="outline" className="text-[11px] font-medium">
+                <Badge variant="outline" className="text-xs font-medium">
                   {getSourceLabel(application.source)}
                 </Badge>
+                {application.bookedRoomType && (
+                  <Badge
+                    variant="outline"
+                    className="border-border bg-card text-xs font-medium text-foreground capitalize"
+                  >
+                    {application.bookedRoomType.replace(/_/g, " ")} Room
+                  </Badge>
+                )}
+                {isSuperAdmin === true && application.supplierName && (
+                  <Badge
+                    variant="outline"
+                    className="border-status-success-border bg-status-success-bg text-xs font-semibold text-status-success"
+                  >
+                    {application.supplierName}
+                    {application.vendorAdapter &&
+                    application.vendorAdapter !== "manual"
+                      ? ` · ${application.vendorAdapter.replace(/_mcp$/i, "")}`
+                      : ""}
+                  </Badge>
+                )}
               </div>
               <DrawerTitle className="font-display text-lg font-bold text-foreground">
                 {application.customerName}
@@ -296,6 +322,23 @@ export function ApplicationQuickDrawer({
                 {application.groupTicket.ticketCode} ·{" "}
                 {application.groupTicket.sector}
               </p>
+            )}
+
+            {(application.bookedHotelsSummary || application.bookedRoomType) && (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-secondary/50 px-2.5 py-2 text-xs text-foreground">
+                <Building2
+                  className="size-3.5 shrink-0 text-gold-text"
+                  aria-hidden="true"
+                />
+                <span className="font-medium">
+                  {application.bookedHotelsSummary || "Booked Hotel Tier"}
+                </span>
+                {application.bookedRoomType && (
+                  <span className="text-muted-foreground capitalize">
+                    ({application.bookedRoomType.replace(/_/g, " ")})
+                  </span>
+                )}
+              </div>
             )}
 
             <div className="flex flex-wrap items-center gap-3 text-muted-foreground">

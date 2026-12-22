@@ -2,21 +2,25 @@
 
 import { randomBytes } from "node:crypto"
 import { headers } from "next/headers"
-import { and, eq } from "drizzle-orm"
+import { and, eq, gte, inArray, ne } from "drizzle-orm"
 import { z } from "zod"
 import { db, withTransaction, type DbOrTx } from "@/db"
 import * as schema from "@/db/schema"
+import { parseRoomOccupancyRulesJsonb } from "@/db/schema/jsonb-parsers"
 import {
   getTodayPktIso,
   normalizePublicPhone,
   toWaMeUrl,
 } from "@/components/public/public-utils"
+import {
+  captureGroupPackageSnapshotTx,
+  captureGroupTicketSnapshotTx,
+} from "@/lib/domain/inquiry-snapshot"
 import { computeDefaultDepositRequiredPkr } from "@/lib/domain/payment-ledger"
 import {
   decryptDocumentPortalPath,
   PILGRIM_DOCUMENT_TYPES,
 } from "@/lib/domain/pilgrim-documents"
-import { MIN_HOTEL_BEDS_BY_ROOM_TYPE } from "@/lib/domain/vendor-sync"
 import { enforceRateLimit, extractClientIp } from "@/lib/rate-limit"
 import {
   formatWhatsAppAttributionSuffix,
@@ -24,6 +28,20 @@ import {
   type AttributionPayload,
 } from "@/lib/seo/utm"
 import { resolveServerBookingOptionPricing } from "@/lib/umrah/flight-matrix-engine"
+import {
+  resolveWholeRoomMultipleValidation,
+  type RoomOccupancyRules,
+} from "@/lib/umrah/vendor-winner-comparator"
+
+class BookingRoomValidationError extends Error {
+  readonly fieldErrors?: Record<string, string>
+
+  constructor(message: string, fieldErrors?: Record<string, string>) {
+    super(message)
+    this.name = "BookingRoomValidationError"
+    this.fieldErrors = fieldErrors
+  }
+}
 
 export interface InstantCatalogBookingResult {
   success: boolean
@@ -527,17 +545,6 @@ export async function createInstantCatalogBookingAction(
       const pkgBedAndSeatCount = adults + totalChildren
       const pkgTotalPassportCount = pkgBedAndSeatCount + infants
 
-      const minBeds = MIN_HOTEL_BEDS_BY_ROOM_TYPE[data.roomType]
-      if (hotelBedCount < minBeds) {
-        return {
-          success: false,
-          error: `Private ${data.roomType.toUpperCase()} rooms require at least ${minBeds} bed-occupying pilgrims (Adults + Children with Bed). Select Sharing or request a Custom Umrah Quote for under-occupied private rooms.`,
-          fieldErrors: {
-            roomType: `Requires at least ${minBeds} bed-occupying pilgrims.`,
-          },
-        }
-      }
-
       if (
         childrenWithoutBed > 0 &&
         serverPricing.childWithoutBedRetailPkr <= 0
@@ -555,10 +562,7 @@ export async function createInstantCatalogBookingAction(
 
       const txResult = await withTransaction(async (tx) => {
         const [pkgRow] = await tx
-          .select({
-            id: schema.groupPackages.id,
-            isActive: schema.groupPackages.isActive,
-          })
+          .select()
           .from(schema.groupPackages)
           .where(
             and(
@@ -570,6 +574,23 @@ export async function createInstantCatalogBookingAction(
 
         if (!pkgRow) {
           throw new Error("Selected Umrah package is no longer active.")
+        }
+
+        const roomRules: RoomOccupancyRules = parseRoomOccupancyRulesJsonb(
+          pkgRow.roomOccupancyRulesJson
+        )
+        const roomValidation = resolveWholeRoomMultipleValidation(
+          data.roomType,
+          hotelBedCount,
+          roomRules
+        )
+        if (!roomValidation.valid) {
+          const message =
+            roomValidation.message ??
+            `Selected ${data.roomType.toUpperCase()} room does not match required occupancy rules.`
+          throw new BookingRoomValidationError(message, {
+            roomType: message,
+          })
         }
 
         let liveDeparture:
@@ -672,6 +693,49 @@ export async function createInstantCatalogBookingAction(
             : " Seats are soft-held pending deposit verification."
         }`
 
+        const snapshotBundle = await captureGroupPackageSnapshotTx(tx, {
+          packageRow: pkgRow,
+          departureRow: liveDeparture ?? null,
+          supplierId: serverPricing.supplierId ?? pkgRow.supplierId ?? null,
+          airlineId: serverPricing.airlineId ?? pkgRow.airlineId ?? null,
+          departureCityId:
+            liveDeparture?.departureCityId ??
+            serverPricing.departureCityId ??
+            null,
+          optionCode: serverPricing.optionCode.slice(0, 160),
+          fallbackMakkahHotelName: serverPricing.makkahHotelName,
+          fallbackMadinahHotelName: serverPricing.madinahHotelName,
+          fallbackMakkahNights: serverPricing.makkahNights,
+          fallbackMadinahNights: serverPricing.madinahNights,
+          fallbackBatchCode: serverPricing.batchCode,
+          fallbackOutboundFlightNumber: serverPricing.outboundFlightNumber,
+          fallbackReturnFlightNumber: serverPricing.returnFlightNumber,
+          fallbackDepartureDate: serverPricing.departureDate,
+          fallbackReturnDate: serverPricing.returnDate,
+          includesVisa: serverPricing.includesVisa,
+          includesTransport: serverPricing.includesTransport,
+          includesZiyarat: serverPricing.includesZiyarat,
+          roomType: data.roomType,
+          pax: {
+            adults,
+            childrenWithBed,
+            childrenWithoutBed,
+            infants,
+          },
+          pricing: {
+            unitRetailPkr: serverPricing.unitRetailPkr,
+            unitNetPkr: serverPricing.unitNetPkr,
+            cwbRetailPkr: serverPricing.childWithoutBedRetailPkr,
+            cwbNetPkr: serverPricing.childWithoutBedNetPkr,
+            infantRetailPkr: serverPricing.infantRetailPkr,
+            infantNetPkr: serverPricing.infantNetPkr,
+            totalRetailPkr: agreedTotalPkr,
+            totalNetPkr: supplierNetCostPkr > 0 ? supplierNetCostPkr : null,
+          },
+          todayPktIso,
+          now,
+        })
+
         const [insertedApp] = await tx
           .insert(schema.applications)
           .values({
@@ -694,6 +758,7 @@ export async function createInstantCatalogBookingAction(
             httpReferrer: resolvedAttribution.httpReferrer,
             adults,
             children: totalChildren,
+            childrenWithoutBed,
             infants,
             totalPassportCount: pkgTotalPassportCount,
             bedAndSeatCount: pkgBedAndSeatCount,
@@ -719,6 +784,10 @@ export async function createInstantCatalogBookingAction(
             selectedRoomType: data.roomType,
             selectedHotelOptionCode: serverPricing.optionCode.slice(0, 160),
             supplierId: serverPricing.supplierId ?? null,
+            inquirySnapshotJson: snapshotBundle.inquirySnapshotJson,
+            vendorExternalRefSnapshot: snapshotBundle.vendorExternalRefSnapshot,
+            rawOptionRefSnapshot: snapshotBundle.rawOptionRefSnapshot,
+            upstreamSourceSnapshot: snapshotBundle.upstreamSourceSnapshot,
             agreedTotalPkr,
             depositRequiredPkr: hasUnpricedInfant
               ? 0
@@ -795,10 +864,38 @@ export async function createInstantCatalogBookingAction(
           "This flight departure date has already passed. Please choose an upcoming departure."
         )
       }
-      const remainingSeats = ticket.totalSeats - ticket.bookedSeats
+      const remainingSeats = Math.max(0, ticket.totalSeats - ticket.bookedSeats)
       if (remainingSeats < bedAndSeatCount) {
+        let backupHint = ""
+        if (ticket.canonicalTicketKey) {
+          const siblingTickets = await tx
+            .select({
+              totalSeats: schema.groupTickets.totalSeats,
+              bookedSeats: schema.groupTickets.bookedSeats,
+            })
+            .from(schema.groupTickets)
+            .where(
+              and(
+                eq(schema.groupTickets.isActive, true),
+                ne(schema.groupTickets.id, ticket.id),
+                eq(
+                  schema.groupTickets.canonicalTicketKey,
+                  ticket.canonicalTicketKey
+                ),
+                inArray(schema.groupTickets.status, ["open", "filling_fast"]),
+                gte(schema.groupTickets.outboundDate, todayPktIso)
+              )
+            )
+          const hasLargerBackup = siblingTickets.some(
+            (s) => Math.max(0, s.totalSeats - s.bookedSeats) >= bedAndSeatCount
+          )
+          if (hasLargerBackup) {
+            backupHint =
+              " Another offer on this flight has enough seats — please close and re-select that allotment option to review its exact fare."
+          }
+        }
         throw new Error(
-          `Only ${Math.max(0, remainingSeats)} seat(s) remain on ${ticket.sector} (${ticket.outboundFlightNumber}), which cannot accommodate ${bedAndSeatCount} seated passenger(s).`
+          `Only ${remainingSeats} seat(s) remain on this ticket offer (${ticket.sector} · ${ticket.outboundFlightNumber}), which cannot accommodate ${bedAndSeatCount} seated passenger(s).${backupHint}`
         )
       }
 
@@ -858,6 +955,21 @@ export async function createInstantCatalogBookingAction(
           : ""
       }`
 
+      const ticketSnapshotBundle = await captureGroupTicketSnapshotTx(tx, {
+        ticket,
+        pax: { adults, children, infants },
+        pricing: {
+          unitRetailPkr: ticket.adultPricePkr,
+          unitNetPkr: ticket.netAdultPkr ?? null,
+          infantRetailPkr: infantRetailPkr,
+          infantNetPkr: ticket.netInfantPkr ?? null,
+          totalRetailPkr: agreedTotalPkr,
+          totalNetPkr: supplierNetCostPkr > 0 ? supplierNetCostPkr : null,
+        },
+        todayPktIso,
+        now,
+      })
+
       const [insertedApp] = await tx
         .insert(schema.applications)
         .values({
@@ -880,6 +992,7 @@ export async function createInstantCatalogBookingAction(
           httpReferrer: resolvedAttribution.httpReferrer,
           adults,
           children,
+          childrenWithoutBed: 0,
           infants,
           totalPassportCount,
           bedAndSeatCount,
@@ -902,6 +1015,11 @@ export async function createInstantCatalogBookingAction(
           preferredAirlineId: ticket.airlineId ?? null,
           groupTicketId: ticket.id,
           supplierId: ticket.supplierId ?? null,
+          inquirySnapshotJson: ticketSnapshotBundle.inquirySnapshotJson,
+          vendorExternalRefSnapshot:
+            ticketSnapshotBundle.vendorExternalRefSnapshot,
+          rawOptionRefSnapshot: ticketSnapshotBundle.rawOptionRefSnapshot,
+          upstreamSourceSnapshot: ticketSnapshotBundle.upstreamSourceSnapshot,
           agreedTotalPkr,
           depositRequiredPkr: hasUnpricedInfant
             ? 0
@@ -979,6 +1097,14 @@ export async function createInstantCatalogBookingAction(
             `Assalam-o-Alaikum Al Ramlah Travels! Booking Reference: *${existing.referenceNumber}*`
           ),
         }
+      }
+    }
+
+    if (err instanceof BookingRoomValidationError) {
+      return {
+        success: false,
+        error: err.message,
+        fieldErrors: err.fieldErrors,
       }
     }
 

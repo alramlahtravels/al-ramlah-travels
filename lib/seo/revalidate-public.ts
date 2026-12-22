@@ -36,6 +36,10 @@ export type PublicSeoPath = (typeof PUBLIC_SEO_PATHS)[number]
 export const INVENTORY_REVALIDATED_HUBS = [
   "/",
   "/umrah-packages",
+  "/umrah-packages/7-days",
+  "/umrah-packages/10-days",
+  "/umrah-packages/15-days",
+  "/umrah-packages/21-days",
   "/ramadan-umrah-2027",
   "/group-tickets",
   "/custom-umrah",
@@ -90,12 +94,21 @@ function clearGlobalFlightMatrixCache(): void {
     __alRamlahFlightMatrixCache?: unknown
     __alRamlahFlightMatrixIndexCache?: unknown
     __alRamlahFlightMatrixBuildPromise?: unknown
+    __alRamlahFlightMatrixBuildRevision?: unknown
     __alRamlahSinglePackageCache?: unknown
+    __alRamlahFlightMatrixRevisionState?: unknown
+    __alRamlahFlightMatrixRevisionPromise?: unknown
+    __alRamlahFlightMatrixRevisionEpoch?: number
   }
   g.__alRamlahFlightMatrixCache = undefined
   g.__alRamlahFlightMatrixIndexCache = undefined
   g.__alRamlahFlightMatrixBuildPromise = undefined
+  g.__alRamlahFlightMatrixBuildRevision = undefined
   g.__alRamlahSinglePackageCache = undefined
+  g.__alRamlahFlightMatrixRevisionState = undefined
+  g.__alRamlahFlightMatrixRevisionPromise = undefined
+  g.__alRamlahFlightMatrixRevisionEpoch =
+    (g.__alRamlahFlightMatrixRevisionEpoch ?? 0) + 1
 }
 
 function resolveExtraPaths(
@@ -194,28 +207,31 @@ export function revalidateInventorySeoPaths(
     safeRevalidateTag(tag)
   }
 
-  const indexNowPaths: string[] = []
+  const indexNowPathSet = new Set<string>()
   if (options?.packagesMutated) {
-    indexNowPaths.push(
-      "/umrah-packages",
-      "/umrah-packages/from-lahore",
-      "/umrah-packages/from-karachi",
-      "/umrah-packages/from-islamabad"
-    )
+    indexNowPathSet.add("/umrah-packages")
+    indexNowPathSet.add("/umrah-packages/7-days")
+    indexNowPathSet.add("/umrah-packages/10-days")
+    indexNowPathSet.add("/umrah-packages/15-days")
+    indexNowPathSet.add("/umrah-packages/21-days")
+    indexNowPathSet.add("/umrah-packages/from-lahore")
+    indexNowPathSet.add("/umrah-packages/from-karachi")
+    indexNowPathSet.add("/umrah-packages/from-islamabad")
   }
   if (options?.ticketsMutated) {
-    indexNowPaths.push("/group-tickets")
+    indexNowPathSet.add("/group-tickets")
   }
   if (options?.hotelsMutated) {
-    indexNowPaths.push("/hotels/makkah", "/hotels/madinah")
+    indexNowPathSet.add("/hotels/makkah")
+    indexNowPathSet.add("/hotels/madinah")
   }
   for (const extra of explicitExtraPaths) {
     if (!LEGAL_POLICY_PATHS.has(extra)) {
-      indexNowPaths.push(extra)
+      indexNowPathSet.add(extra)
     }
   }
 
-  safeDispatchIndexNow(indexNowPaths)
+  safeDispatchIndexNow(Array.from(indexNowPathSet))
 }
 
 /**

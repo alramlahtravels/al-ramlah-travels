@@ -20,6 +20,7 @@ import * as schema from "../../../db/schema"
 import { provisionStaffAccountInternal } from "../../../lib/auth"
 import { hashIp } from "../../../lib/rate-limit"
 import { POST as authPostHandler } from "../../../app/api/auth/[...all]/route"
+import { inspectPgErrorCodeForDiagnostics } from "../../../lib/domain/pg-error-diagnostics"
 import {
   deleteAirline,
   deleteDepartureCity,
@@ -28,7 +29,6 @@ import {
   deleteTransportSector,
   deleteVehicle,
   deleteZiyaratPlace,
-  inspectPgErrorCodeForDiagnostics,
   updateSarToPkrRate,
   updateVisaRate,
   upsertAirline,

@@ -64,6 +64,10 @@ export const saveDirectBookingPricingSchema = z
       .optional(),
     /** Super-admin override flag required when quoting below B2B `supplierNetCostPkr` (`T-050`) */
     allowBelowNetCost: z.boolean().default(false).optional(),
+    /** Super-admin confirmation flag required when approving despite live vendor drift (`Spec 0067`) */
+    confirmVendorDrift: z.boolean().default(false).optional(),
+    /** Upstream supplier PNR / booking locator (`super_admin` only, `Spec 0067`) */
+    supplierPnr: z.string().trim().max(64).optional().nullable(),
     targetStatus: drizzleCompatibleAppStatusField.optional(),
   })
   .superRefine((data, ctx) => {
@@ -90,6 +94,7 @@ export const applicationStatusUpdateSchema = z.object({
   applicationId: z.string().uuid("Invalid application ID"),
   status: drizzleCompatibleAppStatusField,
   assignedStaffUserId: z.string().trim().max(128).optional(),
+  confirmVendorDrift: z.boolean().default(false).optional(),
 })
 
 export const recordApplicationPaymentSchema = z.object({

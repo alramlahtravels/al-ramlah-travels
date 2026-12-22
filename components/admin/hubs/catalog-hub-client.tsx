@@ -18,6 +18,7 @@ import {
   Sparkles,
   Server,
   ShieldAlert,
+  TrendingUp,
   X,
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
@@ -43,6 +44,14 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -95,7 +104,16 @@ import type {
   TestimonialData,
   FaqData,
 } from "@/components/admin/catalog/content-dialogs"
+import type {
+  VendorAdapter,
+  VendorCatalogRateKind,
+} from "@/db/schema/suppliers"
 import { upsertSupplier } from "@/app/actions/catalog"
+import {
+  VENDOR_BY_ADAPTER,
+  getVendorAdapterLabel,
+  supportsSupplierCommission,
+} from "@/lib/domain/vendor-registry"
 import { toWaMeUrl } from "@/lib/phone"
 import { cn } from "@/lib/utils"
 
@@ -104,7 +122,7 @@ export interface SupplierRecord {
   name: string
   slug: string
   codePrefix: string
-  vendorAdapter: "manual" | "upsky_mcp" | "saer_mcp" | "tfc_mcp" | "jinnah_mcp"
+  vendorAdapter: VendorAdapter
   umrahMarkupMode: "fixed_pkr" | "percent"
   umrahMarkupValue: number
   ticketMarkupMode: "fixed_pkr" | "percent"
@@ -121,6 +139,27 @@ export interface SupplierRecord {
   updatedAt: Date
 }
 
+export interface WholesaleBenchmarkRecord {
+  id: string
+  supplierId: string
+  supplierName: string
+  supplierCodePrefix: string
+  vendorAdapter: VendorAdapter
+  rateKind: VendorCatalogRateKind
+  vendorRef: string
+  hotelId: string | null
+  hotelName: string | null
+  hotelCity: "makkah" | "madinah" | null
+  city: "makkah" | "madinah" | null
+  title: string
+  routeOrVehicle: string | null
+  primaryNetPkr: number
+  secondaryNetPkr: number | null
+  tertiaryNetPkr: number | null
+  includesTransport: boolean | null
+  lastSyncedAt: string
+}
+
 export type CatalogTabKey =
   | "hotels"
   | "visa"
@@ -129,6 +168,7 @@ export type CatalogTabKey =
   | "flights"
   | "hajj"
   | "suppliers"
+  | "benchmarks"
   | "cms"
 
 export function resolveCatalogTab(rawTab?: string | null): {
@@ -158,6 +198,11 @@ export function resolveCatalogTab(rawTab?: string | null): {
     case "suppliers":
     case "supplier":
       return { tab: "suppliers" }
+    case "benchmarks":
+    case "benchmark":
+    case "wholesale-benchmarks":
+    case "wholesale_benchmarks":
+      return { tab: "benchmarks" }
     case "cms":
     case "content":
       return { tab: "cms" }
@@ -181,6 +226,7 @@ export interface CatalogHubClientProps {
   departureCities: DepartureCityData[]
   hajjPackages?: HajjPackageData[]
   suppliers: SupplierRecord[]
+  wholesaleBenchmarks?: WholesaleBenchmarkRecord[]
   heroSlides: HeroSlideData[]
   testimonials: TestimonialData[]
   faqs: FaqData[]
@@ -190,10 +236,18 @@ export interface CatalogHubClientProps {
 
 const ADAPTER_LABELS: Record<SupplierRecord["vendorAdapter"], string> = {
   manual: "Manual Inventory",
-  upsky_mcp: "UpSky MCP (:8788)",
-  saer_mcp: "SAER.PK MCP (:8789)",
-  tfc_mcp: "TFC Tours MCP (:8790)",
-  jinnah_mcp: "Jinnah Travels MCP (:8791)",
+  upsky_mcp: getVendorAdapterLabel("upsky_mcp"),
+  saer_mcp: getVendorAdapterLabel("saer_mcp"),
+  tfc_mcp: getVendorAdapterLabel("tfc_mcp"),
+  jinnah_mcp: getVendorAdapterLabel("jinnah_mcp"),
+  rahimia_mcp: getVendorAdapterLabel("rahimia_mcp"),
+}
+
+function getCommissionVendorName(
+  adapter: SupplierRecord["vendorAdapter"]
+): string {
+  if (adapter === "manual") return "Supplier"
+  return VENDOR_BY_ADAPTER[adapter].shortLabel.replace(/\s+MCP$/i, "")
 }
 
 const TAB_CONFIG: Array<{
@@ -252,6 +306,13 @@ const TAB_CONFIG: Array<{
       "MCP vendor adapters, Umrah & Group Ticket markup rules, and commission deductions",
   },
   {
+    key: "benchmarks",
+    label: "Wholesale Benchmarks",
+    icon: TrendingUp,
+    description:
+      "Super Admin-only vendor catalog net rates across nightly hotels, Umrah visas, and ground transport routes",
+  },
+  {
     key: "cms",
     label: "Website CMS",
     icon: Globe,
@@ -273,6 +334,7 @@ export function CatalogHubClient({
   departureCities,
   hajjPackages = [],
   suppliers: initialSuppliers,
+  wholesaleBenchmarks = [],
   heroSlides,
   testimonials,
   faqs,
@@ -328,6 +390,7 @@ export function CatalogHubClient({
     flights: airlines.length,
     hajj: hajjPackages.length,
     suppliers: initialSuppliers.length,
+    benchmarks: wholesaleBenchmarks.length,
     cms: heroSlides.length + testimonials.length + faqs.length,
   }
 
@@ -404,7 +467,9 @@ export function CatalogHubClient({
         {/* Official Base UI Tab Navigation */}
         <TabsList className="mt-3 no-scrollbar flex h-auto w-full justify-start gap-1.5 overflow-x-auto rounded-xl border border-border/80 bg-muted/40 p-1.5">
           {TAB_CONFIG.filter(
-            (tab) => tab.key !== "suppliers" || isSuperAdmin
+            (tab) =>
+              (tab.key !== "suppliers" && tab.key !== "benchmarks") ||
+              isSuperAdmin
           ).map((tab) => {
             const Icon = tab.icon
             const isActive = activeTab === tab.key
@@ -543,6 +608,31 @@ export function CatalogHubClient({
           </TabsContent>
         ) : null}
 
+        {isSuperAdmin || activeTab === "benchmarks" ? (
+          <TabsContent value="benchmarks" className="mt-0">
+            {activeTab === "benchmarks" &&
+              (isSuperAdmin ? (
+                <WholesaleBenchmarksTab benchmarks={wholesaleBenchmarks} />
+              ) : (
+                <Empty className="border border-border bg-card p-10">
+                  <EmptyHeader>
+                    <EmptyMedia variant="icon">
+                      <ShieldAlert
+                        className="size-6 text-status-warning"
+                        aria-hidden="true"
+                      />
+                    </EmptyMedia>
+                    <EmptyTitle>Super Administrator Access Required</EmptyTitle>
+                    <EmptyDescription>
+                      Wholesale vendor catalog rate benchmarks are restricted to
+                      Super Administrators.
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              ))}
+          </TabsContent>
+        ) : null}
+
         <TabsContent value="cms" className="mt-0">
           {activeTab === "cms" && (
             <ContentClient
@@ -599,8 +689,7 @@ function SupplierFormBody({
           (supplier.vendorAdapter === "upsky_mcp" ? 22000 : 0))
       : 0
   )
-  const supportsCommissionInput =
-    vendorAdapter === "upsky_mcp" || vendorAdapter === "jinnah_mcp"
+  const supportsCommissionInput = supportsSupplierCommission(vendorAdapter)
   const [autoUpdatePublishedOnSync, setAutoUpdatePublishedOnSync] =
     React.useState(supplier?.autoUpdatePublishedOnSync ?? true)
   const [contactPerson, setContactPerson] = React.useState(
@@ -766,8 +855,8 @@ function SupplierFormBody({
               setVendorAdapter(nextAdapter)
               if (nextAdapter === "upsky_mcp") {
                 setCommissionDeductionPkr((prev) => (prev > 0 ? prev : 22000))
-              } else if (nextAdapter === "jinnah_mcp") {
-                if (!supplier || supplier.vendorAdapter !== "jinnah_mcp") {
+              } else if (supportsSupplierCommission(nextAdapter)) {
+                if (!supplier || supplier.vendorAdapter !== nextAdapter) {
                   setCommissionDeductionPkr(0)
                 }
               } else {
@@ -790,6 +879,9 @@ function SupplierFormBody({
             </NativeSelectOption>
             <NativeSelectOption value="jinnah_mcp">
               Jinnah Travels MCP (:8791)
+            </NativeSelectOption>
+            <NativeSelectOption value="rahimia_mcp">
+              Rahimia Group MCP (:8792)
             </NativeSelectOption>
           </NativeSelect>
         </div>
@@ -871,9 +963,7 @@ function SupplierFormBody({
         {supportsCommissionInput && (
           <div className="sm:col-span-2">
             <Label htmlFor="sup-commission-ded" className="text-xs font-semibold">
-              {vendorAdapter === "upsky_mcp"
-                ? "UpSky Commission Deduction (PKR)"
-                : "Jinnah Commission Deduction (PKR)"}
+              {`${getCommissionVendorName(vendorAdapter)} Commission Deduction (PKR)`}
             </Label>
             <Input
               id="sup-commission-ded"
@@ -1082,10 +1172,9 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
         umrahMarkupValue: s.umrahMarkupValue,
         ticketMarkupMode: s.ticketMarkupMode,
         ticketMarkupValue: s.ticketMarkupValue,
-        commissionDeductionPkr:
-          s.vendorAdapter === "upsky_mcp" || s.vendorAdapter === "jinnah_mcp"
-            ? (s.commissionDeductionPkr ?? s.upskyCommissionDeductionPkr ?? 0)
-            : 0,
+        commissionDeductionPkr: supportsSupplierCommission(s.vendorAdapter)
+          ? (s.commissionDeductionPkr ?? s.upskyCommissionDeductionPkr ?? 0)
+          : 0,
         autoUpdatePublishedOnSync: s.autoUpdatePublishedOnSync,
         contactPerson: s.contactPerson,
         whatsappNumber: s.whatsappNumber,
@@ -1171,6 +1260,7 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
               { value: "saer_mcp", label: "SAER.PK MCP" },
               { value: "tfc_mcp", label: "TFC Tours MCP" },
               { value: "jinnah_mcp", label: "Jinnah Travels MCP" },
+              { value: "rahimia_mcp", label: "Rahimia Group MCP" },
             ]}
             value={adapterFilter}
             onValueChange={(v) => {
@@ -1191,6 +1281,7 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
                 <SelectItem value="saer_mcp">SAER.PK MCP</SelectItem>
                 <SelectItem value="tfc_mcp">TFC Tours MCP</SelectItem>
                 <SelectItem value="jinnah_mcp">Jinnah Travels MCP</SelectItem>
+                <SelectItem value="rahimia_mcp">Rahimia Group MCP</SelectItem>
               </SelectGroup>
             </SelectContent>
           </Select>
@@ -1308,13 +1399,10 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
                     </span>
                   </div>
 
-                  {(s.vendorAdapter === "upsky_mcp" ||
-                    s.vendorAdapter === "jinnah_mcp") && (
+                  {supportsSupplierCommission(s.vendorAdapter) && (
                     <div className="flex items-center justify-between">
                       <span className="text-muted-foreground">
-                        {s.vendorAdapter === "upsky_mcp"
-                          ? "UpSky Deduction:"
-                          : "Jinnah Deduction:"}
+                        {`${getCommissionVendorName(s.vendorAdapter)} Deduction:`}
                       </span>
                       <span className="text-[11px] font-semibold text-muted-foreground">
                         PKR{" "}
@@ -1417,6 +1505,353 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
           />
         </DialogContent>
       </Dialog>
+    </div>
+  )
+}
+
+// ==========================================
+// WHOLESALE BENCHMARKS TAB (SUPER ADMIN ONLY)
+// ==========================================
+
+type BenchmarkKindFilter = "all" | VendorCatalogRateKind
+
+const BENCHMARK_KIND_PILLS: Array<{
+  value: BenchmarkKindFilter
+  label: string
+}> = [
+  { value: "all", label: "All" },
+  { value: "hotel_nightly", label: "Hotel Nightly" },
+  { value: "umrah_visa", label: "Umrah Visa" },
+  { value: "transport_route", label: "Transport Route" },
+]
+
+const BENCHMARK_KIND_LABELS: Record<VendorCatalogRateKind, string> = {
+  hotel_nightly: "Hotel Nightly",
+  umrah_visa: "Umrah Visa",
+  transport_route: "Transport Route",
+}
+
+function formatBenchmarkPkr(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "—"
+  return `PKR ${Math.round(value).toLocaleString("en-PK")}`
+}
+
+function formatBenchmarkPktTime(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return "—"
+  return new Intl.DateTimeFormat("en-PK", {
+    timeZone: "Asia/Karachi",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date)
+}
+
+function WholesaleBenchmarksTab({
+  benchmarks,
+}: {
+  benchmarks: WholesaleBenchmarkRecord[]
+}) {
+  const [kindFilter, setKindFilter] =
+    React.useState<BenchmarkKindFilter>("all")
+  const [supplierFilter, setSupplierFilter] = React.useState<string>("all")
+  const [searchQuery, setSearchQuery] = React.useState("")
+
+  const supplierOptions = React.useMemo(() => {
+    const map = new Map<string, { id: string; label: string }>()
+    for (const row of benchmarks) {
+      if (!map.has(row.supplierId)) {
+        map.set(row.supplierId, {
+          id: row.supplierId,
+          label: `${row.supplierName} (${row.supplierCodePrefix})`,
+        })
+      }
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      a.label.localeCompare(b.label)
+    )
+  }, [benchmarks])
+
+  const kindCounts = React.useMemo(() => {
+    const counts: Record<BenchmarkKindFilter, number> = {
+      all: benchmarks.length,
+      hotel_nightly: 0,
+      umrah_visa: 0,
+      transport_route: 0,
+    }
+    for (const row of benchmarks) {
+      counts[row.rateKind] += 1
+    }
+    return counts
+  }, [benchmarks])
+
+  const filteredBenchmarks = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return benchmarks.filter((row) => {
+      if (kindFilter !== "all" && row.rateKind !== kindFilter) return false
+      if (supplierFilter !== "all" && row.supplierId !== supplierFilter) {
+        return false
+      }
+      if (!q) return true
+      return (
+        row.title.toLowerCase().includes(q) ||
+        row.supplierName.toLowerCase().includes(q) ||
+        row.supplierCodePrefix.toLowerCase().includes(q) ||
+        row.vendorRef.toLowerCase().includes(q) ||
+        (row.hotelName ?? "").toLowerCase().includes(q) ||
+        (row.city ?? "").toLowerCase().includes(q) ||
+        (row.routeOrVehicle ?? "").toLowerCase().includes(q)
+      )
+    })
+  }, [benchmarks, kindFilter, supplierFilter, searchQuery])
+
+  return (
+    <div className="flex flex-col gap-4">
+      {/* Filter Toolbar */}
+      <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 shadow-2xs lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Filter wholesale benchmarks by category"
+            className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-border bg-secondary/70 p-1"
+          >
+            {BENCHMARK_KIND_PILLS.map((pill) => {
+              const active = kindFilter === pill.value
+              return (
+                <Button
+                  key={pill.value}
+                  type="button"
+                  size="xs"
+                  variant={active ? "default" : "ghost"}
+                  aria-pressed={active}
+                  onClick={() => setKindFilter(pill.value)}
+                  className={cn(
+                    "h-7 cursor-pointer gap-1.5 px-2.5 text-xs font-semibold",
+                    active
+                      ? "bg-primary text-primary-foreground shadow-2xs"
+                      : "text-foreground hover:bg-background/80"
+                  )}
+                >
+                  <span>{pill.label}</span>
+                  <span
+                    className={cn(
+                      "font-mono text-[10px] tabular-nums",
+                      active ? "text-gold" : "text-muted-foreground"
+                    )}
+                  >
+                    {kindCounts[pill.value]}
+                  </span>
+                </Button>
+              )
+            })}
+          </div>
+
+          {supplierOptions.length > 0 && (
+            <NativeSelect
+              aria-label="Filter wholesale benchmarks by supplier"
+              value={supplierFilter}
+              onChange={(e) => setSupplierFilter(e.target.value)}
+              className="w-52 [&_select]:h-9 [&_select]:cursor-pointer [&_select]:bg-background [&_select]:text-xs [&_select]:font-medium"
+            >
+              <NativeSelectOption value="all">
+                All Suppliers
+              </NativeSelectOption>
+              {supplierOptions.map((opt) => (
+                <NativeSelectOption key={opt.id} value={opt.id}>
+                  {opt.label}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
+        </div>
+
+        <InputGroup className="h-9 w-full bg-background lg:w-72">
+          <InputGroupAddon align="inline-start">
+            <Search
+              className="size-4 text-muted-foreground"
+              aria-hidden="true"
+            />
+          </InputGroupAddon>
+          <InputGroupInput
+            aria-label="Search wholesale benchmarks"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search hotel, route, supplier, ref…"
+            className="text-xs"
+          />
+          {searchQuery && (
+            <InputGroupAddon align="inline-end">
+              <InputGroupButton
+                aria-label="Clear wholesale benchmarks search"
+                onClick={() => setSearchQuery("")}
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </InputGroupButton>
+            </InputGroupAddon>
+          )}
+        </InputGroup>
+      </div>
+
+      {/* Table */}
+      {filteredBenchmarks.length === 0 ? (
+        <Empty className="border border-dashed border-border bg-card p-10">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <TrendingUp
+                className="size-5 text-muted-foreground"
+                aria-hidden="true"
+              />
+            </EmptyMedia>
+            <EmptyTitle className="text-sm font-semibold text-foreground">
+              No wholesale benchmark rates found
+            </EmptyTitle>
+            <EmptyDescription className="text-xs">
+              Synced vendor nightly hotel, Umrah visa, and transport route
+              wholesale benchmarks will appear here once ingested.
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
+            <span>
+              Showing{" "}
+              <strong className="font-mono text-foreground tabular-nums">
+                {filteredBenchmarks.length}
+              </strong>{" "}
+              of{" "}
+              <strong className="font-mono text-foreground tabular-nums">
+                {benchmarks.length}
+              </strong>{" "}
+              wholesale benchmark rate(s) (most recently synced, capped at 500)
+            </span>
+            <span>
+              Strictly internal net PKR references. Never exposed to Staff or
+              public pages.
+            </span>
+          </div>
+
+          <div
+            tabIndex={0}
+            className="overflow-x-auto rounded-xl border border-border bg-card shadow-2xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            <Table className="min-w-[920px] text-xs">
+              <TableHeader>
+                <TableRow className="bg-secondary/50 text-[11px] font-semibold text-muted-foreground hover:bg-secondary/50">
+                  <TableHead className="px-3 py-2.5">Supplier</TableHead>
+                  <TableHead className="px-3 py-2.5">Category</TableHead>
+                  <TableHead className="px-3 py-2.5">Title &amp; Ref</TableHead>
+                  <TableHead className="px-3 py-2.5">City / Route</TableHead>
+                  <TableHead className="px-3 py-2.5 text-right">
+                    Primary Net
+                  </TableHead>
+                  <TableHead className="px-3 py-2.5 text-right">
+                    Secondary Net
+                  </TableHead>
+                  <TableHead className="px-3 py-2.5 text-right">
+                    Tertiary Net
+                  </TableHead>
+                  <TableHead className="px-3 py-2.5 text-center">
+                    Transport
+                  </TableHead>
+                  <TableHead className="px-3 py-2.5">Last Synced</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filteredBenchmarks.map((row) => {
+                  const cityOrRoute =
+                    row.routeOrVehicle ||
+                    (row.city
+                      ? row.city.charAt(0).toUpperCase() + row.city.slice(1)
+                      : row.hotelCity
+                        ? row.hotelCity.charAt(0).toUpperCase() +
+                          row.hotelCity.slice(1)
+                        : "—")
+                  return (
+                    <TableRow key={row.id}>
+                      <TableCell className="px-3 py-2.5 align-top">
+                        <div className="flex flex-col gap-0.5">
+                          <Badge className="w-fit bg-primary font-mono text-[10px] font-bold text-primary-foreground">
+                            {row.supplierCodePrefix}
+                          </Badge>
+                          <span className="text-[11px] text-muted-foreground">
+                            {row.supplierName}
+                          </span>
+                        </div>
+                      </TableCell>
+                      <TableCell className="px-3 py-2.5 align-top">
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "whitespace-nowrap text-[10px] font-semibold",
+                            row.rateKind === "hotel_nightly"
+                              ? "border-gold-border bg-accent/40 text-gold-text"
+                              : row.rateKind === "umrah_visa"
+                                ? "border-status-info-border bg-status-info-bg text-status-info"
+                                : "border-border bg-secondary text-foreground"
+                          )}
+                        >
+                          {BENCHMARK_KIND_LABELS[row.rateKind]}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="px-3 py-2.5 align-top">
+                        <div className="flex flex-col gap-0.5">
+                          <span className="font-semibold text-foreground">
+                            {row.title}
+                          </span>
+                          {row.hotelName && (
+                            <span className="text-[11px] text-muted-foreground">
+                              Linked hotel: {row.hotelName}
+                            </span>
+                          )}
+                          <span className="font-mono text-[10px] text-muted-foreground">
+                            {row.vendorRef}
+                          </span>
+                        </div>
+                      </TableCell>
+                      <TableCell className="px-3 py-2.5 align-top text-foreground">
+                        {cityOrRoute}
+                      </TableCell>
+                      <TableCell className="px-3 py-2.5 text-right align-top font-mono font-semibold text-primary tabular-nums">
+                        {formatBenchmarkPkr(row.primaryNetPkr)}
+                      </TableCell>
+                      <TableCell className="px-3 py-2.5 text-right align-top font-mono text-foreground tabular-nums">
+                        {formatBenchmarkPkr(row.secondaryNetPkr)}
+                      </TableCell>
+                      <TableCell className="px-3 py-2.5 text-right align-top font-mono text-foreground tabular-nums">
+                        {formatBenchmarkPkr(row.tertiaryNetPkr)}
+                      </TableCell>
+                      <TableCell className="px-3 py-2.5 text-center align-top">
+                        {row.includesTransport === null ? (
+                          <span className="text-muted-foreground">N/A</span>
+                        ) : row.includesTransport ? (
+                          <Badge
+                            variant="outline"
+                            className="border-status-success-border bg-status-success-bg text-[10px] font-semibold text-status-success"
+                          >
+                            Included
+                          </Badge>
+                        ) : (
+                          <Badge
+                            variant="outline"
+                            className="border-border bg-secondary text-[10px] font-medium text-muted-foreground"
+                          >
+                            Excluded
+                          </Badge>
+                        )}
+                      </TableCell>
+                      <TableCell className="px-3 py-2.5 align-top whitespace-nowrap font-mono text-[11px] text-muted-foreground tabular-nums">
+                        {formatBenchmarkPktTime(row.lastSyncedAt)}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

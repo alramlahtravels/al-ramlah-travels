@@ -156,13 +156,8 @@ export interface PlannerVisaRateItem {
   label: string
   maxDays: number
   pricePkr: number
-  priceSar?: number | null
-  withoutMasarPriceSar?: number | null
-  withMasar10DaysSar?: number | null
-  withMasar15DaysSar?: number | null
-  withMasar21DaysSar?: number | null
-  withMasar28DaysSar?: number | null
   notes?: string | null
+  updatedAt?: Date
 }
 
 export interface PlannerHotelItem {
@@ -2906,12 +2901,6 @@ export function PlannerProvider({
     return {
       shortTermPricePkr: stRow?.pricePkr ?? 42500,
       longTermPricePkr: ltRow?.pricePkr ?? 68000,
-      longTermPriceSar: ltRow?.priceSar ?? undefined,
-      withoutMasarPriceSar: stRow?.withoutMasarPriceSar ?? undefined,
-      withMasar10DaysSar: stRow?.withMasar10DaysSar ?? undefined,
-      withMasar15DaysSar: stRow?.withMasar15DaysSar ?? undefined,
-      withMasar21DaysSar: stRow?.withMasar21DaysSar ?? undefined,
-      withMasar28DaysSar: stRow?.withMasar28DaysSar ?? undefined,
     }
   }, [catalog.visaRates])
 

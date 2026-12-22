@@ -528,6 +528,7 @@ export function migrateLegacyVendorSyncStore(
 }
 
 const IN_FLIGHT_LOCK_GRACE_MS = 5_000
+const RECLAIM_LOCK_STALE_MS = 30_000
 
 export class SyncLockHeldError extends Error {
   public readonly pid: number
@@ -563,6 +564,274 @@ export interface SyncLockHandle {
   release: () => void
 }
 
+const activeLockReleases = new Set<() => void>()
+
+export function releaseAllActiveSyncLocks(): void {
+  for (const release of Array.from(activeLockReleases)) {
+    try {
+      release()
+    } catch {
+      // Ignore cleanup errors during signal shutdown
+    }
+  }
+}
+
+export function releaseSyncLock(lockFile: string, lockId: string): boolean {
+  try {
+    if (!fs.existsSync(lockFile)) return false
+    const raw = fs.readFileSync(lockFile, "utf8")
+    const current = syncLockPayloadSchema.safeParse(JSON.parse(raw))
+    if (current.success && current.data.lockId === lockId) {
+      fs.unlinkSync(lockFile)
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+function unlinkIgnoringMissing(filePath: string): void {
+  try {
+    fs.unlinkSync(filePath)
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code
+    if (code !== "ENOENT") {
+      // Best-effort cleanup of stale lock copy
+    }
+  }
+}
+
+type LockSnapshot = {
+  parseSucceeded: boolean
+  lockId: string | undefined
+  pid: number
+  acquiredAtMs: number
+  acquiredAtIso: string
+}
+
+function parseLockSnapshot(raw: string, mtimeMs: number): LockSnapshot {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) {
+    return {
+      parseSucceeded: false,
+      lockId: undefined,
+      pid: 0,
+      acquiredAtMs: 0,
+      acquiredAtIso: new Date(mtimeMs).toISOString(),
+    }
+  }
+  try {
+    const parsedJson = JSON.parse(trimmed) as unknown
+    const parsedLock = syncLockPayloadSchema.safeParse(parsedJson)
+    if (!parsedLock.success) {
+      return {
+        parseSucceeded: false,
+        lockId: undefined,
+        pid: 0,
+        acquiredAtMs: 0,
+        acquiredAtIso: new Date(mtimeMs).toISOString(),
+      }
+    }
+    const acquiredAtIso =
+      parsedLock.data.acquiredAtIso ??
+      parsedLock.data.createdAtIso ??
+      new Date(mtimeMs).toISOString()
+    const parsedIsoMs = parsedLock.data.createdAtIso
+      ? Date.parse(parsedLock.data.createdAtIso)
+      : NaN
+    const acquiredAtMs =
+      parsedLock.data.acquiredAtMs ??
+      (Number.isFinite(parsedIsoMs) ? parsedIsoMs : mtimeMs)
+    return {
+      parseSucceeded: true,
+      lockId: parsedLock.data.lockId,
+      pid: parsedLock.data.pid,
+      acquiredAtMs,
+      acquiredAtIso,
+    }
+  } catch {
+    return {
+      parseSucceeded: false,
+      lockId: undefined,
+      pid: 0,
+      acquiredAtMs: 0,
+      acquiredAtIso: new Date(mtimeMs).toISOString(),
+    }
+  }
+}
+
+function isSnapshotStale(
+  snapshot: LockSnapshot,
+  mtimeMs: number,
+  nowMs: number,
+  staleTtlMs: number,
+  checkPidAlive: (pid: number) => boolean
+): boolean {
+  if (!snapshot.parseSucceeded) {
+    const wallAgeMs = Math.max(0, Date.now() - mtimeMs)
+    return wallAgeMs >= IN_FLIGHT_LOCK_GRACE_MS
+  }
+  const ageMs =
+    snapshot.acquiredAtMs > 0
+      ? Math.max(0, nowMs - snapshot.acquiredAtMs)
+      : staleTtlMs + 1
+  const alive = snapshot.pid > 0 && checkPidAlive(snapshot.pid)
+  return !alive || ageMs >= staleTtlMs
+}
+
+function snapshotsMatch(a: LockSnapshot, b: LockSnapshot): boolean {
+  if (!a.parseSucceeded) return !b.parseSucceeded
+  return (
+    b.parseSucceeded &&
+    b.lockId === a.lockId &&
+    b.pid === a.pid &&
+    b.acquiredAtMs === a.acquiredAtMs
+  )
+}
+
+function tryCreateLockFileExclusive(
+  lockFile: string,
+  payload: SyncLockPayload
+): boolean {
+  let fd: number | null = null
+  try {
+    fd = fs.openSync(lockFile, "wx")
+    fs.writeFileSync(fd, JSON.stringify(payload, null, 2), "utf8")
+    fs.closeSync(fd)
+    fd = null
+    return true
+  } catch (err: unknown) {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd)
+      } catch {
+        // Ignore close error
+      }
+      fd = null
+      unlinkIgnoringMissing(lockFile)
+    }
+    const code = (err as NodeJS.ErrnoException | undefined)?.code
+    if (code !== "EEXIST") {
+      throw err
+    }
+    return false
+  }
+}
+
+function createSyncLockHandle(
+  lockFile: string,
+  lockId: string,
+  payload: SyncLockPayload
+): SyncLockHandle {
+  let released = false
+  const release = (): void => {
+    if (released) return
+    released = true
+    activeLockReleases.delete(release)
+    releaseSyncLock(lockFile, lockId)
+  }
+  activeLockReleases.add(release)
+  return {
+    lockFile,
+    payload,
+    release,
+  }
+}
+
+function inspectActiveReclaimGuard(
+  reclaimPath: string,
+  nowMs: number,
+  checkPidAlive: (pid: number) => boolean
+): { pid: number; acquiredAtIso: string } | null {
+  let stat: fs.Stats
+  let raw = ""
+  try {
+    stat = fs.statSync(reclaimPath)
+    raw = fs.readFileSync(reclaimPath, "utf8")
+  } catch {
+    return null
+  }
+  const snap = parseLockSnapshot(raw, stat.mtimeMs)
+  if (!isSnapshotStale(snap, stat.mtimeMs, nowMs, RECLAIM_LOCK_STALE_MS, checkPidAlive)) {
+    return { pid: snap.pid, acquiredAtIso: snap.acquiredAtIso }
+  }
+  return null
+}
+
+function tryAcquireReclaimGuard(
+  reclaimPath: string,
+  ownerLockId: string,
+  nowMs: number,
+  checkPidAlive: (pid: number) => boolean
+):
+  | { acquired: true; release: () => void }
+  | { acquired: false; holderPid: number; holderIso: string } {
+  const reclaimPayload: SyncLockPayload = {
+    lockId: ownerLockId,
+    pid: process.pid,
+    createdAtIso: new Date(nowMs).toISOString(),
+    acquiredAtMs: nowMs,
+    acquiredAtIso: new Date(nowMs).toISOString(),
+    command: "reclaim",
+  }
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (tryCreateLockFileExclusive(reclaimPath, reclaimPayload)) {
+      return {
+        acquired: true,
+        release: () => {
+          releaseSyncLock(reclaimPath, ownerLockId)
+        },
+      }
+    }
+
+    let stat: fs.Stats
+    let raw = ""
+    try {
+      stat = fs.statSync(reclaimPath)
+      raw = fs.readFileSync(reclaimPath, "utf8")
+    } catch {
+      continue
+    }
+
+    const existing = parseLockSnapshot(raw, stat.mtimeMs)
+    if (
+      !isSnapshotStale(
+        existing,
+        stat.mtimeMs,
+        nowMs,
+        RECLAIM_LOCK_STALE_MS,
+        checkPidAlive
+      )
+    ) {
+      return {
+        acquired: false,
+        holderPid: existing.pid,
+        holderIso: existing.acquiredAtIso,
+      }
+    }
+
+    const staleReclaimPath = `${reclaimPath}.stale.${crypto.randomUUID()}`
+    try {
+      fs.renameSync(reclaimPath, staleReclaimPath)
+    } catch (renameErr: unknown) {
+      const code = (renameErr as NodeJS.ErrnoException | undefined)?.code
+      if (code === "ENOENT" || code === "EPERM" || code === "EBUSY") {
+        continue
+      }
+      throw renameErr
+    }
+    unlinkIgnoringMissing(staleReclaimPath)
+  }
+
+  return {
+    acquired: false,
+    holderPid: 0,
+    holderIso: new Date(nowMs).toISOString(),
+  }
+}
+
 export function acquireSyncLock(
   paths: VendorSyncPaths,
   options?: {
@@ -576,7 +845,7 @@ export function acquireSyncLock(
   const nowMs = options?.nowMs ?? Date.now()
   const staleTtlMs = options?.staleTtlMs ?? DEFAULT_LOCK_STALE_MS
   const checkPidAlive = options?.isPidAlive ?? isProcessAlive
-  const lockId = crypto.randomBytes(8).toString("hex")
+  const lockId = crypto.randomUUID()
   const createdAtIso = new Date(nowMs).toISOString()
   const payload: SyncLockPayload = {
     lockId,
@@ -588,124 +857,183 @@ export function acquireSyncLock(
   }
 
   const lockDir = path.dirname(paths.lockFile)
+  const reclaimPath = `${paths.lockFile}.reclaim`
 
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const tempPath = path.join(
-      lockDir,
-      `sync.lock.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const activeReclaim = inspectActiveReclaimGuard(
+      reclaimPath,
+      nowMs,
+      checkPidAlive
     )
-    let linked = false
-    try {
-      fs.writeFileSync(tempPath, JSON.stringify(payload, null, 2), "utf8")
-      fs.linkSync(tempPath, paths.lockFile)
-      linked = true
-    } catch (err: unknown) {
-      const code = (err as NodeJS.ErrnoException | undefined)?.code
-      if (code !== "EEXIST") {
-        throw err
-      }
-    } finally {
-      if (fs.existsSync(tempPath)) {
-        try {
-          fs.unlinkSync(tempPath)
-        } catch {
-          // Ignore temp cleanup errors
-        }
-      }
+    if (activeReclaim) {
+      throw new SyncLockHeldError(
+        activeReclaim.pid,
+        activeReclaim.acquiredAtIso
+      )
     }
 
-    if (linked) {
-      let released = false
-      return {
-        lockFile: paths.lockFile,
-        payload,
-        release: () => {
-          if (released) return
-          released = true
-          try {
-            if (!fs.existsSync(paths.lockFile)) return
-            const raw = fs.readFileSync(paths.lockFile, "utf8")
-            const current = syncLockPayloadSchema.safeParse(JSON.parse(raw))
-            if (current.success && current.data.lockId === lockId) {
-              fs.unlinkSync(paths.lockFile)
-            }
-          } catch {
-            // Ignore cleanup failure on exit
-          }
-        },
+    if (tryCreateLockFileExclusive(paths.lockFile, payload)) {
+      // Double-check a concurrent reclaim did not acquire .reclaim across our openSync
+      const racingReclaim = inspectActiveReclaimGuard(
+        reclaimPath,
+        nowMs,
+        checkPidAlive
+      )
+      if (racingReclaim) {
+        releaseSyncLock(paths.lockFile, lockId)
+        throw new SyncLockHeldError(
+          racingReclaim.pid,
+          racingReclaim.acquiredAtIso
+        )
       }
+      return createSyncLockHandle(paths.lockFile, lockId, payload)
     }
 
     let stat: fs.Stats
     let raw = ""
     try {
       stat = fs.statSync(paths.lockFile)
-      raw = fs.readFileSync(paths.lockFile, "utf8").trim()
+      raw = fs.readFileSync(paths.lockFile, "utf8")
     } catch {
       // Lock file vanished concurrently; retry acquisition
       continue
     }
 
-    let existingPid = 0
-    let existingAcquiredAtMs = 0
-    let existingAcquiredAtIso = "unknown"
-    let parseSucceeded = false
-
-    if (raw.length > 0) {
-      try {
-        const parsedJson = JSON.parse(raw) as unknown
-        const parsedLock = syncLockPayloadSchema.safeParse(parsedJson)
-        if (parsedLock.success) {
-          parseSucceeded = true
-          existingPid = parsedLock.data.pid
-          existingAcquiredAtIso =
-            parsedLock.data.acquiredAtIso ??
-            parsedLock.data.createdAtIso ??
-            new Date(stat.mtimeMs).toISOString()
-          const parsedIsoMs = parsedLock.data.createdAtIso
-            ? Date.parse(parsedLock.data.createdAtIso)
-            : NaN
-          existingAcquiredAtMs =
-            parsedLock.data.acquiredAtMs ??
-            (Number.isFinite(parsedIsoMs) ? parsedIsoMs : stat.mtimeMs)
-        }
-      } catch {
-        parseSucceeded = false
-      }
+    const existing = parseLockSnapshot(raw, stat.mtimeMs)
+    if (!isSnapshotStale(existing, stat.mtimeMs, nowMs, staleTtlMs, checkPidAlive)) {
+      throw new SyncLockHeldError(existing.pid, existing.acquiredAtIso)
     }
 
-    if (!parseSucceeded || raw.length === 0) {
-      const wallAgeMs = Math.max(0, Date.now() - stat.mtimeMs)
-      if (wallAgeMs < IN_FLIGHT_LOCK_GRACE_MS) {
-        throw new SyncLockHeldError(0, new Date(stat.mtimeMs).toISOString())
-      }
-      try {
-        if (fs.existsSync(paths.lockFile)) {
-          fs.unlinkSync(paths.lockFile)
-        }
-      } catch {
-        // Retry on next loop
-      }
-      continue
-    }
-
-    const ageMs =
-      existingAcquiredAtMs > 0
-        ? Math.max(0, nowMs - existingAcquiredAtMs)
-        : staleTtlMs + 1
-    const alive = existingPid > 0 && checkPidAlive(existingPid)
-    const isStale = !alive || ageMs >= staleTtlMs
-
-    if (!isStale && existingPid > 0) {
-      throw new SyncLockHeldError(existingPid, existingAcquiredAtIso)
+    // Serialize stale-lock inspection, eviction, and replacement under an atomic .reclaim guard
+    const reclaimGuard = tryAcquireReclaimGuard(
+      reclaimPath,
+      lockId,
+      nowMs,
+      checkPidAlive
+    )
+    if (!reclaimGuard.acquired) {
+      throw new SyncLockHeldError(
+        reclaimGuard.holderPid,
+        reclaimGuard.holderIso
+      )
     }
 
     try {
-      if (fs.existsSync(paths.lockFile)) {
-        fs.unlinkSync(paths.lockFile)
+      // 1. Re-read lockFile fresh while holding .reclaim
+      let freshStat: fs.Stats
+      let freshRaw = ""
+      let lockMissing = false
+      try {
+        freshStat = fs.statSync(paths.lockFile)
+        freshRaw = fs.readFileSync(paths.lockFile, "utf8")
+      } catch (readErr: unknown) {
+        const code = (readErr as NodeJS.ErrnoException | undefined)?.code
+        if (code === "ENOENT") {
+          lockMissing = true
+          freshStat = stat
+        } else {
+          throw readErr
+        }
       }
-    } catch {
-      // Retry linkSync below or surface error
+
+      if (lockMissing) {
+        if (tryCreateLockFileExclusive(paths.lockFile, payload)) {
+          return createSyncLockHandle(paths.lockFile, lockId, payload)
+        }
+        continue
+      }
+
+      const fresh = parseLockSnapshot(freshRaw, freshStat.mtimeMs)
+      if (!isSnapshotStale(fresh, freshStat.mtimeMs, nowMs, staleTtlMs, checkPidAlive)) {
+        throw new SyncLockHeldError(fresh.pid, fresh.acquiredAtIso)
+      }
+      if (!snapshotsMatch(existing, fresh)) {
+        // Replaced by a different lock since our initial read; re-evaluate cleanly
+        continue
+      }
+
+      // 2. Rename stale lock -> stalePath and verify it still matches the stale snapshot
+      const stalePath = path.join(
+        lockDir,
+        `sync.lock.stale.${crypto.randomUUID()}`
+      )
+      try {
+        fs.renameSync(paths.lockFile, stalePath)
+      } catch (renameErr: unknown) {
+        const code = (renameErr as NodeJS.ErrnoException | undefined)?.code
+        if (code === "ENOENT" || code === "EPERM" || code === "EBUSY") {
+          continue
+        }
+        throw renameErr
+      }
+
+      let renamedStat: fs.Stats
+      let renamedRaw = ""
+      try {
+        renamedStat = fs.statSync(stalePath)
+        renamedRaw = fs.readFileSync(stalePath, "utf8")
+      } catch (statErr: unknown) {
+        const code = (statErr as NodeJS.ErrnoException | undefined)?.code
+        if (code === "ENOENT") {
+          continue
+        }
+        console.warn(
+          `[vendor:sync] Unable to inspect renamed lock copy ${stalePath}; leaving intact to avoid dropping a live lock.`
+        )
+        throw new SyncLockHeldError(0, new Date(nowMs).toISOString())
+      }
+
+      const renamed = parseLockSnapshot(renamedRaw, renamedStat.mtimeMs)
+      const renamedIsStale = isSnapshotStale(
+        renamed,
+        renamedStat.mtimeMs,
+        nowMs,
+        staleTtlMs,
+        checkPidAlive
+      )
+      const stillMatchesStale =
+        snapshotsMatch(existing, renamed) && renamedIsStale
+
+      // 3. Unexpected replacement raced before renameSync: restore without ever dropping a live lock
+      if (!stillMatchesStale) {
+        let restored = false
+        try {
+          fs.linkSync(stalePath, paths.lockFile)
+          restored = true
+        } catch (linkErr: unknown) {
+          const linkCode = (linkErr as NodeJS.ErrnoException | undefined)?.code
+          if (!renamedIsStale) {
+            console.warn(
+              `[vendor:sync] Refusing to unlink live lock copy ${stalePath} after restore failed (${linkCode ?? "unknown"}); aborting lock acquisition.`
+            )
+            throw new SyncLockHeldError(renamed.pid, renamed.acquiredAtIso)
+          }
+          if (linkCode !== "EEXIST") {
+            console.warn(
+              `[vendor:sync] Failed to restore lock copy ${stalePath} (${linkCode ?? "unknown"}); leaving intact.`
+            )
+            throw new SyncLockHeldError(renamed.pid, renamed.acquiredAtIso)
+          }
+        }
+        if (restored) {
+          unlinkIgnoringMissing(stalePath)
+        } else if (renamedIsStale) {
+          unlinkIgnoringMissing(stalePath)
+        }
+        if (!renamedIsStale) {
+          throw new SyncLockHeldError(renamed.pid, renamed.acquiredAtIso)
+        }
+        continue
+      }
+
+      // 4. Verified stale: unlink stale copy and create our replacement BEFORE releasing .reclaim
+      unlinkIgnoringMissing(stalePath)
+      if (tryCreateLockFileExclusive(paths.lockFile, payload)) {
+        return createSyncLockHandle(paths.lockFile, lockId, payload)
+      }
+      // If another runner somehow placed a fresh lock file right here, inspect on next pass
+    } finally {
+      reclaimGuard.release()
     }
   }
 
@@ -718,8 +1046,13 @@ export function scrubRunnerSecrets(
 ): string {
   let out = scrubStringPii(input)
     .replace(
-      /(x-(?:upsky|saer|tfc|jinnah)-token["':=\s]+)([^\s"',}]+)/gi,
+      /(x-(?:upsky|saer|tfc|jinnah|rahimia)-token["':=\s]+)([^\s"',}]+)/gi,
       "$1[REDACTED_MCP_TOKEN]"
+    )
+    .replace(/(LoginVerify\.aspx\?)[^\s"',}]+/gi, "$1[REDACTED_CREDENTIALS]")
+    .replace(
+      /((?:\.ASPXAUTH|ASP\.NET_SessionId)=)[^\s;"',}]+/gi,
+      "$1[REDACTED]"
     )
     .replace(
       /((?:password|passwd|secret|token)["':=\s]+)([^\s"',}]+)/gi,

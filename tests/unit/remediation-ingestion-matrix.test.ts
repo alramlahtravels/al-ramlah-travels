@@ -621,6 +621,11 @@ describe("Wave 2 Remediation: Ingestion & Flight Matrix (E-001, E-010, E-013, E-
             upstreamSource: "upsky",
           }),
           makePackageFixture({
+            vendorExternalRef: "tfc:resold-upsky-brand-new-pkg",
+            flightGroupKey: "SV-742-LHE-2027-02-18",
+            upstreamSource: "upsky",
+          }),
+          makePackageFixture({
             vendorExternalRef: "tfc:native-pkg",
             flightGroupKey: "SV-741-LHE-2027-02-15",
             upstreamSource: null,
@@ -631,29 +636,45 @@ describe("Wave 2 Remediation: Ingestion & Flight Matrix (E-001, E-010, E-013, E-
             vendorExternalRef: "tfc:resold-upsky-tkt",
             upstreamSource: "upsky",
           }),
+          makeTicketFixture({
+            vendorExternalRef: "tfc:resold-upsky-brand-new-tkt",
+            upstreamSource: "upsky",
+          }),
         ],
       },
       { autoPublish: true }
     )
 
+    // Spec 0065 (E-111 symmetry): already-published resold TFC-UpSky packages preserve published links until cutover, while brand-new resold packages stage
     expect(tfcResoldSummary.stagedPackages).toBe(1)
     expect(tfcResoldSummary.autoPublishedPackages).toBe(1)
     expect(tfcResoldSummary.autoUpdatedPackages).toBe(0)
+    // Spec 0062 AC-3 (E-111): already-published resold TFC-UpSky tickets stay published & update in place, while brand-new ones stage
     expect(tfcResoldSummary.stagedTickets).toBe(1)
-    expect(tfcResoldSummary.autoUpdatedTickets).toBe(0)
+    expect(tfcResoldSummary.autoUpdatedTickets).toBe(1)
     expect(resoldDb.packageUpdates).toHaveLength(0)
     expect(resoldDb.departureUpdates).toHaveLength(0)
-    expect(resoldDb.ticketUpdates).toHaveLength(0)
-    const stagedResoldPkgRow = resoldDb.syncUpserts.find(
+    expect(resoldDb.ticketUpdates).toHaveLength(1)
+    const preservedResoldPkgRow = resoldDb.syncUpserts.find(
       (r) => r.vendorExternalRef === "tfc:resold-upsky-pkg"
     )
-    expect(stagedResoldPkgRow?.status).toBe("staged")
-    expect(stagedResoldPkgRow?.publishedPackageId).toBeNull()
-    const stagedResoldTktRow = resoldDb.syncUpserts.find(
+    expect(preservedResoldPkgRow?.status).toBe("published")
+    expect(preservedResoldPkgRow?.publishedPackageId).toBe("gp-tfc-resold-1")
+    const stagedNewResoldPkgRow = resoldDb.syncUpserts.find(
+      (r) => r.vendorExternalRef === "tfc:resold-upsky-brand-new-pkg"
+    )
+    expect(stagedNewResoldPkgRow?.status).toBe("staged")
+    expect(stagedNewResoldPkgRow?.publishedPackageId).toBeNull()
+    const approvedResoldTktRow = resoldDb.syncUpserts.find(
       (r) => r.vendorExternalRef === "tfc:resold-upsky-tkt"
     )
-    expect(stagedResoldTktRow?.status).toBe("staged")
-    expect(stagedResoldTktRow?.publishedTicketId).toBeNull()
+    expect(approvedResoldTktRow?.status).toBe("published")
+    expect(approvedResoldTktRow?.publishedTicketId).toBe("gt-tfc-resold-1")
+    const stagedNewResoldTktRow = resoldDb.syncUpserts.find(
+      (r) => r.vendorExternalRef === "tfc:resold-upsky-brand-new-tkt"
+    )
+    expect(stagedNewResoldTktRow?.status).toBe("staged")
+    expect(stagedNewResoldTktRow?.publishedTicketId).toBeNull()
   })
 
   it("E-010: dynamically applies live supplier commissionDeductionPkr delta across #1..#512 matrix options on UpSky & Jinnah (never SAER/TFC) in both board and single-package hydration", async () => {

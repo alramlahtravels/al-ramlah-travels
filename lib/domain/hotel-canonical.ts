@@ -3,6 +3,7 @@
  * and safe Google Maps URL validation (`Spec 0046`).
  */
 
+import { getCanonicalVendorNameScrubRegex } from "@/lib/domain/vendor-registry"
 import { normalizeRouteSlug } from "@/lib/seo/slugs"
 import { formatHotelDisplayName as formatDisplayHotelName } from "@/lib/umrah/display-formatters"
 
@@ -17,22 +18,37 @@ export const HARAM_COORDINATES: Readonly<
 
 /**
  * Strips B2B vendor brand names & portal domains from raw synced hotel/package text while
- * explicitly preserving airline/airport names such as "Fly Jinnah" and "Jinnah International Airport".
+ * explicitly preserving `"Rahimia Al Palace"`, `"Fly Jinnah"`, and `"Jinnah International Airport"`.
  */
-export const CANONICAL_VENDOR_NAME_SCRUB_RE =
-  /\b(?:saer(?:\.pk)?|upsky(?:\s+group\s+of\s+travels)?|the\s+flight\s+cent(?:re|er)|tfctours(?:\.com)?|tfc(?:\s+tours)?|jinnah\s+(?:international\s+)?travels?(?:\s*(?:&|and)\s*tours)?|jinnahtravels?(?:\.com)?|fullumrahpackage(?:\.com)?)\b/gi
+export const CANONICAL_VENDOR_NAME_SCRUB_RE = getCanonicalVendorNameScrubRegex()
+
+export const QA_PLACEHOLDER_HOTEL_REGEX = /^(?:abc|xyz)\b|\btesting\b/i
+
+/**
+ * Returns `true` for obvious QA/test placeholder hotel names (`abc`, `xyz`, `testing`).
+ */
+export function isQaPlaceholderHotelName(
+  name: string | null | undefined
+): boolean {
+  if (typeof name !== "string") return false
+  const trimmed = name.trim()
+  if (!trimmed) return false
+  return QA_PLACEHOLDER_HOTEL_REGEX.test(trimmed)
+}
 
 const OR_SIMILAR_RE =
-  /(?:\bor\s+similar(?:\s*(?:\\n|n\b))?|\bsimilar\s+hotel\b|(?:^|[\s(/,-])similar(?:\s*(?:\\n|n\b))?(?=$|[\s)/,-]))/gi
+  /(?:\bor\s+simil[ae]r(?:\s*(?:\\n|n\b))?|\bsimil[ae]r\s+hotel\b|(?:^|[\s(/,-])simil[ae]r(?:\s*(?:\\n|n\b))?(?=$|[\s)/,-]))/gi
 
+const STRAY_NEWLINE_TOKEN_RE =
+  /(?:\\n|(?<=\S)\s+n)(?=\s*(?:[/+|,;-]|\bx\b|$))/gi
 const PAREN_OR_BRACKET_METADATA_RE = /\([^)]*\)|\[[^\]]*\]/g
 const EX_OR_OLD_NAME_RE =
   /(?:\s+[-–—,:]?\s*|\s*[-–—,:]\s*)\b(?:ex\.?|old\s+name(?:\s+(?:is|was))?)\b[:\s-]*[^/]*(?=\s*\/|$)/gi
 const STAR_RATING_RE = /(?:^|\s)[1-7]\s*(?:[*★☆]|-?\s*stars?\b)/gi
 const INLINE_DISTANCE_RE =
-  /\b\d+(?:\.\d+)?\s*(?:k?m|meters?|mtrs?)\b(?:\s+(?:from|to)\s+(?:haram|masjid\s+al[-\s]?haram|masjid\s+nabawi))?/gi
+  /\b\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?\s*(?:k?m|met(?:er|re)s?|merters?|mtrs?)\b(?:\s+(?:from|to)\s+(?:haram|masjid\s+al[-\s]?haram|masjid\s+nabawi))?/gi
 const SHUTTLE_NOISE_RE =
-  /\b(?:free\s+|dedicated\s+)?shuttle\s+(?:services?|bus(?:es)?|\d+(?:\.\d+)?\s*(?:k?m|meters?|mtrs?)?)\b/gi
+  /\b(?:free\s+|dedicated\s+)?shuttle\s+(?:services?|bus(?:es)?|\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?\s*(?:k?m|met(?:er|re)s?|merters?|mtrs?)?)\b/gi
 const TRAILING_SHUTTLE_RE =
   /(?:\s+[-–—,:]?\s*|\s*[-–—,:]\s*)\b(?:free\s+|dedicated\s+)?shuttle\b(?=\s*\/|$)/gi
 const TRAILING_IBRAHIM_KHALIL_ROAD_RE =
@@ -303,6 +319,7 @@ function cleanHotelPhrase(raw: string): string {
           .replace(INLINE_DISTANCE_RE, " ")
           .replace(TRAILING_SHUTTLE_RE, " ")
           .replace(TRAILING_IBRAHIM_KHALIL_ROAD_RE, " ")
+          .replace(STRAY_NEWLINE_TOKEN_RE, " ")
           .replace(AL_HYPHEN_SPACING_RE, "$1 ")
       )
     )
@@ -396,7 +413,7 @@ function formatHotelDisplayName(cleaned: string): string {
 function splitSlashSegments(cleanedFull: string): string[] {
   const guarded = cleanedFull.replace(/\bn\/a\b/gi, "NA_PLACEHOLDER_TOKEN")
   return guarded
-    .split(/\s*\/\s*|\s+x\s+/i)
+    .split(/\s*\/\s*|\s+\+\s+|\s+x\s+/i)
     .map((part) => part.replace(/NA_PLACEHOLDER_TOKEN/g, "N/A").trim())
     .filter(Boolean)
 }

@@ -47,12 +47,18 @@ import {
   formatAirlineShortName,
   formatHotelDisplayName,
   formatPublicHotelDistanceLabel,
+  maskPublicVendorCode,
 } from "@/lib/umrah/display-formatters"
 import type {
   PublicFlightGroupCardDto,
   PublicFlightHotelOptionDto,
   UmrahRoomOccupancyKey,
 } from "@/lib/umrah/flight-matrix-engine"
+import {
+  resolveWholeRoomMultipleValidation,
+  type PublicFlightHotelStayLegDto,
+  type PublicTierWinnerAttributionDto,
+} from "@/lib/umrah/vendor-winner-comparator"
 import { cn } from "@/lib/utils"
 
 export interface UmrahPackageDetailShowcaseProps {
@@ -133,6 +139,10 @@ function getRoomPrice(
   room: UmrahRoomOccupancyKey
 ): number {
   if (!option) return 0
+  const tierWinnerPrice = option.tierWinners?.[room]?.retailPkr
+  if (typeof tierWinnerPrice === "number" && tierWinnerPrice > 0) {
+    return Math.round(tierWinnerPrice)
+  }
   switch (room) {
     case "sharing":
       return Math.max(0, Math.round(option.sharingPricePkr))
@@ -145,6 +155,17 @@ function getRoomPrice(
     case "double":
       return Math.max(0, Math.round(option.doublePricePkr))
   }
+}
+
+function formatSplitStaySummary(
+  stays: ReadonlyArray<PublicFlightHotelStayLegDto> | undefined
+): string | null {
+  if (!stays || stays.length <= 2) return null
+  return `Split Stay · ${stays
+    .map(
+      (leg) => `${leg.nights}N ${leg.city === "makkah" ? "Makkah" : "Madinah"}`
+    )
+    .join(" → ")}`
 }
 
 function sanitizeAirlineIata(
@@ -200,16 +221,17 @@ function formatArrivalTimeDisplay(
 
 function formatSeatsCountCopy(
   flight: PublicFlightGroupCardDto,
+  seatsRemaining: number,
   overrideLabel?: string
 ): string {
   if (overrideLabel) return overrideLabel
   if (flight.packageMode === "land_only") {
     return "Land-Only Flexible Arrival"
   }
-  if (flight.seatsRemaining <= 0 || flight.departureStatus === "sold_out") {
+  if (seatsRemaining <= 0) {
     return "Sold Out"
   }
-  return `${flight.seatsRemaining} ${flight.seatsRemaining === 1 ? "seat" : "seats"} left`
+  return `${seatsRemaining} ${seatsRemaining === 1 ? "seat" : "seats"} left`
 }
 
 function OptionQueryHydrator({
@@ -393,18 +415,98 @@ export function UmrahPackageDetailShowcase({
     }
   }, [])
 
+  const activeTierWinner: PublicTierWinnerAttributionDto | null =
+    activeOption?.tierWinners?.[selectedRoom] ?? null
+  const activeSeatsRemaining =
+    activeTierWinner?.seatsRemaining ??
+    activeOption?.seatsRemaining ??
+    activeFlight.seatsRemaining
+  const activeIncludesVisa =
+    activeTierWinner?.includesVisa ??
+    activeOption?.includesVisa ??
+    includesVisa
+  const activeIncludesTransport =
+    activeTierWinner?.includesTransport ??
+    activeOption?.includesTransport ??
+    includesTransport
+  const activeIncludesZiyarat =
+    activeTierWinner?.includesZiyarat ??
+    activeOption?.includesZiyarat ??
+    includesZiyarat
+  const activeGiftedInclusions: ReadonlyArray<string> =
+    activeTierWinner?.giftedInclusions !== undefined
+      ? activeTierWinner.giftedInclusions
+      : activeOption?.giftedInclusions !== undefined
+        ? activeOption.giftedInclusions
+        : giftedInclusions
+  const activeMealIncluded: boolean | null =
+    activeTierWinner?.mealIncluded !== undefined
+      ? activeTierWinner.mealIncluded
+      : activeOption?.mealIncluded !== undefined
+        ? activeOption.mealIncluded
+        : null
+  const activeBaggageAllowance =
+    activeTierWinner?.baggageAllowance ??
+    activeOption?.baggageAllowance ??
+    activeFlight.baggageAllowance
+  const activeStayLegs =
+    activeOption?.stays && activeOption.stays.length > 2
+      ? activeOption.stays
+      : null
+  const splitStaySummary = useMemo(
+    () => formatSplitStaySummary(activeOption?.stays),
+    [activeOption?.stays]
+  )
+  const activeDynamicServiceInclusions = useMemo(() => {
+    const derived = [
+      activeIncludesVisa ? "Saudi E-Visa" : null,
+      activeIncludesTransport ? "Ground Transfers" : null,
+      activeIncludesZiyarat ? "Ziyarat Tours" : null,
+      activeMealIncluded === true ? "In-Flight Meal" : null,
+      ...activeGiftedInclusions,
+    ].filter((item): item is string => Boolean(item && item.trim()))
+    if (derived.length > 0) {
+      return Array.from(new Set(derived))
+    }
+    if (
+      activeTierWinner === null &&
+      activeOption?.includesVisa === undefined &&
+      activeOption?.includesTransport === undefined &&
+      activeOption?.includesZiyarat === undefined
+    ) {
+      return Array.from(new Set(dynamicServiceInclusions))
+    }
+    return []
+  }, [
+    activeGiftedInclusions,
+    activeIncludesTransport,
+    activeIncludesVisa,
+    activeIncludesZiyarat,
+    activeMealIncluded,
+    activeOption?.includesTransport,
+    activeOption?.includesVisa,
+    activeOption?.includesZiyarat,
+    activeTierWinner,
+    dynamicServiceInclusions,
+  ])
+
   const isLandOnly = activeFlight.packageMode === "land_only"
   const isSoldOut = Boolean(
     !isLandOnly &&
-    (activeFlight.seatsRemaining <= 0 ||
-      activeFlight.departureStatus === "sold_out")
+      (activeTierWinner
+        ? activeTierWinner.seatsRemaining <= 0
+        : activeSeatsRemaining <= 0 ||
+          activeFlight.departureStatus === "sold_out")
   )
+  const isInitialOptionContext =
+    batchState.baseKey === propsBaseKey &&
+    activeFlight.departureId === initialFlight.departureId &&
+    activeOption?.optionCode === options[0]?.optionCode &&
+    activeTierWinner === null
   const seatsLabel = formatSeatsCountCopy(
     activeFlight,
-    batchState.baseKey === propsBaseKey &&
-      activeFlight.departureId === initialFlight.departureId
-      ? initialSeatsLabel
-      : undefined
+    activeSeatsRemaining,
+    isInitialOptionContext ? initialSeatsLabel : undefined
   )
 
   const handleSelectRoom = useCallback(
@@ -419,7 +521,7 @@ export function UmrahPackageDetailShowcase({
   )
 
   const maxSeatedLimit = !isLandOnly
-    ? Math.max(1, Math.min(30, activeFlight.seatsRemaining))
+    ? Math.max(1, Math.min(30, activeSeatsRemaining))
     : 30
 
   const adjustAdults = useCallback(
@@ -465,18 +567,41 @@ export function UmrahPackageDetailShowcase({
       : [...PRIMARY_ROOM_TIERS]
   }, [activeOption])
 
+  const effectiveRoomOccupancyRules =
+    activeTierWinner?.roomOccupancyRules ?? activeOption?.roomOccupancyRules
+  const effectiveChildWithoutBedPricePkr = Math.max(
+    0,
+    Math.round(
+      activeTierWinner?.childWithoutBedPricePkr ??
+        activeOption?.childWithoutBedPricePkr ??
+        0
+    )
+  )
+  const effectiveInfantPricePkr =
+    activeTierWinner?.infantPricePkr ??
+    activeOption?.infantPricePkr ??
+    activeFlight.infantPricePkr ??
+    0
+
   const adultUnitPkr = getRoomPrice(activeOption, selectedRoom)
   const bedTravellers = adults + children
-  const infantUnitPkr =
-    activeOption && activeOption.infantPricePkr > 0
-      ? activeOption.infantPricePkr
-      : activeFlight.infantPricePkr
+  const infantUnitPkr = Math.max(0, effectiveInfantPricePkr)
   const hasUnpricedInfant = infants > 0 && infantUnitPkr <= 0
   const bedsSubtotalPkr = adultUnitPkr > 0 ? bedTravellers * adultUnitPkr : 0
   const infantsSubtotalPkr =
     infantUnitPkr > 0 ? infants * Math.round(infantUnitPkr) : 0
   const estimatedTotalPkr = bedsSubtotalPkr + infantsSubtotalPkr
   const minBedsForRoom = MIN_HOTEL_BEDS_BY_ROOM_TYPE[selectedRoom]
+  const roomValidation = useMemo(
+    () =>
+      resolveWholeRoomMultipleValidation(
+        selectedRoom,
+        bedTravellers,
+        effectiveRoomOccupancyRules
+      ),
+    [selectedRoom, bedTravellers, effectiveRoomOccupancyRules]
+  )
+  const isOverOptionSeats = !isLandOnly && bedTravellers > activeSeatsRemaining
 
   const heroRoomKey =
     activeOption?.lowestPositiveRoomType ??
@@ -544,14 +669,20 @@ export function UmrahPackageDetailShowcase({
 
   const inclusionsSummary = useMemo(() => {
     const parts: string[] = []
-    if (includesVisa) parts.push("Visa")
-    if (includesTransport) parts.push("Transfers")
-    if (includesZiyarat) parts.push("Ziyarat")
+    if (activeIncludesVisa) parts.push("Visa")
+    if (activeIncludesTransport) parts.push("Transfers")
+    if (activeIncludesZiyarat) parts.push("Ziyarat")
+    if (activeMealIncluded === true) parts.push("Meal")
     if (parts.length === 0) return "Verified Hotels"
     if (parts.length === 1) return parts[0]!
     if (parts.length === 2) return `${parts[0]} & ${parts[1]}`
     return `${parts[0]}, ${parts[1]} & ${parts[2]}`
-  }, [includesTransport, includesVisa, includesZiyarat])
+  }, [
+    activeIncludesTransport,
+    activeIncludesVisa,
+    activeIncludesZiyarat,
+    activeMealIncluded,
+  ])
 
   const handleOpenBookingDrawer = useCallback(() => {
     if (typeof window === "undefined" || !activeOption) return
@@ -569,9 +700,20 @@ export function UmrahPackageDetailShowcase({
   }, [activeOption, adults, children, infants, selectedRoom])
 
   const quoteSummaryMessage = useMemo(() => {
+    const maskedBatch = maskPublicVendorCode(activeFlight.batchCode)
+    const optionRef =
+      activeTierWinner?.optionCode ?? activeOption?.optionCode ?? null
+    const compactRef = [
+      maskedBatch || activeFlight.slug,
+      optionRef,
+      selectedRoom,
+    ]
+      .filter(Boolean)
+      .join(" / ")
     const hotelPart = madinahName
       ? `${makkahName} (${activeMakkahNights}N Makkah) + ${madinahName} (${activeMadinahNights}N Madinah)`
       : `${makkahName} (${activeMakkahNights}N Makkah)`
+    const staySplitPart = splitStaySummary ? ` | ${splitStaySummary}` : ""
     const flightPart = isLandOnly
       ? "Land-Only Ground Package"
       : `${activeFlight.gatewayCode} to ${arrivalCode} (${formatDateShort(activeFlight.outboundDate)})`
@@ -580,12 +722,16 @@ export function UmrahPackageDetailShowcase({
       adultUnitPkr > 0
         ? `${formatPkr(estimatedTotalPkr)}${hasUnpricedInfant ? " + Infant rate on request" : ""}`
         : "On Request"
-    return `Assalam-o-Alaikum Al Ramlah Travels, please confirm availability for ${pkgTitle} [${flightPart} | Hotels: ${hotelPart} | Room: ${ROOM_LABEL_MAP[selectedRoom]} | Guests: ${partyPart} | Estimated Total: ${totalPart}].`
+    return `Assalam-o-Alaikum Al Ramlah Travels, please confirm availability for ${pkgTitle} [${flightPart} | Hotels: ${hotelPart}${staySplitPart} | Room: ${ROOM_LABEL_MAP[selectedRoom]} | Guests: ${partyPart} | Estimated Total: ${totalPart} | Ref: ${compactRef}].`
   }, [
+    activeFlight.batchCode,
     activeFlight.gatewayCode,
     activeFlight.outboundDate,
+    activeFlight.slug,
     activeMadinahNights,
     activeMakkahNights,
+    activeOption?.optionCode,
+    activeTierWinner?.optionCode,
     adultUnitPkr,
     adults,
     arrivalCode,
@@ -598,6 +744,7 @@ export function UmrahPackageDetailShowcase({
     makkahName,
     pkgTitle,
     selectedRoom,
+    splitStaySummary,
   ])
 
   const quoteWhatsappUrl = useMemo(
@@ -638,13 +785,18 @@ export function UmrahPackageDetailShowcase({
                 "inline-flex min-h-8 items-center rounded-full px-3 py-1 font-mono text-xs font-bold tabular-nums",
                 isLandOnly
                   ? "border border-border bg-secondary text-primary"
-                  : isSoldOut || activeFlight.seatsRemaining <= 5
+                  : isSoldOut || activeSeatsRemaining <= 5
                     ? "bg-status-danger-bg text-status-danger"
                     : "bg-status-success-bg text-status-success"
               )}
             >
               {seatsLabel}
             </span>
+            {splitStaySummary ? (
+              <span className="inline-flex min-h-8 items-center rounded-full border border-gold-border/60 bg-secondary px-3 py-1 text-xs font-semibold text-primary tabular-nums">
+                {splitStaySummary}
+              </span>
+            ) : null}
           </div>
 
           <ArabicText className="text-base font-semibold text-gold-text sm:text-lg">
@@ -725,13 +877,18 @@ export function UmrahPackageDetailShowcase({
                     <span className="rounded-full bg-background px-2.5 py-0.5 font-semibold text-primary">
                       {activeFlight.isDirect ? "Non-stop" : "Connecting"}
                     </span>
-                    {activeFlight.baggageAllowance ? (
+                    {activeBaggageAllowance ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-background px-2.5 py-0.5 font-medium text-muted-foreground">
                         <Luggage
                           className="size-3 text-gold-text"
                           aria-hidden="true"
                         />
-                        <span>{activeFlight.baggageAllowance}</span>
+                        <span>{activeBaggageAllowance}</span>
+                      </span>
+                    ) : null}
+                    {activeMealIncluded !== null ? (
+                      <span className="rounded-full bg-background px-2.5 py-0.5 font-medium text-muted-foreground">
+                        {activeMealIncluded ? "Meal Included" : "No Meal"}
                       </span>
                     ) : null}
                   </div>
@@ -777,7 +934,7 @@ export function UmrahPackageDetailShowcase({
                 </p>
                 <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
                   Includes{" "}
-                  {dynamicServiceInclusions.join(", ") ||
+                  {activeDynamicServiceInclusions.join(", ") ||
                     "verified Haramain hotel accommodation"}{" "}
                   without bundled return airfare.
                 </p>
@@ -1010,13 +1167,13 @@ export function UmrahPackageDetailShowcase({
                     </div>
                   </div>
 
-                  {activeFlight.baggageAllowance ? (
+                  {activeBaggageAllowance ? (
                     <span className="inline-flex items-center gap-1 self-start rounded-lg bg-background px-2.5 py-1 text-xs font-semibold text-primary sm:self-center">
                       <Luggage
                         className="size-3.5 text-gold-text"
                         aria-hidden="true"
                       />
-                      <span>{activeFlight.baggageAllowance}</span>
+                      <span>{activeBaggageAllowance}</span>
                     </span>
                   ) : null}
                 </div>
@@ -1073,13 +1230,13 @@ export function UmrahPackageDetailShowcase({
                     </div>
                   </div>
 
-                  {activeFlight.baggageAllowance ? (
+                  {activeBaggageAllowance ? (
                     <span className="inline-flex items-center gap-1 self-start rounded-lg bg-background px-2.5 py-1 text-xs font-semibold text-primary sm:self-center">
                       <Luggage
                         className="size-3.5 text-gold-text"
                         aria-hidden="true"
                       />
-                      <span>{activeFlight.baggageAllowance}</span>
+                      <span>{activeBaggageAllowance}</span>
                     </span>
                   ) : null}
                 </div>
@@ -1143,7 +1300,8 @@ export function UmrahPackageDetailShowcase({
                         </h3>
                       )}
 
-                      {activeOption?.orSimilar ? (
+                      {(activeOption?.makkahOrSimilar ??
+                        activeOption?.orSimilar) ? (
                         <span className="rounded-md bg-secondary px-2 py-0.5 text-xs font-medium text-muted-foreground">
                           or similar
                         </span>
@@ -1227,7 +1385,8 @@ export function UmrahPackageDetailShowcase({
                           </h3>
                         )}
 
-                        {activeOption?.orSimilar ? (
+                        {(activeOption?.madinahOrSimilar ??
+                          activeOption?.orSimilar) ? (
                           <span className="rounded-md bg-secondary px-2 py-0.5 text-xs font-medium text-muted-foreground">
                             or similar
                           </span>
@@ -1285,6 +1444,36 @@ export function UmrahPackageDetailShowcase({
                 </article>
               ) : null}
             </div>
+
+            {activeStayLegs ? (
+              <div className="flex flex-col gap-2.5 rounded-2xl border border-gold-border/60 bg-secondary/55 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-primary">
+                    Split-Stay Check-In Schedule ({activeStayLegs.length} legs)
+                  </h3>
+                  <span className="text-xs font-medium text-muted-foreground">
+                    Includes mid-trip hotel re-check-in
+                  </span>
+                </div>
+                <ol className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {activeStayLegs.map((leg) => (
+                    <li
+                      key={`${leg.leg}-${leg.city}-${leg.hotelName}`}
+                      className="flex flex-col gap-0.5 rounded-xl border border-border bg-card px-3 py-2.5 text-xs"
+                    >
+                      <span className="font-semibold text-gold-text tabular-nums">
+                        Leg {leg.leg} · {leg.nights}N{" "}
+                        {leg.city === "makkah" ? "Makkah" : "Madinah"}
+                      </span>
+                      <span className="font-semibold text-primary">
+                        {formatHotelDisplayName(leg.hotelName)}
+                        {leg.orSimilar ? " (or similar)" : ""}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            ) : null}
           </section>
 
           {/* C. Inline Family Price Calculator */}
@@ -1410,6 +1599,12 @@ export function UmrahPackageDetailShowcase({
                     <span className="text-xs text-muted-foreground">
                       2 to 11 yrs, with bed
                     </span>
+                    {effectiveChildWithoutBedPricePkr > 0 ? (
+                      <span className="text-xs text-muted-foreground tabular-nums">
+                        No-bed option:{" "}
+                        {formatPkr(effectiveChildWithoutBedPricePkr)}
+                      </span>
+                    ) : null}
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -1446,6 +1641,11 @@ export function UmrahPackageDetailShowcase({
                     </span>
                     <span className="text-xs text-muted-foreground">
                       Under 2 yrs, 0 beds
+                    </span>
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                      {infantUnitPkr > 0
+                        ? formatPkr(infantUnitPkr)
+                        : "On Request"}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -1516,14 +1716,24 @@ export function UmrahPackageDetailShowcase({
                     </div>
                   ) : null}
 
-                  {adultUnitPkr > 0 && bedTravellers < minBedsForRoom ? (
-                    <p className="rounded-lg bg-accent px-3 py-2 text-xs font-medium text-primary">
-                      {ROOM_LABEL_MAP[selectedRoom]} requires at least{" "}
-                      <span className="font-mono font-bold tabular-nums">
-                        {minBedsForRoom}
-                      </span>{" "}
-                      beds. Add {minBedsForRoom - bedTravellers} more guest(s)
-                      or choose Sharing.
+                  {adultUnitPkr > 0 && !roomValidation.valid ? (
+                    <p
+                      role="alert"
+                      className="rounded-lg border border-status-warning-border bg-status-warning-bg px-3 py-2 text-xs font-medium text-status-warning"
+                    >
+                      {roomValidation.message ||
+                        `${ROOM_LABEL_MAP[selectedRoom]} requires at least ${minBedsForRoom} beds.`}
+                    </p>
+                  ) : null}
+
+                  {isOverOptionSeats ? (
+                    <p
+                      role="alert"
+                      className="rounded-lg border border-status-danger-border bg-status-danger-bg px-3 py-2 text-xs font-medium text-status-danger"
+                    >
+                      {bedTravellers} seated guests exceeds the{" "}
+                      {activeSeatsRemaining} seat(s) available for this room
+                      option.
                     </p>
                   ) : null}
 
@@ -1551,7 +1761,12 @@ export function UmrahPackageDetailShowcase({
                     <Button
                       type="button"
                       onClick={handleOpenBookingDrawer}
-                      disabled={isSoldOut || adultUnitPkr <= 0}
+                      disabled={
+                        isSoldOut ||
+                        adultUnitPkr <= 0 ||
+                        !roomValidation.valid ||
+                        isOverOptionSeats
+                      }
                       className="min-h-10 flex-1 rounded-xl bg-primary px-3.5 text-xs font-semibold whitespace-nowrap text-primary-foreground hover:bg-primary-hover"
                     >
                       Reserve Online
@@ -1598,9 +1813,9 @@ export function UmrahPackageDetailShowcase({
                 </h2>
               </div>
 
-              {dynamicServiceInclusions.length > 0 ? (
+              {activeDynamicServiceInclusions.length > 0 ? (
                 <div className="flex flex-wrap gap-2">
-                  {dynamicServiceInclusions.map((inc) => (
+                  {activeDynamicServiceInclusions.map((inc) => (
                     <span
                       key={inc}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-secondary/70 px-2.5 py-1 text-xs font-semibold text-primary"
@@ -1659,13 +1874,13 @@ export function UmrahPackageDetailShowcase({
                 </li>
               </ul>
 
-              {giftedInclusions.length > 0 ? (
+              {activeGiftedInclusions.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
                   <span className="inline-flex items-center gap-1.5 text-xs font-bold text-gold-text">
                     <Gift className="size-4" aria-hidden="true" />
                     <span>Complimentary Pilgrim Kit:</span>
                   </span>
-                  {giftedInclusions.map((gift) => (
+                  {activeGiftedInclusions.map((gift) => (
                     <span
                       key={gift}
                       className="rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-primary"
@@ -1958,11 +2173,24 @@ export function UmrahPackageDetailShowcase({
             </div>
 
             {/* Sticky Booking Actions */}
+            {adultUnitPkr > 0 && !roomValidation.valid ? (
+              <p
+                role="alert"
+                className="rounded-lg border border-status-warning-border bg-status-warning-bg px-3 py-2 text-xs font-medium text-status-warning"
+              >
+                {roomValidation.message}
+              </p>
+            ) : null}
             <div className="flex flex-col gap-2">
               <Button
                 type="button"
                 onClick={handleOpenBookingDrawer}
-                disabled={isSoldOut || adultUnitPkr <= 0}
+                disabled={
+                  isSoldOut ||
+                  adultUnitPkr <= 0 ||
+                  !roomValidation.valid ||
+                  isOverOptionSeats
+                }
                 className="min-h-11 w-full rounded-xl bg-primary text-sm font-semibold text-primary-foreground hover:bg-primary-hover"
               >
                 {isSoldOut ? "Batch Sold Out" : "Reserve Package Online"}

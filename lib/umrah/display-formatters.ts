@@ -1,3 +1,5 @@
+import { getVendorBatchPrefixRegex } from "@/lib/domain/vendor-registry"
+
 /**
  * Curated hospitality display formatters for public-facing hotel names,
  * airline names, and flight-group titles. Transforms noisy ALL-CAPS vendor
@@ -172,11 +174,11 @@ export function formatPublicUmrahTitle(options: {
     : `${options.durationDays} Days Umrah Package`
 }
 
-const VENDOR_BATCH_PREFIX_RE = /^(?:sar|upk|tfc|jnh|saer|upsky|jinnah)-/i
+const VENDOR_BATCH_PREFIX_RE = getVendorBatchPrefixRegex()
 
 /**
- * Replaces leading vendor batch/reference prefixes (`sar-`, `upk-`, `tfc-`, `jnh-`,
- * `saer-`, `upsky-`, `jinnah-`) with the agency-neutral `"ART-"` prefix for public DTOs.
+ * Replaces leading vendor batch/reference prefixes generated from `VENDOR_REGISTRY`
+ * with the agency-neutral `"ART-"` prefix for public DTOs.
  */
 export function maskPublicVendorCode(code: string | null | undefined): string {
   const trimmed = (code ?? "").trim()

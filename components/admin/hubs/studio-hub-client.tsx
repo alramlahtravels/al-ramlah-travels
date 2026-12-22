@@ -4,8 +4,10 @@ import * as React from "react"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { Package, Plane, SlidersHorizontal } from "lucide-react"
 import type {
+  QuarantinedVendorSyncPageResult,
   StagedVendorSyncItemSummary,
   StudioPaginationMeta,
+  StudioSyncControlPlaneDto,
 } from "@/app/actions/studio-queries"
 import {
   GroupTicketsWorkbenchClient,
@@ -62,6 +64,8 @@ export interface StudioHubClientProps {
   totalActiveTickets?: number
   totalTickets?: number
   totalStagedSyncItems?: number
+  syncControlPlane?: StudioSyncControlPlaneDto | null
+  initialQuarantinedPage?: QuarantinedVendorSyncPageResult | null
   airlines: { id: string; name: string; iataCode: string }[]
   hotels: StudioHotelOption[]
   departureCities: { id: string; cityName: string; airportCode: string }[]
@@ -79,7 +83,7 @@ const TAB_CONFIG: Array<{
     label: "Umrah Flights & Packages",
     icon: Package,
     description:
-      "Auto-published Umrah Packages, departure batches, and hotel combination matrices across UpSky, SAER.PK, The Flight Centre, and Jinnah Travels",
+      "Auto-published Umrah Packages, departure batches, and hotel combination matrices across UpSky, Rahimia Group, Jinnah Travels, SAER.PK, and The Flight Centre",
   },
   {
     key: "tickets",
@@ -93,7 +97,7 @@ const TAB_CONFIG: Array<{
     label: "Supplier Markup & Sync",
     icon: SlidersHorizontal,
     description:
-      "Supplier markup recalculation, staged Vendor Sync Inbox review queue, and feed telemetry for UpSky, SAER.PK, The Flight Centre, and Jinnah Travels",
+      "Supplier markup recalculation, staged Vendor Sync Inbox review queue, and feed telemetry for UpSky, Rahimia Group, Jinnah Travels, SAER.PK, and The Flight Centre",
     superAdminOnly: true,
   },
 ]
@@ -116,6 +120,8 @@ export function StudioHubClient({
   totalActiveTickets,
   totalTickets,
   totalStagedSyncItems,
+  syncControlPlane = null,
+  initialQuarantinedPage = null,
   airlines,
   hotels,
   departureCities,
@@ -203,8 +209,22 @@ export function StudioHubClient({
 
   const connectedFeedsCount = React.useMemo(() => {
     if (!isSuperAdmin) return 0
+    return suppliers.filter(
+      (s) => s.vendorAdapter !== "manual" && s.isActive !== false
+    ).length
+  }, [isSuperAdmin, suppliers])
+
+  const totalNonManualFeedsCount = React.useMemo(() => {
+    if (!isSuperAdmin) return 0
     return suppliers.filter((s) => s.vendorAdapter !== "manual").length
   }, [isSuperAdmin, suppliers])
+
+  const syncAlertsCount = isSuperAdmin
+    ? (syncControlPlane?.activeAlerts.length ?? 0)
+    : 0
+  const quarantinedCount = isSuperAdmin
+    ? (initialQuarantinedPage?.totalCount ?? 0)
+    : 0
 
   const activeGatewaysCount = React.useMemo(() => {
     const codes = new Set<string>()
@@ -256,7 +276,7 @@ export function StudioHubClient({
           </h1>
           <p className="mt-1 max-w-3xl text-xs text-muted-foreground sm:text-sm">
             {isSuperAdmin
-              ? "Manage synced Umrah flights, hotel matrices, and group tickets across UpSky, SAER.PK, The Flight Centre, and Jinnah Travels with supplier markup rules."
+              ? "Manage synced Umrah flights, hotel matrices, and group tickets across UpSky, Rahimia Group, Jinnah Travels, SAER.PK, and The Flight Centre with supplier markup rules."
               : "Read-only overview of live Umrah flights, hotel combination matrices, and group airline ticket blocks across Pakistan gateways."}
           </p>
         </div>
@@ -309,10 +329,20 @@ export function StudioHubClient({
                 <span className="font-mono text-2xl font-bold text-gold-text tabular-nums">
                   {connectedFeedsCount.toLocaleString("en-PK")}
                 </span>
+                <span className="text-[11px] text-muted-foreground">
+                  /{" "}
+                  <span className="font-mono tabular-nums">
+                    {totalNonManualFeedsCount.toLocaleString("en-PK")}
+                  </span>{" "}
+                  active
+                </span>
                 <span className="truncate font-mono text-[11px] text-muted-foreground">
-                  {suppliers.length > 0
-                    ? suppliers.map((s) => s.codePrefix).join(" · ")
-                    : "SAER · UPK · TFC · JNH"}
+                  {suppliers.some((s) => s.vendorAdapter !== "manual")
+                    ? suppliers
+                        .filter((s) => s.vendorAdapter !== "manual")
+                        .map((s) => s.codePrefix)
+                        .join(" · ")
+                    : "UPK · RHM · JNH · SAR · TFC"}
                 </span>
               </div>
             </div>
@@ -379,6 +409,28 @@ export function StudioHubClient({
                     <span>staged</span>
                   </Badge>
                 )}
+                {tab.key === "sync" && isSuperAdmin && quarantinedCount > 0 && (
+                  <Badge
+                    variant="outline"
+                    className="h-5 gap-1 border-status-danger-border bg-status-danger-bg px-1.5 font-sans text-[10px] font-bold text-status-danger"
+                  >
+                    <span className="font-mono tabular-nums">
+                      {quarantinedCount.toLocaleString("en-PK")}
+                    </span>
+                    <span>quarantined</span>
+                  </Badge>
+                )}
+                {tab.key === "sync" && isSuperAdmin && syncAlertsCount > 0 && (
+                  <Badge
+                    variant="outline"
+                    className="h-5 gap-1 border-status-danger-border bg-status-danger-bg px-1.5 font-sans text-[10px] font-bold text-status-danger"
+                  >
+                    <span className="font-mono tabular-nums">
+                      {syncAlertsCount}
+                    </span>
+                    <span>{syncAlertsCount === 1 ? "alert" : "alerts"}</span>
+                  </Badge>
+                )}
               </TabsTrigger>
             )
           })}
@@ -432,6 +484,8 @@ export function StudioHubClient({
               initialItems={vendorSyncItems}
               initialStagedItems={stagedSyncItems}
               initialStagedPagination={stagedSyncPagination}
+              syncControlPlane={syncControlPlane}
+              initialQuarantinedPage={initialQuarantinedPage}
               isSuperAdmin={isSuperAdmin}
             />
           )}

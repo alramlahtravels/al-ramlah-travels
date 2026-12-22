@@ -566,8 +566,9 @@ describe("Slice 79 (Spec 0059): Travel-Grade Calendars & Date Pickers", () => {
     )
     const okRes = await getPublicUmrahFlights(okReq)
     expect(okRes.status).toBe(200)
+    // Spec 0063 AC-4: lowered edge s-maxage to 30s with stale-while-revalidate=60
     expect(okRes.headers.get("Cache-Control")).toBe(
-      "public, s-maxage=300, stale-while-revalidate=600"
+      "public, s-maxage=30, stale-while-revalidate=60"
     )
     const okBody = (await okRes.json()) as UmrahBoardResultDto
     expect(okBody.totalAllFlights).toBe(25)

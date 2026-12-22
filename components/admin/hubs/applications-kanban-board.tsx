@@ -253,12 +253,14 @@ interface ApplicationsKanbanBoardProps {
   applications: KanbanApplicationItem[]
   slaHours?: number
   initialNowMs?: number
+  isSuperAdmin?: boolean
 }
 
 export function ApplicationsKanbanBoard({
   applications,
   slaHours = 24,
   initialNowMs,
+  isSuperAdmin = false,
 }: ApplicationsKanbanBoardProps) {
   const [nowMs, setNowMs] = React.useState<number>(() => initialNowMs ?? 0)
 
@@ -722,6 +724,7 @@ export function ApplicationsKanbanBoard({
         }}
         slaHours={slaHours}
         nowMs={nowMs}
+        isSuperAdmin={isSuperAdmin}
       />
     </div>
   )

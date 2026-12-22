@@ -4,6 +4,7 @@ import { redirect } from "next/navigation"
 import { and, desc, eq, ne, sql } from "drizzle-orm"
 import { AlertTriangle, ChevronLeft, ChevronRight } from "lucide-react"
 
+import { loadStudioSyncControlPlaneInternal } from "@/app/actions/studio-queries"
 import { db } from "@/db"
 import {
   agencySettings,
@@ -33,7 +34,7 @@ import type {
 export const metadata = {
   title: "Settings & Access | Al Ramlah Travels Admin",
   description:
-    "Manage Core 5 Social OAuth integrations, agency branding and banking parameters, 8-subsystem config readiness, and staff RBAC.",
+    "Manage Core 5 Social OAuth integrations, agency branding and banking parameters, 10-subsystem config readiness, and staff RBAC.",
 }
 
 const AUDIT_LOGS_PAGE_SIZE = 50
@@ -241,11 +242,24 @@ export default async function AdminSettingsPage({
     }
   }
 
-  // 5. Evaluate 8-Subsystem Config Health (`OD-12`, zero secrets transmitted)
+  // 5. Evaluate 10-Subsystem Config Health (`OD-12`, zero secrets transmitted)
+  const syncControlPlane = isSuperAdmin
+    ? await loadStudioSyncControlPlaneInternal().catch((err: unknown) => {
+        console.error(
+          "[settings-page] Vendor sync control plane query failed:",
+          err
+        )
+        return null
+      })
+    : null
+
   const configHealth = evaluateSystemConfigHealth(process.env, {
     activeSocialCount: safeSocialIntegrations.filter((s) => s.isActive).length,
     ibanVerified: settings?.ibanVerified ?? false,
     activeVendorAdaptersCount,
+    vendorSyncGlobalEnabled: syncControlPlane?.settings.globalEnabled,
+    vendorSyncAlertCount: syncControlPlane?.activeAlerts.length,
+    vendorSyncLatestRunAt: syncControlPlane?.recentRuns[0]?.startedAt ?? null,
   })
 
   const safeAgencySettings: AgencySettingsData | null = settings

@@ -13,6 +13,7 @@ import {
 import { CANONICAL_ORIGIN } from "@/lib/seo/metadata"
 import { normalizeRouteSlug } from "@/lib/seo/slugs"
 import { formatHotelDisplayName } from "@/lib/umrah/display-formatters"
+import type { PublicFlightHotelStayLegDto } from "@/lib/umrah/vendor-winner-comparator"
 
 export const ORGANIZATION_JSONLD_ID = `${CANONICAL_ORIGIN}/#organization`
 export const WEBSITE_JSONLD_ID = `${CANONICAL_ORIGIN}/#website`
@@ -383,6 +384,7 @@ export interface UmrahPackageJsonLdInput {
   isActive?: boolean
   departures?: ReadonlyArray<UmrahDepartureJsonLdInput>
   matrixPriceRange?: UmrahMatrixPriceRangeJsonLdInput | null
+  stays?: readonly PublicFlightHotelStayLegDto[]
 }
 
 /**
@@ -505,6 +507,50 @@ export function buildUmrahPackageJsonLd(
     pkg.description?.trim() ||
     `${pkg.durationDays}-day guided Umrah group package (${pkg.makkahNights} nights Makkah, ${pkg.madinahNights} nights Madinah) curated by Al Ramlah Travels Lahore.`
 
+  const dynamicStays = (pkg.stays ?? []).filter(
+    (leg) => leg && Number.isFinite(leg.nights) && leg.nights > 0
+  )
+
+  const itineraryElement =
+    dynamicStays.length > 0
+      ? dynamicStays.map((leg, idx) => {
+          const cityLabel = leg.city === "madinah" ? "Madinah" : "Makkah"
+          const hotelLabel = leg.hotelName?.trim()
+          const orSimilarSuffix = leg.orSimilar ? " (or similar)" : ""
+          return {
+            "@type": "ListItem",
+            position: idx + 1,
+            item: {
+              "@type": "TouristDestination",
+              name: hotelLabel
+                ? `${leg.nights} Nights in ${cityLabel} — ${hotelLabel}${orSimilarSuffix}`
+                : `${leg.nights} Nights in ${cityLabel}`,
+            },
+          }
+        })
+      : [
+          {
+            "@type": "ListItem",
+            position: 1,
+            item: {
+              "@type": "TouristDestination",
+              name: pkg.makkahHotelName
+                ? `Makkah Stay (${pkg.makkahNights} Nights — ${pkg.makkahHotelName})`
+                : `Makkah Stay (${pkg.makkahNights} Nights)`,
+            },
+          },
+          {
+            "@type": "ListItem",
+            position: 2,
+            item: {
+              "@type": "TouristDestination",
+              name: pkg.madinahHotelName
+                ? `Madinah Stay (${pkg.madinahNights} Nights — ${pkg.madinahHotelName})`
+                : `Madinah Stay (${pkg.madinahNights} Nights)`,
+            },
+          },
+        ]
+
   return stripUndefinedDeep({
     "@context": "https://schema.org",
     "@type": "TouristTrip",
@@ -518,29 +564,8 @@ export function buildUmrahPackageJsonLd(
     },
     itinerary: {
       "@type": "ItemList",
-      numberOfItems: 2,
-      itemListElement: [
-        {
-          "@type": "ListItem",
-          position: 1,
-          item: {
-            "@type": "TouristDestination",
-            name: pkg.makkahHotelName
-              ? `Makkah Stay (${pkg.makkahNights} Nights — ${pkg.makkahHotelName})`
-              : `Makkah Stay (${pkg.makkahNights} Nights)`,
-          },
-        },
-        {
-          "@type": "ListItem",
-          position: 2,
-          item: {
-            "@type": "TouristDestination",
-            name: pkg.madinahHotelName
-              ? `Madinah Stay (${pkg.madinahNights} Nights — ${pkg.madinahHotelName})`
-              : `Madinah Stay (${pkg.madinahNights} Nights)`,
-          },
-        },
-      ],
+      numberOfItems: itineraryElement.length,
+      itemListElement: itineraryElement,
     },
     offers: offersBlock,
   }) as Record<string, unknown>

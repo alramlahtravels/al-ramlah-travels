@@ -2,7 +2,18 @@ import crypto from "node:crypto"
 import { and, asc, eq, gt, inArray, or, sql } from "drizzle-orm"
 import type { TransactionClient } from "@/db"
 import * as schema from "@/db/schema"
-import type { MarkupMode, VendorAdapter } from "@/db/schema/suppliers"
+import type { MarkupMode, VendorAdapter, VendorSyncStatus } from "@/db/schema/suppliers"
+import type { VendorPriceBasis } from "@/db/schema/shared-enums"
+import { parseMultiHotelOptionsJsonb } from "@/db/schema/jsonb-parsers"
+import { bumpInventoryRevisionTx } from "@/lib/domain/inventory-revision"
+import {
+  adapterToVendorKey as registryAdapterToVendorKey,
+  getVendorPrefixRegex,
+  getVendorSuffixRegex,
+  RESOLD_UPSTREAM_DIRECT_ADAPTER_MAP,
+  supportsSupplierCommission as registrySupportsSupplierCommission,
+  VENDOR_REGISTRY,
+} from "@/lib/domain/vendor-registry"
 import type {
   GroupTicketCategory,
   InventoryClosedReason,
@@ -34,13 +45,42 @@ import { computeInventorySeatStatus } from "@/lib/domain/seat-status"
 import {
   alRamlahVendorSyncPackageV2Schema,
   alRamlahVendorSyncTicketV2Schema,
+  evaluatePackageQuarantineReason,
+  evaluateTicketQuarantineReason,
+  getTodayPktDateString,
+  QA_PLACEHOLDER_HOTEL_REGEX,
+  sanitizeQuarantineReason,
+  scrubSensitiveFreeText,
 } from "@/lib/validations/vendor-sync"
 import {
   buildCorridorRouteSlug,
   resolveAnyPakistanGatewayCity,
 } from "@/lib/seo/slugs"
 
+export {
+  evaluatePackageQuarantineReason,
+  evaluateTicketQuarantineReason,
+  getTodayPktDateString,
+  QA_PLACEHOLDER_HOTEL_REGEX,
+  RESOLD_UPSTREAM_DIRECT_ADAPTER_MAP,
+  sanitizeQuarantineReason,
+}
+
 export type VendorSlugKey = AlRamlahVendorSyncPayloadV2["vendor"]
+
+export interface QuarantinedSample {
+  ref: string
+  reason: string
+}
+
+export interface QuarantinedSyncItemInput {
+  itemKind: "umrah_package" | "group_ticket"
+  vendorExternalRef: string
+  flightGroupKey: string | null
+  upstreamSource: string | null
+  quarantineReason: string
+  payloadJson: Record<string, unknown>
+}
 
 export interface VendorAdapterMetadata {
   vendor: VendorSlugKey
@@ -71,6 +111,8 @@ export interface VendorSyncIngestionSummary {
   closedMissingPackages?: number
   closedMissingDepartures?: number
   closedMissingTickets?: number
+  quarantinedCount: number
+  quarantinedSamples?: QuarantinedSample[]
 }
 
 export interface AutoPublishBackfillSummary {
@@ -87,48 +129,22 @@ const BULK_INSERT_CHUNK_SIZE = 200
 const BULK_UPDATE_CHUNK_SIZE = 150
 const HOTEL_INSERT_CHUNK_SIZE = 200
 
-const VENDOR_METADATA_MAP: Record<VendorSlugKey, VendorAdapterMetadata> = {
-  upsky: {
-    vendor: "upsky",
-    adapter: "upsky_mcp",
-    slug: "upsky",
-    name: "UpSky Group of Travels",
-    codePrefix: "UPK",
-    defaultUmrahMarkupPkr: 20_000,
-    defaultTicketMarkupPkr: 4_000,
-    defaultUpskyDeductionPkr: 22_000,
-  },
-  saer: {
-    vendor: "saer",
-    adapter: "saer_mcp",
-    slug: "saer",
-    name: "SAER.PK",
-    codePrefix: "SAR",
-    defaultUmrahMarkupPkr: 20_000,
-    defaultTicketMarkupPkr: 4_000,
-    defaultUpskyDeductionPkr: 0,
-  },
-  tfctours: {
-    vendor: "tfctours",
-    adapter: "tfc_mcp",
-    slug: "tfc",
-    name: "The Flight Centre",
-    codePrefix: "TFC",
-    defaultUmrahMarkupPkr: 20_000,
-    defaultTicketMarkupPkr: 4_000,
-    defaultUpskyDeductionPkr: 0,
-  },
-  jinnah: {
-    vendor: "jinnah",
-    adapter: "jinnah_mcp",
-    slug: "jinnah",
-    name: "Jinnah International Travel & Tours",
-    codePrefix: "JNH",
-    defaultUmrahMarkupPkr: 0,
-    defaultTicketMarkupPkr: 4_000,
-    defaultUpskyDeductionPkr: 0,
-  },
-}
+const VENDOR_METADATA_MAP: Record<VendorSlugKey, VendorAdapterMetadata> =
+  Object.fromEntries(
+    VENDOR_REGISTRY.map((entry) => [
+      entry.key,
+      {
+        vendor: entry.key,
+        adapter: entry.adapter,
+        slug: entry.slug,
+        name: entry.name,
+        codePrefix: entry.codePrefix,
+        defaultUmrahMarkupPkr: entry.defaultUmrahMarkupPkr,
+        defaultTicketMarkupPkr: entry.defaultTicketMarkupPkr,
+        defaultUpskyDeductionPkr: entry.defaultCommissionDeductionPkr,
+      } satisfies VendorAdapterMetadata,
+    ])
+  ) as Record<VendorSlugKey, VendorAdapterMetadata>
 
 interface PakistanSeedGatewayDef {
   airportCode: string
@@ -387,9 +403,23 @@ export const ICAO_TO_IATA_AIRLINE_MAP: Readonly<Record<string, string>> = {
 }
 
 export const VENDOR_NAME_SCRUB_RE = CANONICAL_VENDOR_NAME_SCRUB_RE
-const VENDOR_PREFIX_SLUG_OR_CODE_RE = /^(?:sar|upk|tfc|jnh|saer|upsky|jinnah)-/i
-const VENDOR_SUFFIX_SLUG_RE = /-(?:sar|upk|tfc|jnh|saer|upsky|jinnah)$/i
+const VENDOR_PREFIX_SLUG_OR_CODE_RE = getVendorPrefixRegex()
+const VENDOR_SUFFIX_SLUG_RE = getVendorSuffixRegex()
 const SYNCED_VIA_NOTES_RE = /^\s*synced\s+via\s+[^(]+(?:\(([^)]+)\))?.*$/i
+
+function normalizeUpstreamSourceKey(
+  upstreamSource: string | null | undefined
+): string {
+  return upstreamSource?.trim().toLowerCase() ?? ""
+}
+
+function getRequiredDirectAdapterForUpstream(
+  upstreamSource: string | null | undefined
+): VendorAdapter | null {
+  const key = normalizeUpstreamSourceKey(upstreamSource)
+  if (!key) return null
+  return RESOLD_UPSTREAM_DIRECT_ADAPTER_MAP[key] ?? null
+}
 
 function hasVendorBrandText(raw: string): boolean {
   VENDOR_NAME_SCRUB_RE.lastIndex = 0
@@ -401,18 +431,33 @@ function hasVendorBrandText(raw: string): boolean {
 export function adapterToVendorKey(
   adapter: VendorAdapter
 ): VendorSlugKey | null {
-  switch (adapter) {
-    case "upsky_mcp":
-      return "upsky"
-    case "saer_mcp":
-      return "saer"
-    case "tfc_mcp":
-      return "tfctours"
-    case "jinnah_mcp":
-      return "jinnah"
-    case "manual":
-      return null
+  return registryAdapterToVendorKey(adapter)
+}
+
+export function supportsSupplierCommission(
+  adapterOrSlug: string | null | undefined
+): boolean {
+  return registrySupportsSupplierCommission(adapterOrSlug)
+}
+
+export function deriveVendorPriceBasis(
+  vendorAdapter: VendorAdapter,
+  upstreamSource: string | null | undefined
+): VendorPriceBasis {
+  const normalizedSource = upstreamSource?.trim().toLowerCase() ?? ""
+  if (normalizedSource === "commission") {
+    return "commission_gross"
   }
+  if (vendorAdapter === "jinnah_mcp") {
+    return "public_retail"
+  }
+  return "b2b_net"
+}
+
+export function isCommissionableUpstreamPackage(
+  upstreamSource: string | null | undefined
+): boolean {
+  return upstreamSource?.trim().toLowerCase() === "commission"
 }
 
 export function getVendorAdapterMetadata(
@@ -668,13 +713,133 @@ export function addDaysToIsoDate(isoDate: string, daysOffset: number): string {
   ].join("-")
 }
 
+const MAX_QUARANTINE_SAMPLES = 5
+const SENSITIVE_PAYLOAD_KEY_RE =
+  /token|secret|password|passwd|authorization|cookie|api[_-]?key/i
+
+function redactSensitivePayloadValue(value: unknown, depth = 0): unknown {
+  if (depth > 4) return "[TRUNCATED]"
+  if (value === null || value === undefined) return value
+  if (typeof value === "string") {
+    return scrubSensitiveFreeText(value)
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return value
+  }
+  if (typeof value === "bigint") {
+    return value.toString()
+  }
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, 50)
+      .map((entry) => redactSensitivePayloadValue(entry, depth + 1))
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {}
+    for (const [key, entry] of Object.entries(
+      value as Record<string, unknown>
+    )) {
+      if (SENSITIVE_PAYLOAD_KEY_RE.test(key)) {
+        out[key] = "[REDACTED]"
+      } else {
+        out[key] = redactSensitivePayloadValue(entry, depth + 1)
+      }
+    }
+    return out
+  }
+  return String(value)
+}
+
+function safeJsonDigestPrefix(value: unknown, itemKind: string): string {
+  let serialized = ""
+  try {
+    serialized = JSON.stringify(value) ?? String(value)
+  } catch {
+    serialized = `${itemKind}:${typeof value}`
+  }
+  return crypto
+    .createHash("sha256")
+    .update(`${itemKind}:${serialized}`)
+    .digest("hex")
+    .slice(0, 16)
+}
+
+export function buildQuarantinedSyncItemEntry(
+  itemKind: "umrah_package" | "group_ticket",
+  rawOrParsed: unknown,
+  reason: string,
+  quarantinedAtIso: string = new Date().toISOString()
+): QuarantinedSyncItemInput {
+  const quarantineReason = sanitizeQuarantineReason(reason)
+  const isPlainObject =
+    rawOrParsed !== null &&
+    typeof rawOrParsed === "object" &&
+    !Array.isArray(rawOrParsed)
+
+  let vendorExternalRef = ""
+  let flightGroupKey: string | null = null
+  let upstreamSource: string | null = null
+  let payloadJson: Record<string, unknown>
+
+  if (isPlainObject) {
+    const obj = rawOrParsed as Record<string, unknown>
+    if (
+      typeof obj.vendorExternalRef === "string" &&
+      obj.vendorExternalRef.trim().length > 0
+    ) {
+      vendorExternalRef = obj.vendorExternalRef.trim().slice(0, 160)
+    }
+    if (
+      typeof obj.flightGroupKey === "string" &&
+      obj.flightGroupKey.trim().length > 0
+    ) {
+      flightGroupKey = obj.flightGroupKey.trim().slice(0, 160)
+    }
+    if (
+      typeof obj.upstreamSource === "string" &&
+      obj.upstreamSource.trim().length > 0
+    ) {
+      upstreamSource = obj.upstreamSource.trim().slice(0, 64)
+    }
+    const sanitizedBase = redactSensitivePayloadValue(obj) as Record<
+      string,
+      unknown
+    >
+    payloadJson = {
+      ...sanitizedBase,
+      quarantineReason,
+      quarantinedAtIso,
+    }
+  } else {
+    payloadJson = {
+      rawValueType: rawOrParsed === null ? "null" : typeof rawOrParsed,
+      rawPreview:
+        rawOrParsed === null || rawOrParsed === undefined
+          ? null
+          : String(rawOrParsed).slice(0, 200),
+      quarantineReason,
+      quarantinedAtIso,
+    }
+  }
+
+  if (!vendorExternalRef) {
+    const prefix =
+      itemKind === "umrah_package" ? "quarantine-pkg" : "quarantine-tkt"
+    vendorExternalRef = `${prefix}-${safeJsonDigestPrefix(rawOrParsed, itemKind)}`
+  }
+
+  return {
+    itemKind,
+    vendorExternalRef,
+    flightGroupKey,
+    upstreamSource,
+    quarantineReason,
+    payloadJson,
+  }
+}
+
 function getTodayPktIsoDate(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Karachi",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date())
+  return getTodayPktDateString()
 }
 
 function toIntOrNull(val: number | null | undefined): number | null {
@@ -716,6 +881,7 @@ function resolveInventoryMarkupRule(
         markupMode?: MarkupMode | null
         markupValue?: number | null
         hasCustomMarkup?: boolean | null
+        lockRetailPrices?: boolean | null
       }
     | null
     | undefined,
@@ -735,8 +901,446 @@ function resolveInventoryMarkupRule(
     mode: hasExplicitRule ? entity.markupMode! : defaultMode,
     value: hasExplicitRule ? entity.markupValue! : defaultValue,
     preserveFlatCustomPrices: Boolean(
-      entity && entity.hasCustomMarkup === true && !hasExplicitRule
+      entity &&
+        (entity.lockRetailPrices === true ||
+          (entity.hasCustomMarkup === true && !hasExplicitRule))
     ),
+  }
+}
+
+export interface RecalculateSupplierInventoryInput {
+  supplierId: string
+  umrahMarkupMode: MarkupMode
+  umrahMarkupValue: number
+  ticketMarkupMode: MarkupMode
+  ticketMarkupValue: number
+  commissionDelta: number
+  supportsCommissionDeduction?: boolean
+  recalcPackages: boolean
+  recalcTickets: boolean
+  overwriteCustomMarkups?: boolean
+  now: Date
+}
+
+export interface RecalculateSupplierInventoryResult {
+  updatedPackagesCount: number
+  updatedTicketsCount: number
+  skippedCustomPackagesCount: number
+  skippedCustomTicketsCount: number
+}
+
+function adjustNetCostForCommissionDelta(
+  prevNet: number | null | undefined,
+  commissionDelta: number
+): number | null {
+  if (prevNet === null || prevNet === undefined) {
+    return null
+  }
+  if (prevNet <= 0) {
+    return 0
+  }
+  if (commissionDelta === 0) {
+    return prevNet
+  }
+  return Math.max(0, prevNet - commissionDelta)
+}
+
+function adjustOptionalNetCostForCommissionDelta(
+  prevNet: number | null | undefined,
+  commissionDelta: number
+): number | null | undefined {
+  if (prevNet === undefined) return undefined
+  return adjustNetCostForCommissionDelta(prevNet, commissionDelta)
+}
+
+/**
+ * Single canonical transactional supplier pricing recalculator shared by
+ * `/admin/studio` (`updateSupplierMarkupAndRecalculateAction`) and
+ * `/admin/catalog` (`upsertSupplier`).
+ */
+export async function recalculateSupplierInventoryTx(
+  tx: TransactionClient,
+  params: RecalculateSupplierInventoryInput
+): Promise<RecalculateSupplierInventoryResult> {
+  const {
+    supplierId,
+    umrahMarkupMode,
+    umrahMarkupValue,
+    ticketMarkupMode,
+    ticketMarkupValue,
+    commissionDelta,
+    supportsCommissionDeduction = true,
+    recalcPackages,
+    recalcTickets,
+    overwriteCustomMarkups = false,
+    now,
+  } = params
+  const nowIso = now.toISOString()
+  const effectiveCommissionDelta = supportsCommissionDeduction
+    ? commissionDelta
+    : 0
+
+  let updatedPackagesCount = 0
+  let skippedCustomPackagesCount = 0
+  let updatedTicketsCount = 0
+  let skippedCustomTicketsCount = 0
+
+  if (recalcPackages) {
+    const supplierPackages = await tx
+      .select()
+      .from(schema.groupPackages)
+      .where(eq(schema.groupPackages.supplierId, supplierId))
+
+    const pkgUpdates: Array<{
+      id: string
+      netSharingPkr: number | null
+      netQuintPkr: number | null
+      netQuadPkr: number | null
+      netTriplePkr: number | null
+      netDoublePkr: number | null
+      sharingPricePkr: number
+      quintPricePkr: number
+      quadPricePkr: number
+      triplePricePkr: number
+      doublePricePkr: number
+      childWithoutBedPricePkr: number
+      infantPricePkr: number
+      multiHotelOptions: (typeof schema.groupPackages.$inferSelect)["multiHotelOptions"]
+    }> = []
+
+    for (const pkg of supplierPackages) {
+      if (
+        pkg.lockRetailPrices === true ||
+        (pkg.hasCustomMarkup === true && !overwriteCustomMarkups)
+      ) {
+        skippedCustomPackagesCount += 1
+        continue
+      }
+
+      // G-01 / ADM-02: Apply commissionDelta strictly to upstreamSource === "commission".
+      const pkgCommissionDelta =
+        effectiveCommissionDelta !== 0 &&
+        isCommissionableUpstreamPackage(pkg.upstreamSource)
+          ? effectiveCommissionDelta
+          : 0
+
+      const nextNetSharingPkr = adjustNetCostForCommissionDelta(
+        pkg.netSharingPkr,
+        pkgCommissionDelta
+      )
+      const nextNetQuintPkr = adjustNetCostForCommissionDelta(
+        pkg.netQuintPkr,
+        pkgCommissionDelta
+      )
+      const nextNetQuadPkr = adjustNetCostForCommissionDelta(
+        pkg.netQuadPkr,
+        pkgCommissionDelta
+      )
+      const nextNetTriplePkr = adjustNetCostForCommissionDelta(
+        pkg.netTriplePkr,
+        pkgCommissionDelta
+      )
+      const nextNetDoublePkr = adjustNetCostForCommissionDelta(
+        pkg.netDoublePkr,
+        pkgCommissionDelta
+      )
+
+      const hasAnyNet =
+        (nextNetSharingPkr ?? 0) > 0 ||
+        (nextNetQuintPkr ?? 0) > 0 ||
+        (nextNetQuadPkr ?? 0) > 0 ||
+        (nextNetTriplePkr ?? 0) > 0 ||
+        (nextNetDoublePkr ?? 0) > 0
+
+      const parsedMulti = parseMultiHotelOptionsJsonb(pkg.multiHotelOptions)
+      const updatedMulti = parsedMulti.map((opt) => {
+        const optNetSharing = adjustOptionalNetCostForCommissionDelta(
+          opt.netSharingPkr,
+          pkgCommissionDelta
+        )
+        const optNetQuint = adjustOptionalNetCostForCommissionDelta(
+          opt.netQuintPkr,
+          pkgCommissionDelta
+        )
+        const optNetQuad = adjustOptionalNetCostForCommissionDelta(
+          opt.netQuadPkr,
+          pkgCommissionDelta
+        )
+        const optNetTriple = adjustOptionalNetCostForCommissionDelta(
+          opt.netTriplePkr,
+          pkgCommissionDelta
+        )
+        const optNetDouble = adjustOptionalNetCostForCommissionDelta(
+          opt.netDoublePkr,
+          pkgCommissionDelta
+        )
+
+        return {
+          ...opt,
+          ...(optNetSharing !== undefined
+            ? { netSharingPkr: optNetSharing }
+            : {}),
+          ...(optNetQuint !== undefined ? { netQuintPkr: optNetQuint } : {}),
+          ...(optNetQuad !== undefined ? { netQuadPkr: optNetQuad } : {}),
+          ...(optNetTriple !== undefined ? { netTriplePkr: optNetTriple } : {}),
+          ...(optNetDouble !== undefined ? { netDoublePkr: optNetDouble } : {}),
+          sharingPricePkr:
+            optNetSharing !== undefined && optNetSharing !== null
+              ? computeVendorRetailPricePkr(
+                  optNetSharing,
+                  umrahMarkupMode,
+                  umrahMarkupValue
+                )
+              : opt.sharingPricePkr,
+          quintPricePkr:
+            optNetQuint !== undefined && optNetQuint !== null
+              ? computeVendorRetailPricePkr(
+                  optNetQuint,
+                  umrahMarkupMode,
+                  umrahMarkupValue
+                )
+              : (opt.quintPricePkr ?? 0),
+          quadPricePkr:
+            optNetQuad !== undefined && optNetQuad !== null
+              ? computeVendorRetailPricePkr(
+                  optNetQuad,
+                  umrahMarkupMode,
+                  umrahMarkupValue
+                )
+              : opt.quadPricePkr,
+          triplePricePkr:
+            optNetTriple !== undefined && optNetTriple !== null
+              ? computeVendorRetailPricePkr(
+                  optNetTriple,
+                  umrahMarkupMode,
+                  umrahMarkupValue
+                )
+              : opt.triplePricePkr,
+          doublePricePkr:
+            optNetDouble !== undefined && optNetDouble !== null
+              ? computeVendorRetailPricePkr(
+                  optNetDouble,
+                  umrahMarkupMode,
+                  umrahMarkupValue
+                )
+              : opt.doublePricePkr,
+        }
+      })
+
+      pkgUpdates.push({
+        id: pkg.id,
+        netSharingPkr: nextNetSharingPkr,
+        netQuintPkr: nextNetQuintPkr,
+        netQuadPkr: nextNetQuadPkr,
+        netTriplePkr: nextNetTriplePkr,
+        netDoublePkr: nextNetDoublePkr,
+        sharingPricePkr: hasAnyNet
+          ? computeVendorRetailPricePkr(
+              nextNetSharingPkr,
+              umrahMarkupMode,
+              umrahMarkupValue
+            )
+          : pkg.sharingPricePkr,
+        quintPricePkr: hasAnyNet
+          ? computeVendorRetailPricePkr(
+              nextNetQuintPkr,
+              umrahMarkupMode,
+              umrahMarkupValue
+            )
+          : pkg.quintPricePkr,
+        quadPricePkr: hasAnyNet
+          ? computeVendorRetailPricePkr(
+              nextNetQuadPkr,
+              umrahMarkupMode,
+              umrahMarkupValue
+            )
+          : pkg.quadPricePkr,
+        triplePricePkr: hasAnyNet
+          ? computeVendorRetailPricePkr(
+              nextNetTriplePkr,
+              umrahMarkupMode,
+              umrahMarkupValue
+            )
+          : pkg.triplePricePkr,
+        doublePricePkr: hasAnyNet
+          ? computeVendorRetailPricePkr(
+              nextNetDoublePkr,
+              umrahMarkupMode,
+              umrahMarkupValue
+            )
+          : pkg.doublePricePkr,
+        // ADM-07: Preserve manual CWB when netChildWithoutBedPkr is null/0
+        childWithoutBedPricePkr:
+          (pkg.netChildWithoutBedPkr ?? 0) > 0
+            ? computeVendorRetailPricePkr(
+                pkg.netChildWithoutBedPkr,
+                umrahMarkupMode,
+                umrahMarkupValue
+              )
+            : pkg.childWithoutBedPricePkr,
+        infantPricePkr:
+          (pkg.netInfantPkr ?? 0) > 0
+            ? computeVendorInfantRetailPricePkr(
+                pkg.netInfantPkr,
+                umrahMarkupMode,
+                umrahMarkupValue
+              )
+            : pkg.infantPricePkr,
+        multiHotelOptions: updatedMulti,
+      })
+    }
+
+    const chunkSize = 150
+    for (let i = 0; i < pkgUpdates.length; i += chunkSize) {
+      const chunk = pkgUpdates.slice(i, i + chunkSize)
+      const valuesSql = sql.join(
+        chunk.map(
+          (u) => sql`(
+            ${u.id}::uuid,
+            ${u.netSharingPkr}::bigint,
+            ${u.netQuintPkr}::bigint,
+            ${u.netQuadPkr}::bigint,
+            ${u.netTriplePkr}::bigint,
+            ${u.netDoublePkr}::bigint,
+            ${u.sharingPricePkr}::bigint,
+            ${u.quintPricePkr}::bigint,
+            ${u.quadPricePkr}::bigint,
+            ${u.triplePricePkr}::bigint,
+            ${u.doublePricePkr}::bigint,
+            ${u.childWithoutBedPricePkr}::bigint,
+            ${u.infantPricePkr}::bigint,
+            ${umrahMarkupMode}::markup_mode,
+            ${umrahMarkupValue}::integer,
+            ${JSON.stringify(u.multiHotelOptions)}::jsonb
+          )`
+        ),
+        sql`, `
+      )
+      await tx.execute(sql`
+        UPDATE group_packages AS gp
+        SET
+          net_sharing_pkr = v.net_sharing_pkr,
+          net_quint_pkr = v.net_quint_pkr,
+          net_quad_pkr = v.net_quad_pkr,
+          net_triple_pkr = v.net_triple_pkr,
+          net_double_pkr = v.net_double_pkr,
+          sharing_price_pkr = v.sharing_price_pkr,
+          quint_price_pkr = v.quint_price_pkr,
+          quad_price_pkr = v.quad_price_pkr,
+          triple_price_pkr = v.triple_price_pkr,
+          double_price_pkr = v.double_price_pkr,
+          child_without_bed_price_pkr = v.child_without_bed_price_pkr,
+          infant_price_pkr = v.infant_price_pkr,
+          markup_mode = v.markup_mode,
+          markup_value = v.markup_value,
+          has_custom_markup = false,
+          multi_hotel_options = v.multi_hotel_options,
+          updated_at = ${nowIso}::timestamptz
+        FROM (VALUES ${valuesSql}) AS v(
+          id, net_sharing_pkr, net_quint_pkr, net_quad_pkr,
+          net_triple_pkr, net_double_pkr, sharing_price_pkr,
+          quint_price_pkr, quad_price_pkr, triple_price_pkr,
+          double_price_pkr, child_without_bed_price_pkr,
+          infant_price_pkr, markup_mode, markup_value, multi_hotel_options
+        )
+        WHERE gp.id = v.id
+      `)
+    }
+    updatedPackagesCount = pkgUpdates.length
+  }
+
+  if (recalcTickets) {
+    const supplierTickets = await tx
+      .select()
+      .from(schema.groupTickets)
+      .where(eq(schema.groupTickets.supplierId, supplierId))
+
+    const ticketUpdates: Array<{
+      id: string
+      adultPricePkr: number
+      childPricePkr: number
+      infantPricePkr: number
+    }> = []
+
+    for (const t of supplierTickets) {
+      if (
+        t.lockRetailPrices === true ||
+        (t.hasCustomMarkup === true && !overwriteCustomMarkups)
+      ) {
+        skippedCustomTicketsCount += 1
+        continue
+      }
+      if ((t.netAdultPkr ?? 0) <= 0) {
+        continue
+      }
+      ticketUpdates.push({
+        id: t.id,
+        adultPricePkr: Math.max(
+          1,
+          computeVendorRetailPricePkr(
+            t.netAdultPkr,
+            ticketMarkupMode,
+            ticketMarkupValue
+          )
+        ),
+        childPricePkr: computeVendorRetailPricePkr(
+          t.netChildPkr,
+          ticketMarkupMode,
+          ticketMarkupValue
+        ),
+        infantPricePkr:
+          (t.netInfantPkr ?? 0) > 0
+            ? computeVendorInfantRetailPricePkr(
+                t.netInfantPkr,
+                ticketMarkupMode,
+                ticketMarkupValue
+              )
+            : t.infantPricePkr,
+      })
+    }
+
+    const chunkSize = 150
+    for (let i = 0; i < ticketUpdates.length; i += chunkSize) {
+      const chunk = ticketUpdates.slice(i, i + chunkSize)
+      const valuesSql = sql.join(
+        chunk.map(
+          (t) => sql`(
+            ${t.id}::uuid,
+            ${t.adultPricePkr}::bigint,
+            ${t.childPricePkr}::bigint,
+            ${t.infantPricePkr}::bigint,
+            ${ticketMarkupMode}::markup_mode,
+            ${ticketMarkupValue}::integer
+          )`
+        ),
+        sql`, `
+      )
+      await tx.execute(sql`
+        UPDATE group_tickets AS gt
+        SET
+          adult_price_pkr = v.adult_price_pkr,
+          child_price_pkr = v.child_price_pkr,
+          infant_price_pkr = v.infant_price_pkr,
+          markup_mode = v.markup_mode,
+          markup_value = v.markup_value,
+          has_custom_markup = false,
+          updated_at = ${nowIso}::timestamptz
+        FROM (VALUES ${valuesSql}) AS v(
+          id, adult_price_pkr, child_price_pkr, infant_price_pkr, markup_mode, markup_value
+        )
+        WHERE gt.id = v.id
+      `)
+    }
+    updatedTicketsCount = ticketUpdates.length
+  }
+
+  await bumpInventoryRevisionTx(tx)
+
+  return {
+    updatedPackagesCount,
+    updatedTicketsCount,
+    skippedCustomPackagesCount,
+    skippedCustomTicketsCount,
   }
 }
 
@@ -1250,7 +1854,7 @@ interface ExistingSyncMeta {
   vendorExternalRef: string
   flightGroupKey?: string | null
   payloadJson?: Record<string, unknown>
-  status: "staged" | "published" | "dismissed" | "removed_upstream"
+  status: VendorSyncStatus
   publishedPackageId: string | null
   publishedDepartureId: string | null
   publishedTicketId: string | null
@@ -1517,6 +2121,8 @@ interface PackageBulkUpdatePayload {
   netDoublePkr: number | null
   netChildWithoutBedPkr: number | null
   netInfantPkr: number | null
+  upstreamSource: string | null
+  priceBasis: VendorPriceBasis
   giftedInclusions?: string[]
   highlights: string[]
   isActive: boolean
@@ -1619,6 +2225,8 @@ async function applyAutoPublishPackageUpdatesTx(
           netDoublePkr: r.netDoublePkr,
           netChildWithoutBedPkr: r.netChildWithoutBedPkr,
           netInfantPkr: r.netInfantPkr,
+          upstreamSource: r.upstreamSource,
+          priceBasis: r.priceBasis,
           ...(r.giftedInclusions !== undefined
             ? { giftedInclusions: r.giftedInclusions }
             : {}),
@@ -1674,6 +2282,8 @@ async function applyAutoPublishPackageUpdatesTx(
           ${r.netDoublePkr}::bigint,
           ${r.netChildWithoutBedPkr}::bigint,
           ${r.netInfantPkr}::bigint,
+          ${r.upstreamSource}::varchar,
+          ${r.priceBasis}::vendor_price_basis,
           ${r.giftedInclusions !== undefined ? JSON.stringify(r.giftedInclusions) : null}::jsonb,
           ${JSON.stringify(r.highlights)}::jsonb,
           ${r.isActive}::boolean
@@ -1722,6 +2332,8 @@ async function applyAutoPublishPackageUpdatesTx(
           net_double_pkr = v.net_double_pkr,
           net_child_without_bed_pkr = v.net_child_without_bed_pkr,
           net_infant_pkr = v.net_infant_pkr,
+          upstream_source = v.upstream_source,
+          price_basis = v.price_basis,
           gifted_inclusions = COALESCE(v.gifted_inclusions, gp.gifted_inclusions),
           multi_hotel_options = '[]'::jsonb,
           highlights = v.highlights,
@@ -1737,7 +2349,7 @@ async function applyAutoPublishPackageUpdatesTx(
           sharing_price_pkr, quint_price_pkr, quad_price_pkr, triple_price_pkr, double_price_pkr,
           child_without_bed_price_pkr, infant_price_pkr,
           net_sharing_pkr, net_quint_pkr, net_quad_pkr, net_triple_pkr, net_double_pkr,
-          net_child_without_bed_pkr, net_infant_pkr, gifted_inclusions, highlights, is_active
+          net_child_without_bed_pkr, net_infant_pkr, upstream_source, price_basis, gifted_inclusions, highlights, is_active
         )
         WHERE gp.id = v.id
       `
@@ -3029,27 +3641,37 @@ function pickCheapestSurvivingCuratedOption(
 export async function ingestVendorSyncPayloadTx(
   tx: TransactionClient,
   payload: AlRamlahVendorSyncPayloadV2,
-  options?: { autoPublish?: boolean }
+  options?: {
+    autoPublish?: boolean
+    preQuarantinedItems?: readonly QuarantinedSyncItemInput[]
+    todayPktIso?: string
+    validateItemsWithZod?: boolean
+  }
 ): Promise<VendorSyncIngestionSummary> {
   const autoPublish = options?.autoPublish !== false
+  const validateItemsWithZod = options?.validateItemsWithZod === true
   const meta = getVendorAdapterMetadata(payload.vendor)
 
-  await executeTxSql(
-    tx,
-    sql`SELECT pg_advisory_xact_lock(hashtext(${`alramlah:vendor-sync:${payload.vendor}`}))`
-  )
+  const lockVendorKeys = Array.from(
+    new Set(["hotels", payload.vendor])
+  ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  for (const lockVendorKey of lockVendorKeys) {
+    await executeTxSql(
+      tx,
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`alramlah:vendor-sync:${lockVendorKey}`}))`
+    )
+  }
 
   const supplier = await ensureSupplierForVendorTx(tx, meta)
   const now = new Date()
-  const todayPktIso = getTodayPktIsoDate()
+  const nowIso = now.toISOString()
+  const todayPktIso = options?.todayPktIso ?? getTodayPktIsoDate()
 
   // Compute commission normalization offset once per incoming payload (E-010)
-  const supportsSupplierCommission =
-    supplier.vendorAdapter === "upsky_mcp" ||
-    supplier.vendorAdapter === "jinnah_mcp" ||
-    payload.vendor === "upsky" ||
-    payload.vendor === "jinnah"
-  const configuredCommissionDeduction = supportsSupplierCommission
+  const supplierSupportsCommission =
+    supportsSupplierCommission(supplier.vendorAdapter) ||
+    supportsSupplierCommission(payload.vendor)
+  const configuredCommissionDeduction = supplierSupportsCommission
     ? resolveCommissionDeductionPkr(supplier, payload.vendor)
     : 0
   const appliedPortalCommissionRaw =
@@ -3062,7 +3684,7 @@ export async function ingestVendorSyncPayloadTx(
       ? Math.max(0, Math.round(appliedPortalCommissionRaw))
       : 0
   const shouldTrackCommission =
-    supportsSupplierCommission || appliedPortalCommission > 0
+    supplierSupportsCommission || appliedPortalCommission > 0
   const commissionDeltaDeduction = shouldTrackCommission
     ? configuredCommissionDeduction - appliedPortalCommission
     : 0
@@ -3070,56 +3692,260 @@ export async function ingestVendorSyncPayloadTx(
     ? configuredCommissionDeduction
     : null
 
-  // Deduplicate incoming payloads & normalize bed net costs
-  const dedupedPackagesMap = new Map<string, AlRamlahVendorSyncPackageV2>()
-  for (const pkg of payload.packages) {
-    dedupedPackagesMap.set(
-      pkg.vendorExternalRef,
-      normalizePackageCommissionForSupplier(pkg, commissionDeltaDeduction)
+  // Per-row quarantine (Spec 0063 AC-3): validate each package/ticket individually so
+  // corrupt rows persist as status='quarantined' without aborting healthy sibling rows.
+  const quarantinedItemsMap = new Map<string, QuarantinedSyncItemInput>()
+  for (const preItem of options?.preQuarantinedItems ?? []) {
+    quarantinedItemsMap.set(
+      `${preItem.itemKind}::${preItem.vendorExternalRef}`,
+      preItem
     )
   }
-  const dedupedTicketsMap = new Map<string, AlRamlahVendorSyncTicketV2>()
-  for (const ticket of payload.tickets) {
-    dedupedTicketsMap.set(ticket.vendorExternalRef, ticket)
+
+  const dedupedPackagesMap = new Map<string, AlRamlahVendorSyncPackageV2>()
+  for (const rawPkg of payload.packages as readonly unknown[]) {
+    let candidatePkg: AlRamlahVendorSyncPackageV2 | null = null
+    if (validateItemsWithZod) {
+      const zodParsed = alRamlahVendorSyncPackageV2Schema.safeParse(rawPkg)
+      if (!zodParsed.success) {
+        const issue = zodParsed.error.issues[0]
+        const pathLabel = issue?.path?.length ? `${issue.path.join(".")}: ` : ""
+        const qEntry = buildQuarantinedSyncItemEntry(
+          "umrah_package",
+          rawPkg,
+          `Schema validation failed: ${pathLabel}${issue?.message ?? "invalid package"}`,
+          nowIso
+        )
+        quarantinedItemsMap.set(
+          `${qEntry.itemKind}::${qEntry.vendorExternalRef}`,
+          qEntry
+        )
+        continue
+      }
+      candidatePkg = zodParsed.data
+    } else if (
+      rawPkg === null ||
+      typeof rawPkg !== "object" ||
+      Array.isArray(rawPkg)
+    ) {
+      const qEntry = buildQuarantinedSyncItemEntry(
+        "umrah_package",
+        rawPkg,
+        "Invalid package row: expected object.",
+        nowIso
+      )
+      quarantinedItemsMap.set(
+        `${qEntry.itemKind}::${qEntry.vendorExternalRef}`,
+        qEntry
+      )
+      continue
+    } else {
+      const refVal = (rawPkg as Record<string, unknown>).vendorExternalRef
+      if (typeof refVal !== "string" || refVal.trim().length === 0) {
+        const qEntry = buildQuarantinedSyncItemEntry(
+          "umrah_package",
+          rawPkg,
+          "Invalid package row: missing vendorExternalRef.",
+          nowIso
+        )
+        quarantinedItemsMap.set(
+          `${qEntry.itemKind}::${qEntry.vendorExternalRef}`,
+          qEntry
+        )
+        continue
+      }
+      candidatePkg = rawPkg as AlRamlahVendorSyncPackageV2
+    }
+
+    const pkgQuarantineReason = evaluatePackageQuarantineReason(
+      candidatePkg,
+      todayPktIso
+    )
+    if (pkgQuarantineReason) {
+      const qEntry = buildQuarantinedSyncItemEntry(
+        "umrah_package",
+        candidatePkg,
+        pkgQuarantineReason,
+        nowIso
+      )
+      quarantinedItemsMap.set(
+        `${qEntry.itemKind}::${qEntry.vendorExternalRef}`,
+        qEntry
+      )
+      dedupedPackagesMap.delete(qEntry.vendorExternalRef)
+      continue
+    }
+
+    if (
+      quarantinedItemsMap.has(`umrah_package::${candidatePkg.vendorExternalRef}`)
+    ) {
+      continue
+    }
+
+    dedupedPackagesMap.set(
+      candidatePkg.vendorExternalRef,
+      normalizePackageCommissionForSupplier(
+        candidatePkg,
+        commissionDeltaDeduction
+      )
+    )
   }
+
+  const dedupedTicketsMap = new Map<string, AlRamlahVendorSyncTicketV2>()
+  for (const rawTicket of payload.tickets as readonly unknown[]) {
+    let candidateTicket: AlRamlahVendorSyncTicketV2 | null = null
+    if (validateItemsWithZod) {
+      const zodParsed = alRamlahVendorSyncTicketV2Schema.safeParse(rawTicket)
+      if (!zodParsed.success) {
+        const issue = zodParsed.error.issues[0]
+        const pathLabel = issue?.path?.length ? `${issue.path.join(".")}: ` : ""
+        const qEntry = buildQuarantinedSyncItemEntry(
+          "group_ticket",
+          rawTicket,
+          `Schema validation failed: ${pathLabel}${issue?.message ?? "invalid ticket"}`,
+          nowIso
+        )
+        quarantinedItemsMap.set(
+          `${qEntry.itemKind}::${qEntry.vendorExternalRef}`,
+          qEntry
+        )
+        continue
+      }
+      candidateTicket = zodParsed.data
+    } else if (
+      rawTicket === null ||
+      typeof rawTicket !== "object" ||
+      Array.isArray(rawTicket)
+    ) {
+      const qEntry = buildQuarantinedSyncItemEntry(
+        "group_ticket",
+        rawTicket,
+        "Invalid ticket row: expected object.",
+        nowIso
+      )
+      quarantinedItemsMap.set(
+        `${qEntry.itemKind}::${qEntry.vendorExternalRef}`,
+        qEntry
+      )
+      continue
+    } else {
+      const refVal = (rawTicket as Record<string, unknown>).vendorExternalRef
+      if (typeof refVal !== "string" || refVal.trim().length === 0) {
+        const qEntry = buildQuarantinedSyncItemEntry(
+          "group_ticket",
+          rawTicket,
+          "Invalid ticket row: missing vendorExternalRef.",
+          nowIso
+        )
+        quarantinedItemsMap.set(
+          `${qEntry.itemKind}::${qEntry.vendorExternalRef}`,
+          qEntry
+        )
+        continue
+      }
+      candidateTicket = rawTicket as AlRamlahVendorSyncTicketV2
+    }
+
+    const ticketQuarantineReason = evaluateTicketQuarantineReason(
+      candidateTicket,
+      todayPktIso
+    )
+    if (ticketQuarantineReason) {
+      const qEntry = buildQuarantinedSyncItemEntry(
+        "group_ticket",
+        candidateTicket,
+        ticketQuarantineReason,
+        nowIso
+      )
+      quarantinedItemsMap.set(
+        `${qEntry.itemKind}::${qEntry.vendorExternalRef}`,
+        qEntry
+      )
+      dedupedTicketsMap.delete(qEntry.vendorExternalRef)
+      continue
+    }
+
+    if (
+      quarantinedItemsMap.has(
+        `group_ticket::${candidateTicket.vendorExternalRef}`
+      )
+    ) {
+      continue
+    }
+
+    dedupedTicketsMap.set(candidateTicket.vendorExternalRef, candidateTicket)
+  }
+
+  const quarantinedItemsToPersist = Array.from(quarantinedItemsMap.values())
+  const quarantinedCount = quarantinedItemsToPersist.length
+  const quarantinedSamples: QuarantinedSample[] = quarantinedItemsToPersist
+    .slice(0, MAX_QUARANTINE_SAMPLES)
+    .map((item) => ({
+      ref: item.vendorExternalRef,
+      reason: item.quarantineReason,
+    }))
 
   const dedupedPackages = Array.from(dedupedPackagesMap.values())
   const dedupedTickets = Array.from(dedupedTicketsMap.values())
 
-  // E-111: Check once if an active direct upsky_mcp supplier exists when TFC resells UpSky inventory
-  const hasTfcResoldUpsky =
-    payload.vendor === "tfctours" &&
-    (dedupedPackages.some(
-      (p) => p.upstreamSource?.trim().toLowerCase() === "upsky"
-    ) ||
-      dedupedTickets.some(
-        (t) => t.upstreamSource?.trim().toLowerCase() === "upsky"
-      ))
+  // E-111: Check once which direct upstream adapters are active when TFC resells mapped inventory
+  const resoldDirectAdaptersNeeded = new Set<VendorAdapter>()
+  if (payload.vendor === "tfctours") {
+    for (const p of dedupedPackages) {
+      const directAdapter = getRequiredDirectAdapterForUpstream(p.upstreamSource)
+      if (directAdapter) resoldDirectAdaptersNeeded.add(directAdapter)
+    }
+    for (const t of dedupedTickets) {
+      const directAdapter = getRequiredDirectAdapterForUpstream(t.upstreamSource)
+      if (directAdapter) resoldDirectAdaptersNeeded.add(directAdapter)
+    }
+  }
 
-  const hasActiveDirectUpskySupplier = hasTfcResoldUpsky
-    ? (
-        await tx
-          .select({
-            id: schema.suppliers.id,
-            vendorAdapter: schema.suppliers.vendorAdapter,
-            isActive: schema.suppliers.isActive,
-          })
-          .from(schema.suppliers)
-          .where(
-            and(
-              eq(schema.suppliers.vendorAdapter, "upsky_mcp"),
-              eq(schema.suppliers.isActive, true)
-            )
-          )
-          .limit(1)
-      ).some(
-        (row) => row.vendorAdapter === "upsky_mcp" && row.isActive === true
+  const activeDirectAdaptersByUpstreamSource = new Map<string, boolean>()
+  if (resoldDirectAdaptersNeeded.size > 0) {
+    const activeRows = await tx
+      .select({
+        id: schema.suppliers.id,
+        vendorAdapter: schema.suppliers.vendorAdapter,
+        isActive: schema.suppliers.isActive,
+      })
+      .from(schema.suppliers)
+      .where(
+        and(
+          inArray(
+            schema.suppliers.vendorAdapter,
+            Array.from(resoldDirectAdaptersNeeded)
+          ),
+          eq(schema.suppliers.isActive, true)
+        )
       )
-    : false
+    const activeAdapterSet = new Set<VendorAdapter>(
+      activeRows
+        .filter((row) => row.isActive === true)
+        .map((row) => row.vendorAdapter)
+    )
+    for (const [alias, adapter] of Object.entries(
+      RESOLD_UPSTREAM_DIRECT_ADAPTER_MAP
+    )) {
+      activeDirectAdaptersByUpstreamSource.set(
+        alias,
+        activeAdapterSet.has(adapter)
+      )
+    }
+  }
+
+  const shouldForceStageResoldItem = (
+    upstreamSource: string | null | undefined
+  ): boolean => {
+    if (payload.vendor !== "tfctours") return false
+    const key = normalizeUpstreamSourceKey(upstreamSource)
+    return key ? activeDirectAdaptersByUpstreamSource.get(key) === true : false
+  }
 
   // 1. Prefetch existing sync items, reference catalogs, group packages, departures, and tickets
   const hasPackages = dedupedPackages.length > 0
   const hasTickets = dedupedTickets.length > 0
+  const hasQuarantinedItems = quarantinedItemsToPersist.length > 0
 
   const [
     existingSyncRows,
@@ -3131,7 +3957,10 @@ export async function ingestVendorSyncPayloadTx(
     globalBatchCodesRows,
     globalTicketSlugsAndCodesRows,
   ] = await Promise.all([
-    hasPackages || hasTickets || Boolean(payload.reconciliation)
+    hasPackages ||
+    hasTickets ||
+    hasQuarantinedItems ||
+    Boolean(payload.reconciliation)
       ? tx
           .select({
             id: schema.vendorSyncItems.id,
@@ -3401,10 +4230,8 @@ export async function ingestVendorSyncPayloadTx(
   for (let pkgIndex = 0; pkgIndex < dedupedPackages.length; pkgIndex += 1) {
     const pkg = dedupedPackages[pkgIndex]!
     const existingSync = existingSyncMap.get(pkg.vendorExternalRef)
-    const forceStageResoldUpsky =
-      hasActiveDirectUpskySupplier &&
-      pkg.upstreamSource?.trim().toLowerCase() === "upsky"
-    const effectiveAutoPublish = autoPublish && !forceStageResoldUpsky
+    const forceStageResoldItem = shouldForceStageResoldItem(pkg.upstreamSource)
+    const effectiveAutoPublish = autoPublish && !forceStageResoldItem
     const cleanGiftedInclusions = sanitizeGiftedInclusions(pkg.giftedInclusions)
     const compactedPayload = buildNormalizedPackagePayloadForStorage(
       pkg,
@@ -3469,9 +4296,34 @@ export async function ingestVendorSyncPayloadTx(
       continue
     }
 
+    const hasPublishedResoldPackage =
+      forceStageResoldItem &&
+      existingSync?.status === "published" &&
+      Boolean(
+        existingSync.publishedPackageId || existingSync.publishedDepartureId
+      )
+
     // E-001: Under --stage-only (!autoPublish), stage payload/status strictly in vendor_sync_items
     // without mutating live group_packages/group_departures or incrementing autoUpdatedPackages.
     if (!autoPublish) {
+      if (hasPublishedResoldPackage && existingSync) {
+        syncRowsToUpsert.push({
+          supplierId: supplier.id,
+          itemKind: "umrah_package",
+          vendorExternalRef: pkg.vendorExternalRef,
+          flightGroupKey: pkg.flightGroupKey,
+          upstreamSource: pkg.upstreamSource ?? null,
+          payloadJson: compactedPayload,
+          status: "published",
+          publishedPackageId: existingSync.publishedPackageId,
+          publishedDepartureId: existingSync.publishedDepartureId,
+          publishedTicketId: existingSync.publishedTicketId ?? null,
+          lastSyncedAt: now,
+          updatedAt: now,
+        })
+        continue
+      }
+
       syncRowsToUpsert.push({
         supplierId: supplier.id,
         itemKind: "umrah_package",
@@ -3480,10 +4332,10 @@ export async function ingestVendorSyncPayloadTx(
         upstreamSource: pkg.upstreamSource ?? null,
         payloadJson: compactedPayload,
         status: "staged",
-        publishedPackageId: forceStageResoldUpsky
+        publishedPackageId: forceStageResoldItem
           ? null
           : (leadPublishedPkg?.id ?? existingSync?.publishedPackageId ?? null),
-        publishedDepartureId: forceStageResoldUpsky
+        publishedDepartureId: forceStageResoldItem
           ? null
           : leadPublishedPkg
             ? (existingSync?.publishedDepartureId ?? null)
@@ -3501,7 +4353,7 @@ export async function ingestVendorSyncPayloadTx(
     }
 
     // Legacy / curated packages (including Studio-curated & multiHotelOptions packages) update in place.
-    // Non-curated resold UpSky packages (forceStageResoldUpsky) skip this branch and fall through to staging (E-001, E-111).
+    // Non-curated resold items (forceStageResoldItem) skip this branch and fall through to staging (E-001, E-111).
     if (
       matchedPackages.length > 0 &&
       matchedPackages.some(
@@ -3639,6 +4491,8 @@ export async function ingestVendorSyncPayloadTx(
             const optTripleNet = toIntOrNull(matchedOpt.trueNetPkr.triple)
             const optDoubleNet = toIntOrNull(matchedOpt.trueNetPkr.double)
 
+            const preserveLockedMultiHotels =
+              targetPkg.lockCuratedHotels === true
             const cleanMakkahName =
               sanitizeVendorFreeText(matchedOpt.makkahHotel.name) ||
               matchedOpt.makkahHotel.name.trim()
@@ -3653,26 +4507,38 @@ export async function ingestVendorSyncPayloadTx(
                 ? opt.pkgCode
                 : buildDeterministicOptionCode(opt.vendorExternalRef),
               label: sanitizeVendorFreeText(opt.label) || opt.label,
-              makkahHotelName: cleanMakkahName,
-              makkahDistance: formatVendorHotelDistanceLabel(
-                matchedOpt.makkahHotel.distanceMeters,
-                matchedOpt.makkahHotel.isShuttle,
-                matchedOpt.makkahHotel.road
-                  ? sanitizeVendorFreeText(matchedOpt.makkahHotel.road)
-                  : null
-              ),
-              makkahShuttle: matchedOpt.makkahHotel.isShuttle,
-              madinahHotelName: cleanMadinahName,
-              madinahDistance: matchedOpt.madinahHotel
-                ? formatVendorHotelDistanceLabel(
-                    matchedOpt.madinahHotel.distanceMeters,
-                    matchedOpt.madinahHotel.isShuttle,
-                    matchedOpt.madinahHotel.road
-                      ? sanitizeVendorFreeText(matchedOpt.madinahHotel.road)
+              makkahHotelName: preserveLockedMultiHotels
+                ? opt.makkahHotelName
+                : cleanMakkahName,
+              makkahDistance: preserveLockedMultiHotels
+                ? opt.makkahDistance
+                : formatVendorHotelDistanceLabel(
+                    matchedOpt.makkahHotel.distanceMeters,
+                    matchedOpt.makkahHotel.isShuttle,
+                    matchedOpt.makkahHotel.road
+                      ? sanitizeVendorFreeText(matchedOpt.makkahHotel.road)
                       : null
-                  )
-                : opt.madinahDistance,
-              madinahShuttle: matchedOpt.madinahHotel?.isShuttle ?? false,
+                  ),
+              makkahShuttle: preserveLockedMultiHotels
+                ? opt.makkahShuttle
+                : matchedOpt.makkahHotel.isShuttle,
+              madinahHotelName: preserveLockedMultiHotels
+                ? opt.madinahHotelName
+                : cleanMadinahName,
+              madinahDistance: preserveLockedMultiHotels
+                ? opt.madinahDistance
+                : matchedOpt.madinahHotel
+                  ? formatVendorHotelDistanceLabel(
+                      matchedOpt.madinahHotel.distanceMeters,
+                      matchedOpt.madinahHotel.isShuttle,
+                      matchedOpt.madinahHotel.road
+                        ? sanitizeVendorFreeText(matchedOpt.madinahHotel.road)
+                        : null
+                    )
+                  : opt.madinahDistance,
+              madinahShuttle: preserveLockedMultiHotels
+                ? opt.madinahShuttle
+                : (matchedOpt.madinahHotel?.isShuttle ?? false),
               sharingPricePkr: keepCustomMarkup
                 ? opt.sharingPricePkr
                 : computeVendorRetailPricePkr(optSharingNet, mode, value),
@@ -3759,7 +4625,7 @@ export async function ingestVendorSyncPayloadTx(
             : null
 
           const retailPatch = keepCustomMarkup
-            ? promotedOption
+            ? promotedOption && targetPkg.lockRetailPrices !== true
               ? {
                   sharingPricePkr: promotedOption.sharingPricePkr,
                   quintPricePkr:
@@ -3791,17 +4657,42 @@ export async function ingestVendorSyncPayloadTx(
                   mode,
                   value
                 ),
-                childWithoutBedPricePkr: computeVendorRetailPricePkr(
-                  childWithoutBedNet,
-                  mode,
-                  value
-                ),
-                infantPricePkr: computeVendorInfantRetailPricePkr(
-                  infantNet,
-                  mode,
-                  value
-                ),
+                childWithoutBedPricePkr:
+                  (childWithoutBedNet ?? 0) > 0
+                    ? computeVendorRetailPricePkr(
+                        childWithoutBedNet,
+                        mode,
+                        value
+                      )
+                    : targetPkg.childWithoutBedPricePkr,
+                infantPricePkr:
+                  (infantNet ?? 0) > 0
+                    ? computeVendorInfantRetailPricePkr(infantNet, mode, value)
+                    : targetPkg.infantPricePkr,
               }
+
+          const hotelPatch =
+            targetPkg.lockCuratedHotels === true
+              ? {}
+              : {
+                  makkahHotelId: resolvedMakkahHotelId,
+                  madinahHotelId: resolvedMadinahHotelId,
+                  makkahHotelNameSnapshot: cleanMakkahName,
+                  makkahDistanceMeters:
+                    leadSourceOption.makkahHotel.distanceMeters,
+                  makkahStars: normalizeHotelStarRating(
+                    leadSourceOption.makkahHotel.stars
+                  ),
+                  makkahIsShuttle: leadSourceOption.makkahHotel.isShuttle,
+                  madinahHotelNameSnapshot: cleanMadinahName,
+                  madinahDistanceMeters:
+                    leadSourceOption.madinahHotel?.distanceMeters ?? null,
+                  madinahStars: normalizeHotelStarRating(
+                    leadSourceOption.madinahHotel?.stars
+                  ),
+                  madinahIsShuttle:
+                    leadSourceOption.madinahHotel?.isShuttle ?? false,
+                }
 
           await tx
             .update(schema.groupPackages)
@@ -3809,6 +4700,11 @@ export async function ingestVendorSyncPayloadTx(
               ...(promotedOption?.vendorExternalRef
                 ? { vendorExternalRef: promotedOption.vendorExternalRef }
                 : {}),
+              upstreamSource: pkg.upstreamSource ?? null,
+              priceBasis: deriveVendorPriceBasis(
+                supplier.vendorAdapter,
+                pkg.upstreamSource
+              ),
               ...retailPatch,
               netSharingPkr: sharingNet,
               netQuintPkr: quintNet,
@@ -3817,22 +4713,7 @@ export async function ingestVendorSyncPayloadTx(
               netDoublePkr: doubleNet,
               netChildWithoutBedPkr: childWithoutBedNet,
               netInfantPkr: infantNet,
-              makkahHotelId: resolvedMakkahHotelId,
-              madinahHotelId: resolvedMadinahHotelId,
-              makkahHotelNameSnapshot: cleanMakkahName,
-              makkahDistanceMeters: leadSourceOption.makkahHotel.distanceMeters,
-              makkahStars: normalizeHotelStarRating(
-                leadSourceOption.makkahHotel.stars
-              ),
-              makkahIsShuttle: leadSourceOption.makkahHotel.isShuttle,
-              madinahHotelNameSnapshot: cleanMadinahName,
-              madinahDistanceMeters:
-                leadSourceOption.madinahHotel?.distanceMeters ?? null,
-              madinahStars: normalizeHotelStarRating(
-                leadSourceOption.madinahHotel?.stars
-              ),
-              madinahIsShuttle:
-                leadSourceOption.madinahHotel?.isShuttle ?? false,
+              ...hotelPatch,
               ...(prunedMultiOptions !== undefined
                 ? { multiHotelOptions: prunedMultiOptions }
                 : {}),
@@ -3895,6 +4776,24 @@ export async function ingestVendorSyncPayloadTx(
     }
 
     if (!effectiveAutoPublish) {
+      if (hasPublishedResoldPackage && existingSync) {
+        syncRowsToUpsert.push({
+          supplierId: supplier.id,
+          itemKind: "umrah_package",
+          vendorExternalRef: pkg.vendorExternalRef,
+          flightGroupKey: pkg.flightGroupKey,
+          upstreamSource: pkg.upstreamSource ?? null,
+          payloadJson: compactedPayload,
+          status: "published",
+          publishedPackageId: existingSync.publishedPackageId,
+          publishedDepartureId: existingSync.publishedDepartureId,
+          publishedTicketId: existingSync.publishedTicketId ?? null,
+          lastSyncedAt: now,
+          updatedAt: now,
+        })
+        continue
+      }
+
       syncRowsToUpsert.push({
         supplierId: supplier.id,
         itemKind: "umrah_package",
@@ -3903,10 +4802,10 @@ export async function ingestVendorSyncPayloadTx(
         upstreamSource: pkg.upstreamSource ?? null,
         payloadJson: compactedPayload,
         status: "staged",
-        publishedPackageId: forceStageResoldUpsky
+        publishedPackageId: forceStageResoldItem
           ? null
           : (leadPublishedPkg?.id ?? null),
-        publishedDepartureId: forceStageResoldUpsky
+        publishedDepartureId: forceStageResoldItem
           ? null
           : leadPublishedPkg
             ? (existingSync?.publishedDepartureId ?? null)
@@ -4059,29 +4958,47 @@ export async function ingestVendorSyncPayloadTx(
       effectivePackageIsActive = canReactivate ? true : existingAutoPkg.isActive
 
       if (supplier.autoUpdatePublishedOnSync) {
+        const preserveLockedHotels = existingAutoPkg.lockCuratedHotels === true
         packagesToBulkUpdate.push({
           id: existingAutoPkg.id,
-          title: cleanTitle,
+          title: preserveLockedHotels ? existingAutoPkg.title : cleanTitle,
           slug: resolvedSlug,
-          tier,
+          tier: preserveLockedHotels ? existingAutoPkg.tier : tier,
           packageMode: pkg.packageMode,
           durationDays,
           makkahNights: pkg.makkahNights,
           madinahNights: pkg.madinahNights,
           airlineId: resolvedAirlineId ?? existingAutoPkg.airlineId ?? null,
-          makkahHotelId: resolvedMakkahHotelId,
-          madinahHotelId: resolvedMadinahHotelId,
-          makkahHotelNameSnapshot: cleanMakkahName,
-          makkahDistanceMeters: leadOption.makkahHotel.distanceMeters,
-          makkahStars: normalizeHotelStarRating(leadOption.makkahHotel.stars),
-          makkahIsShuttle: leadOption.makkahHotel.isShuttle,
-          madinahHotelNameSnapshot: cleanMadinahName,
-          madinahDistanceMeters:
-            leadOption.madinahHotel?.distanceMeters ?? null,
-          madinahStars: normalizeHotelStarRating(
-            leadOption.madinahHotel?.stars
-          ),
-          madinahIsShuttle: leadOption.madinahHotel?.isShuttle ?? false,
+          makkahHotelId: preserveLockedHotels
+            ? existingAutoPkg.makkahHotelId
+            : resolvedMakkahHotelId,
+          madinahHotelId: preserveLockedHotels
+            ? existingAutoPkg.madinahHotelId
+            : resolvedMadinahHotelId,
+          makkahHotelNameSnapshot: preserveLockedHotels
+            ? existingAutoPkg.makkahHotelNameSnapshot
+            : cleanMakkahName,
+          makkahDistanceMeters: preserveLockedHotels
+            ? existingAutoPkg.makkahDistanceMeters
+            : leadOption.makkahHotel.distanceMeters,
+          makkahStars: preserveLockedHotels
+            ? existingAutoPkg.makkahStars
+            : normalizeHotelStarRating(leadOption.makkahHotel.stars),
+          makkahIsShuttle: preserveLockedHotels
+            ? existingAutoPkg.makkahIsShuttle
+            : leadOption.makkahHotel.isShuttle,
+          madinahHotelNameSnapshot: preserveLockedHotels
+            ? existingAutoPkg.madinahHotelNameSnapshot
+            : cleanMadinahName,
+          madinahDistanceMeters: preserveLockedHotels
+            ? existingAutoPkg.madinahDistanceMeters
+            : (leadOption.madinahHotel?.distanceMeters ?? null),
+          madinahStars: preserveLockedHotels
+            ? existingAutoPkg.madinahStars
+            : normalizeHotelStarRating(leadOption.madinahHotel?.stars),
+          madinahIsShuttle: preserveLockedHotels
+            ? existingAutoPkg.madinahIsShuttle
+            : (leadOption.madinahHotel?.isShuttle ?? false),
           includesVisa: pkg.includesVisa,
           includesTransport: pkg.includesTransport,
           includesZiyarat: pkg.includesZiyarat,
@@ -4099,10 +5016,17 @@ export async function ingestVendorSyncPayloadTx(
           netDoublePkr: doubleNet,
           netChildWithoutBedPkr: childWithoutBedNet,
           netInfantPkr: infantNet,
+          upstreamSource: pkg.upstreamSource ?? null,
+          priceBasis: deriveVendorPriceBasis(
+            supplier.vendorAdapter,
+            pkg.upstreamSource
+          ),
           ...(cleanGiftedInclusions.length > 0
             ? { giftedInclusions: cleanGiftedInclusions }
             : {}),
-          highlights,
+          highlights: preserveLockedHotels
+            ? (existingAutoPkg.highlights ?? [])
+            : highlights,
           isActive: effectivePackageIsActive,
         })
         autoUpdatedPackages += 1
@@ -4140,6 +5064,11 @@ export async function ingestVendorSyncPayloadTx(
         infantPricePkr: infantRetail,
         supplierId: supplier.id,
         vendorExternalRef: pkg.vendorExternalRef,
+        upstreamSource: pkg.upstreamSource ?? null,
+        priceBasis: deriveVendorPriceBasis(
+          supplier.vendorAdapter,
+          pkg.upstreamSource
+        ),
         netSharingPkr: sharingNet,
         netQuintPkr: quintNet,
         netQuadPkr: quadNet,
@@ -4340,11 +5269,11 @@ export async function ingestVendorSyncPayloadTx(
       (existingSync?.publishedTicketId
         ? publishedTicketById.get(existingSync.publishedTicketId)
         : undefined) ?? publishedTicketByRef.get(ticket.vendorExternalRef)
-    const forceStageResoldUpskyTicket =
-      hasActiveDirectUpskySupplier &&
-      ticket.upstreamSource?.trim().toLowerCase() === "upsky"
+    const forceStageResoldTicket = shouldForceStageResoldItem(
+      ticket.upstreamSource
+    )
     const effectiveTicketAutoPublish =
-      autoPublish && !forceStageResoldUpskyTicket
+      autoPublish && !forceStageResoldTicket
 
     if (existingSync?.status === "dismissed") {
       syncRowsToUpsert.push({
@@ -4364,7 +5293,32 @@ export async function ingestVendorSyncPayloadTx(
       continue
     }
 
-    if (!effectiveTicketAutoPublish) {
+    const hasPublishedResoldTicket =
+      forceStageResoldTicket &&
+      existingSync?.status === "published" &&
+      Boolean(existingSync.publishedTicketId && publishedTicket)
+    const alreadyApprovedResoldTicket =
+      autoPublish && hasPublishedResoldTicket
+
+    if (!effectiveTicketAutoPublish && !alreadyApprovedResoldTicket) {
+      if (hasPublishedResoldTicket && publishedTicket) {
+        syncRowsToUpsert.push({
+          supplierId: supplier.id,
+          itemKind: "group_ticket",
+          vendorExternalRef: ticket.vendorExternalRef,
+          flightGroupKey: null,
+          upstreamSource: ticket.upstreamSource ?? null,
+          payloadJson: ticket as unknown as Record<string, unknown>,
+          status: "published",
+          publishedPackageId: existingSync?.publishedPackageId ?? null,
+          publishedDepartureId: existingSync?.publishedDepartureId ?? null,
+          publishedTicketId: publishedTicket.id,
+          lastSyncedAt: now,
+          updatedAt: now,
+        })
+        continue
+      }
+
       syncRowsToUpsert.push({
         supplierId: supplier.id,
         itemKind: "group_ticket",
@@ -4375,7 +5329,7 @@ export async function ingestVendorSyncPayloadTx(
         status: "staged",
         publishedPackageId: existingSync?.publishedPackageId ?? null,
         publishedDepartureId: existingSync?.publishedDepartureId ?? null,
-        publishedTicketId: forceStageResoldUpskyTicket
+        publishedTicketId: forceStageResoldTicket
           ? null
           : (publishedTicket?.id ?? existingSync?.publishedTicketId ?? null),
         lastSyncedAt: now,
@@ -4645,6 +5599,28 @@ export async function ingestVendorSyncPayloadTx(
     autoPublishedTickets += 1
   }
 
+  // Persist quarantined rows into vendor_sync_items without mutating linked live inventory (Spec 0063 AC-3)
+  for (const qItem of quarantinedItemsToPersist) {
+    const existingSync = existingSyncMap.get(qItem.vendorExternalRef)
+    if (existingSync?.status === "dismissed") {
+      continue
+    }
+    syncRowsToUpsert.push({
+      supplierId: supplier.id,
+      itemKind: qItem.itemKind,
+      vendorExternalRef: qItem.vendorExternalRef,
+      flightGroupKey: qItem.flightGroupKey,
+      upstreamSource: qItem.upstreamSource,
+      payloadJson: qItem.payloadJson,
+      status: "quarantined",
+      publishedPackageId: existingSync?.publishedPackageId ?? null,
+      publishedDepartureId: existingSync?.publishedDepartureId ?? null,
+      publishedTicketId: existingSync?.publishedTicketId ?? null,
+      lastSyncedAt: now,
+      updatedAt: now,
+    })
+  }
+
   // Execute batched inserts & updates in FK-safe order before vendor_sync_items upsert
   for (const batch of chunkArray(newPackagesToInsert, BULK_INSERT_CHUNK_SIZE)) {
     await tx.insert(schema.groupPackages).values(batch)
@@ -4837,7 +5813,8 @@ export async function ingestVendorSyncPayloadTx(
           item.itemKind !== "umrah_package" ||
           !item.id ||
           item.status === "dismissed" ||
-          item.status === "removed_upstream"
+          item.status === "removed_upstream" ||
+          item.status === "quarantined"
         ) {
           continue
         }
@@ -4888,6 +5865,7 @@ export async function ingestVendorSyncPayloadTx(
           .set({
             status: nextStatus,
             closedReason: nextClosedReason,
+            ...(nextStatus === "closed" ? { isActive: false } : {}),
             vendorReportedSeats: 0,
             totalSeats: nextTotalSeats,
             updatedAt: now,
@@ -4902,7 +5880,8 @@ export async function ingestVendorSyncPayloadTx(
           item.itemKind !== "group_ticket" ||
           !item.id ||
           item.status === "dismissed" ||
-          item.status === "removed_upstream"
+          item.status === "removed_upstream" ||
+          item.status === "quarantined"
         ) {
           continue
         }
@@ -4934,6 +5913,7 @@ export async function ingestVendorSyncPayloadTx(
     hotelSyncResult.syncedHotels > 0
   if (liveInventoryMutated) {
     clearGlobalFlightMatrixCacheDirect()
+    await bumpInventoryRevisionTx(tx)
   }
 
   return {
@@ -4954,6 +5934,8 @@ export async function ingestVendorSyncPayloadTx(
     closedMissingPackages,
     closedMissingDepartures,
     closedMissingTickets,
+    quarantinedCount,
+    ...(quarantinedSamples.length > 0 ? { quarantinedSamples } : {}),
   }
 }
 
@@ -4980,7 +5962,38 @@ export async function autoPublishStagedSyncItemsTx(
   const now = new Date()
   const todayPktIso = getTodayPktIsoDate()
 
-  // 1. Scrub hotels.location_notes containing 'Synced via' in batched VALUES updates
+  // 1. Load suppliers and acquire advisory locks (including `hotels`) in canonical sorted order
+  // BEFORE mutating `hotels.location_notes` or reading uniqueness indexes (L5-08, Spec 0063).
+  const rawSupplierRows = options?.supplierId
+    ? await tx
+        .select()
+        .from(schema.suppliers)
+        .where(eq(schema.suppliers.id, options.supplierId))
+    : await tx.select().from(schema.suppliers)
+
+  const supplierRows = [...rawSupplierRows].sort((a, b) => {
+    const keyA = adapterToVendorKey(a.vendorAdapter) ?? a.slug
+    const keyB = adapterToVendorKey(b.vendorAdapter) ?? b.slug
+    return keyA < keyB ? -1 : keyA > keyB ? 1 : 0
+  })
+
+  const lockVendorKeys = Array.from(
+    new Set([
+      "hotels",
+      ...supplierRows.map(
+        (supplier) => adapterToVendorKey(supplier.vendorAdapter) ?? supplier.slug
+      ),
+    ])
+  ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+
+  for (const lockVendorKey of lockVendorKeys) {
+    await executeTxSql(
+      tx,
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`alramlah:vendor-sync:${lockVendorKey}`}))`
+    )
+  }
+
+  // 2. Scrub hotels.location_notes containing 'Synced via' in batched VALUES updates
   let cleanedHotels = 0
   if (normalizeExistingPrefixes) {
     const dirtyHotels = await tx
@@ -5029,21 +6042,14 @@ export async function autoPublishStagedSyncItemsTx(
     }
   }
 
-  // 2. Load reference catalogs & lightweight scalar uniqueness indexes (without heavy JSONB payloads)
+  // Load reference catalogs & lightweight scalar uniqueness indexes (without heavy JSONB payloads)
   const [
-    supplierRows,
     cityRows,
     airlineRows,
     packageIndexRows,
     departureIndexRows,
     ticketIndexRows,
   ] = await Promise.all([
-    options?.supplierId
-      ? tx
-          .select()
-          .from(schema.suppliers)
-          .where(eq(schema.suppliers.id, options.supplierId))
-      : tx.select().from(schema.suppliers),
     tx.select().from(schema.departureCities),
     tx.select().from(schema.airlines),
     tx
@@ -5145,30 +6151,49 @@ export async function autoPublishStagedSyncItemsTx(
       s.slug?.trim().toLowerCase() === "tfc" ||
       s.slug?.trim().toLowerCase() === "tfctours"
   )
-  const hasActiveDirectUpskySupplier = !hasTfcSupplierInBatch
-    ? false
-    : !options?.supplierId
-      ? supplierRows.some(
-          (s) => s.vendorAdapter === "upsky_mcp" && s.isActive === true
+  const requiredDirectAdapters: VendorAdapter[] = Array.from(
+    new Set<VendorAdapter>(Object.values(RESOLD_UPSTREAM_DIRECT_ADAPTER_MAP))
+  )
+  const activeDirectAdapterSet = new Set<VendorAdapter>()
+  if (hasTfcSupplierInBatch && requiredDirectAdapters.length > 0) {
+    if (!options?.supplierId) {
+      for (const s of supplierRows) {
+        if (
+          s.isActive === true &&
+          requiredDirectAdapters.includes(s.vendorAdapter)
+        ) {
+          activeDirectAdapterSet.add(s.vendorAdapter)
+        }
+      }
+    } else {
+      const activeRows = await tx
+        .select({
+          id: schema.suppliers.id,
+          vendorAdapter: schema.suppliers.vendorAdapter,
+          isActive: schema.suppliers.isActive,
+        })
+        .from(schema.suppliers)
+        .where(
+          and(
+            inArray(schema.suppliers.vendorAdapter, requiredDirectAdapters),
+            eq(schema.suppliers.isActive, true)
+          )
         )
-      : (
-          await tx
-            .select({
-              id: schema.suppliers.id,
-              vendorAdapter: schema.suppliers.vendorAdapter,
-              isActive: schema.suppliers.isActive,
-            })
-            .from(schema.suppliers)
-            .where(
-              and(
-                eq(schema.suppliers.vendorAdapter, "upsky_mcp"),
-                eq(schema.suppliers.isActive, true)
-              )
-            )
-            .limit(1)
-        ).some(
-          (row) => row.vendorAdapter === "upsky_mcp" && row.isActive === true
-        )
+      for (const row of activeRows) {
+        if (row.isActive === true) {
+          activeDirectAdapterSet.add(row.vendorAdapter)
+        }
+      }
+    }
+  }
+  const shouldSkipResoldItem = (
+    isTfcSupplier: boolean,
+    upstreamSource: string | null | undefined
+  ): boolean => {
+    if (!isTfcSupplier) return false
+    const directAdapter = getRequiredDirectAdapterForUpstream(upstreamSource)
+    return directAdapter !== null && activeDirectAdapterSet.has(directAdapter)
+  }
 
   // Keyset-paginate vendor_sync_items per supplier (`LIMIT 100`) (`E-022`)
   for (const supplier of supplierRows) {
@@ -5176,8 +6201,6 @@ export async function autoPublishStagedSyncItemsTx(
       supplier.vendorAdapter === "tfc_mcp" ||
       supplier.slug?.trim().toLowerCase() === "tfc" ||
       supplier.slug?.trim().toLowerCase() === "tfctours"
-    const skipResoldUpskyForSupplier =
-      isTfcSupplier && hasActiveDirectUpskySupplier
     let lastSyncId: string | null = null
 
     while (true) {
@@ -5212,22 +6235,23 @@ export async function autoPublishStagedSyncItemsTx(
       }> = []
 
       for (const row of syncRows) {
-        if (row.status === "dismissed" || row.status === "removed_upstream") {
+        if (
+          row.status === "dismissed" ||
+          row.status === "removed_upstream" ||
+          row.status === "quarantined"
+        ) {
           continue
         }
-        if (
-          skipResoldUpskyForSupplier &&
-          row.upstreamSource?.trim().toLowerCase() === "upsky"
-        ) {
+        if (shouldSkipResoldItem(isTfcSupplier, row.upstreamSource)) {
           continue
         }
         if (row.itemKind === "umrah_package") {
           const pkg = parseStagedPackagePayload(row.payloadJson)
           if (!pkg) continue
-          if (
-            skipResoldUpskyForSupplier &&
-            pkg.upstreamSource?.trim().toLowerCase() === "upsky"
-          ) {
+          if (evaluatePackageQuarantineReason(pkg, todayPktIso) !== null) {
+            continue
+          }
+          if (shouldSkipResoldItem(isTfcSupplier, pkg.upstreamSource)) {
             continue
           }
           parsedPackages.push({ syncRow: row, pkg })
@@ -5235,9 +6259,11 @@ export async function autoPublishStagedSyncItemsTx(
           const ticket = parseStagedTicketPayload(row.payloadJson)
           if (!ticket) continue
           if (
-            skipResoldUpskyForSupplier &&
-            ticket.upstreamSource?.trim().toLowerCase() === "upsky"
+            evaluateTicketQuarantineReason(ticket, todayPktIso) !== null
           ) {
+            continue
+          }
+          if (shouldSkipResoldItem(isTfcSupplier, ticket.upstreamSource)) {
             continue
           }
           parsedTickets.push({ syncRow: row, ticket })
@@ -5518,6 +6544,11 @@ export async function autoPublishStagedSyncItemsTx(
           ),
           supplierId: supplier.id,
           vendorExternalRef: pkg.vendorExternalRef,
+          upstreamSource: pkg.upstreamSource ?? null,
+          priceBasis: deriveVendorPriceBasis(
+            supplier.vendorAdapter,
+            pkg.upstreamSource
+          ),
           netSharingPkr: sharingNet,
           netQuintPkr: quintNet,
           netQuadPkr: quadNet,
@@ -6149,6 +7180,14 @@ export async function autoPublishStagedSyncItemsTx(
   }
 
   clearGlobalFlightMatrixCacheDirect()
+  if (
+    publishedPackages > 0 ||
+    publishedTickets > 0 ||
+    cleanedHotels > 0 ||
+    normalizedSlugs > 0
+  ) {
+    await bumpInventoryRevisionTx(tx)
+  }
 
   return {
     publishedPackages,
@@ -6174,4 +7213,314 @@ export function parseStagedTicketPayload(
 ): AlRamlahVendorSyncTicketV2 | null {
   const parsed = alRamlahVendorSyncTicketV2Schema.safeParse(raw)
   return parsed.success ? parsed.data : null
+}
+
+export interface SupersedeResoldTfcResult {
+  supersededSyncItems: number
+  closedDepartures: number
+  deactivatedPackages: number
+}
+
+/**
+ * Transitions previously auto-published, non-curated TFC-resold Umrah packages
+ * (default `upstreamSources: ["ecrm"]`) back to `"staged"`, closes their open or
+ * `filling_fast` departures with `closedReason: "manual_admin"`, and deactivates
+ * superseded uncurated packages that have no remaining open departures (`Spec 0065` `E-111`).
+ */
+export async function supersedeResoldTfcEcrmPackagesTx(
+  tx: TransactionClient,
+  options?: { upstreamSources?: string[] }
+): Promise<SupersedeResoldTfcResult> {
+  const normalizedSources = Array.from(
+    new Set(
+      (options?.upstreamSources ?? ["ecrm"])
+        .map((s) => normalizeUpstreamSourceKey(s))
+        .filter(Boolean)
+    )
+  )
+  if (normalizedSources.length === 0) {
+    return {
+      supersededSyncItems: 0,
+      closedDepartures: 0,
+      deactivatedPackages: 0,
+    }
+  }
+
+  const tfcSuppliers = await tx
+    .select({
+      id: schema.suppliers.id,
+      vendorAdapter: schema.suppliers.vendorAdapter,
+    })
+    .from(schema.suppliers)
+    .where(eq(schema.suppliers.vendorAdapter, "tfc_mcp"))
+
+  const tfcSupplierIds = tfcSuppliers
+    .filter((s) => s.vendorAdapter === "tfc_mcp")
+    .map((s) => s.id)
+  if (tfcSupplierIds.length === 0) {
+    return {
+      supersededSyncItems: 0,
+      closedDepartures: 0,
+      deactivatedPackages: 0,
+    }
+  }
+
+  const candidateSyncRows = await tx
+    .select({
+      id: schema.vendorSyncItems.id,
+      supplierId: schema.vendorSyncItems.supplierId,
+      itemKind: schema.vendorSyncItems.itemKind,
+      upstreamSource: schema.vendorSyncItems.upstreamSource,
+      status: schema.vendorSyncItems.status,
+      publishedPackageId: schema.vendorSyncItems.publishedPackageId,
+      publishedDepartureId: schema.vendorSyncItems.publishedDepartureId,
+    })
+    .from(schema.vendorSyncItems)
+    .where(
+      and(
+        inArray(schema.vendorSyncItems.supplierId, tfcSupplierIds),
+        eq(schema.vendorSyncItems.itemKind, "umrah_package"),
+        eq(schema.vendorSyncItems.status, "published")
+      )
+    )
+
+  const matchingSyncRows = candidateSyncRows.filter((row) => {
+    const src = normalizeUpstreamSourceKey(row.upstreamSource)
+    return (
+      row.status === "published" &&
+      row.itemKind === "umrah_package" &&
+      Boolean(row.publishedPackageId) &&
+      normalizedSources.includes(src)
+    )
+  })
+  if (matchingSyncRows.length === 0) {
+    return {
+      supersededSyncItems: 0,
+      closedDepartures: 0,
+      deactivatedPackages: 0,
+    }
+  }
+
+  const packageIds = Array.from(
+    new Set(
+      matchingSyncRows
+        .map((r) => r.publishedPackageId)
+        .filter((id): id is string => typeof id === "string" && id.length > 0)
+    )
+  )
+
+  const packageRows = await tx
+    .select({
+      id: schema.groupPackages.id,
+      isCuratedInStudio: schema.groupPackages.isCuratedInStudio,
+      multiHotelOptions: schema.groupPackages.multiHotelOptions,
+      isActive: schema.groupPackages.isActive,
+    })
+    .from(schema.groupPackages)
+    .where(inArray(schema.groupPackages.id, packageIds))
+
+  const isCuratedPackage = (pkg: {
+    isCuratedInStudio: boolean
+    multiHotelOptions?: unknown
+  }): boolean =>
+    pkg.isCuratedInStudio === true ||
+    (Array.isArray(pkg.multiHotelOptions) && pkg.multiHotelOptions.length > 0)
+
+  const uncuratedPackageIds = new Set(
+    packageRows.filter((pkg) => !isCuratedPackage(pkg)).map((pkg) => pkg.id)
+  )
+
+  const syncRowsToSupersede = matchingSyncRows.filter(
+    (row) =>
+      row.publishedPackageId !== null &&
+      uncuratedPackageIds.has(row.publishedPackageId)
+  )
+  if (syncRowsToSupersede.length === 0) {
+    return {
+      supersededSyncItems: 0,
+      closedDepartures: 0,
+      deactivatedPackages: 0,
+    }
+  }
+
+  const now = new Date()
+  const syncIdsToStage = syncRowsToSupersede.map((r) => r.id)
+  const syncIdSet = new Set(syncIdsToStage)
+  const targetPackageIds = Array.from(
+    new Set(
+      syncRowsToSupersede
+        .map((r) => r.publishedPackageId)
+        .filter((id): id is string => typeof id === "string" && id.length > 0)
+    )
+  )
+  const targetPackageIdSet = new Set(targetPackageIds)
+  const linkedDepartureIds = new Set(
+    syncRowsToSupersede
+      .map((r) => r.publishedDepartureId)
+      .filter((id): id is string => typeof id === "string" && id.length > 0)
+  )
+
+  await tx
+    .update(schema.vendorSyncItems)
+    .set({
+      status: "staged",
+      updatedAt: now,
+    })
+    .where(
+      and(
+        inArray(schema.vendorSyncItems.id, syncIdsToStage),
+        eq(schema.vendorSyncItems.status, "published")
+      )
+    )
+
+  const allDeparturesForPackages = await tx
+    .select({
+      id: schema.groupDepartures.id,
+      packageId: schema.groupDepartures.packageId,
+      status: schema.groupDepartures.status,
+    })
+    .from(schema.groupDepartures)
+    .where(inArray(schema.groupDepartures.packageId, targetPackageIds))
+
+  const targetDepartureIds = allDeparturesForPackages.map((dep) => dep.id)
+  const targetDepartureIdSet = new Set(targetDepartureIds)
+  const otherPublishedPredicate =
+    targetDepartureIds.length > 0
+      ? or(
+          inArray(schema.vendorSyncItems.publishedPackageId, targetPackageIds),
+          inArray(
+            schema.vendorSyncItems.publishedDepartureId,
+            targetDepartureIds
+          )
+        )
+      : inArray(schema.vendorSyncItems.publishedPackageId, targetPackageIds)
+
+  const allPublishedRefRows = await tx
+    .select({
+      id: schema.vendorSyncItems.id,
+      status: schema.vendorSyncItems.status,
+      publishedPackageId: schema.vendorSyncItems.publishedPackageId,
+      publishedDepartureId: schema.vendorSyncItems.publishedDepartureId,
+    })
+    .from(schema.vendorSyncItems)
+    .where(
+      and(
+        eq(schema.vendorSyncItems.status, "published"),
+        otherPublishedPredicate
+      )
+    )
+
+  const otherPublishedSyncRows = allPublishedRefRows.filter(
+    (row) =>
+      row.status === "published" &&
+      !syncIdSet.has(row.id) &&
+      ((row.publishedPackageId !== null &&
+        targetPackageIdSet.has(row.publishedPackageId)) ||
+        (row.publishedDepartureId !== null &&
+          targetDepartureIdSet.has(row.publishedDepartureId)))
+  )
+  const packageIdByDepartureId = new Map(
+    allDeparturesForPackages.map((dep) => [dep.id, dep.packageId])
+  )
+  const protectedDepartureIds = new Set(
+    otherPublishedSyncRows
+      .map((r) => r.publishedDepartureId)
+      .filter((id): id is string => typeof id === "string" && id.length > 0)
+  )
+  const packagesWithOtherPublishedItems = new Set<string>()
+  for (const row of otherPublishedSyncRows) {
+    if (
+      typeof row.publishedPackageId === "string" &&
+      row.publishedPackageId.length > 0 &&
+      targetPackageIdSet.has(row.publishedPackageId)
+    ) {
+      packagesWithOtherPublishedItems.add(row.publishedPackageId)
+    }
+    if (
+      typeof row.publishedDepartureId === "string" &&
+      row.publishedDepartureId.length > 0
+    ) {
+      const ownerPkgId = packageIdByDepartureId.get(row.publishedDepartureId)
+      if (ownerPkgId) {
+        packagesWithOtherPublishedItems.add(ownerPkgId)
+      }
+    }
+  }
+
+  const departureIdsToClose = allDeparturesForPackages
+    .filter((dep) => {
+      if (dep.status !== "open" && dep.status !== "filling_fast") {
+        return false
+      }
+      if (protectedDepartureIds.has(dep.id)) {
+        return false
+      }
+      if (linkedDepartureIds.has(dep.id)) {
+        return true
+      }
+      return !packagesWithOtherPublishedItems.has(dep.packageId)
+    })
+    .map((dep) => dep.id)
+
+  if (departureIdsToClose.length > 0) {
+    await tx
+      .update(schema.groupDepartures)
+      .set({
+        status: "closed",
+        closedReason: "manual_admin",
+        updatedAt: now,
+      })
+      .where(
+        and(
+          inArray(schema.groupDepartures.id, departureIdsToClose),
+          inArray(schema.groupDepartures.status, ["open", "filling_fast"])
+        )
+      )
+  }
+
+  const closedDepartureSet = new Set(departureIdsToClose)
+  const packageIdsWithOpenDepartures = new Set<string>()
+  for (const dep of allDeparturesForPackages) {
+    if (
+      (dep.status === "open" || dep.status === "filling_fast") &&
+      !closedDepartureSet.has(dep.id)
+    ) {
+      packageIdsWithOpenDepartures.add(dep.packageId)
+    }
+  }
+
+  const packageIdsToDeactivate = packageRows
+    .filter(
+      (pkg) =>
+        !isCuratedPackage(pkg) &&
+        pkg.isActive === true &&
+        uncuratedPackageIds.has(pkg.id) &&
+        !packagesWithOtherPublishedItems.has(pkg.id) &&
+        !packageIdsWithOpenDepartures.has(pkg.id)
+    )
+    .map((pkg) => pkg.id)
+
+  if (packageIdsToDeactivate.length > 0) {
+    await tx
+      .update(schema.groupPackages)
+      .set({
+        isActive: false,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          inArray(schema.groupPackages.id, packageIdsToDeactivate),
+          eq(schema.groupPackages.isCuratedInStudio, false)
+        )
+      )
+  }
+
+  clearGlobalFlightMatrixCacheDirect()
+  await bumpInventoryRevisionTx(tx)
+
+  return {
+    supersededSyncItems: syncIdsToStage.length,
+    closedDepartures: departureIdsToClose.length,
+    deactivatedPackages: packageIdsToDeactivate.length,
+  }
 }

@@ -1301,8 +1301,9 @@ describe("Spec 0048 Phase 3 Storefront UX, Hotel Maps/Galleries, Cross-Vendor De
     expect(board.flights).toHaveLength(1)
 
     const card = board.flights[0]!
+    // Spec 0066 (AC-1): normalized 8-segment canonicalFlightKey omits durationDays (`EC-072`)
     expect(card.canonicalFlightKey).toBe(
-      "LHE:2027-01-15:2027-01-30:SV701:SV702:15"
+      "LHE:JED:2027-01-15:2027-01-30:SV:SV701:SV702:with_flight"
     )
     expect(card.contributingPackageIds).toHaveLength(3)
     expect(card.contributingPackageIds).toEqual(
@@ -1398,10 +1399,22 @@ describe("Spec 0048 Phase 3 Storefront UX, Hotel Maps/Galleries, Cross-Vendor De
     expect(dedupTickets).toHaveLength(1)
     expect(dedupTickets[0]?.id).toBe("t3")
     expect(dedupTickets[0]?.adultPricePkr).toBe(159_000)
-    expect(dedupTickets[0]?.seatsRemaining).toBe(18)
-    expect(dedupTickets[0]?.totalSeats).toBe(30)
-    expect(dedupTickets[0]?.baggageAllowance).toBe("46 kg")
-    expect(dedupTickets[0]?.mealIncluded).toBe(true)
+    // Spec 0066 (AC-2): primary retains its exact seats/totalSeats/baggage/meal (no Math.max or .some bleed);
+    // open sibling t2 with more seats & inclusions is exposed via backupOffers
+    expect(dedupTickets[0]?.seatsRemaining).toBe(10)
+    expect(dedupTickets[0]?.totalSeats).toBe(25)
+    expect(dedupTickets[0]?.baggageAllowance).toBeNull()
+    expect(dedupTickets[0]?.mealIncluded).toBe(false)
+    expect(dedupTickets[0]?.backupOffers).toEqual([
+      expect.objectContaining({
+        ticketId: "t2",
+        seatsRemaining: 18,
+        totalSeats: 30,
+        adultPricePkr: 168_000,
+        baggageAllowance: "46 kg",
+        mealIncluded: true,
+      }),
+    ])
   })
 
   // ---------------------------------------------------------------------------
@@ -1714,7 +1727,7 @@ describe("Spec 0048 Phase 3 Storefront UX, Hotel Maps/Galleries, Cross-Vendor De
     expect(unknownBandJson.totalMatching).toBe(1)
     expect(unknownBandJson.options[0]?.makkahDistanceBand).toBe("unknown")
 
-    // E-049: Slim fallback cache TTL expires after 30_000ms (never 900_000ms!)
+    // E-049 (updated for Spec 0063 AC-4): isSlimFallback === true is NEVER stored in the warm cache, so recovery is immediate
     vi.useFakeTimers()
     vi.setSystemTime(new Date("2026-12-09T06:00:00.000Z"))
     invalidateFlightMatrixCache()
@@ -1724,13 +1737,14 @@ describe("Spec 0048 Phase 3 Storefront UX, Hotel Maps/Galleries, Cross-Vendor De
     expect(slimSnap1.isSlimFallback).toBe(true)
     expect(slimSnap1.totalFlights).toBe(1)
 
-    // Still cached at 25s even after restoring suppliersMode
+    // Restoring suppliersMode recovers immediately without waiting 30s (Spec 0063 AC-4)
     mockState.suppliersMode = "ok"
     vi.advanceTimersByTime(25_000)
     const slimSnap2 = await getPublicUmrahMatrixSnapshot()
-    expect(slimSnap2.isSlimFallback).toBe(true)
+    expect(slimSnap2.isSlimFallback).toBe(false)
+    expect(slimSnap2.totalFlights).toBe(1)
 
-    // After 31s (> SLIM_FALLBACK_CACHE_TTL_MS = 30_000), cache rebuilds full non-slim matrix
+    // Remains healthy after 31s
     vi.advanceTimersByTime(6_000)
     const recoveredSnap = await getPublicUmrahMatrixSnapshot()
     expect(recoveredSnap.isSlimFallback).toBe(false)
@@ -2496,12 +2510,12 @@ describe("Spec 0048 Phase 3 Storefront UX, Hotel Maps/Galleries, Cross-Vendor De
         },
       })
     )
-    expect(inboxHtml).toContain("xl:grid-cols-4")
-    expect(inboxHtml).toContain("Auto-Update Live")
-    expect(inboxHtml).toContain("Auto-Update Paused")
+    expect(inboxHtml).toContain("2xl:grid-cols-5")
+    expect(inboxHtml).toContain("Auto-Update Published")
+    expect(inboxHtml).toContain("Auto-Publish New Items")
     expect(inboxHtml).toContain("Overwrite custom package markups")
     expect(inboxHtml).toContain("Staged Review Queue")
-    expect(inboxHtml).toContain("Jinnah Commission Deduction (PKR)")
+    expect(inboxHtml).toContain("Jinnah Travels Commission Deduction (PKR)")
   })
 
   // ---------------------------------------------------------------------------
@@ -2574,8 +2588,16 @@ describe("Spec 0048 Phase 3 Storefront UX, Hotel Maps/Galleries, Cross-Vendor De
       "SV-0738",
     ])
     expect(dedupedTickets[0]?.seatsRemaining).toBe(7)
-    expect(dedupedTickets[1]?.seatsRemaining).toBe(15)
+    // Spec 0066 (AC-2): primary winner (189k) keeps exact seatsRemaining=10 (no Math.max inflation)
+    expect(dedupedTickets[1]?.seatsRemaining).toBe(10)
     expect(dedupedTickets[1]?.adultPricePkr).toBe(189_000)
+    expect(dedupedTickets[1]?.backupOffers).toEqual([
+      expect.objectContaining({
+        ticketId: "tkt-ret-738-a",
+        seatsRemaining: 15,
+        adultPricePkr: 191_000,
+      }),
+    ])
 
     // B. Umrah packages: SV-735 outbound on 2027-01-06..2027-01-26 with SV-738 vs SV-734 return
     const pkgRet738 = "56000000-0000-4000-8000-000000000001"
@@ -2617,9 +2639,10 @@ describe("Spec 0048 Phase 3 Storefront UX, Hotel Maps/Galleries, Cross-Vendor De
 
     const board = await queryPublicUmrahFlightBoard()
     expect(board.totalAllFlights).toBe(2)
+    // Spec 0066 (AC-1): normalized 8-segment canonicalFlightKey omits durationDays
     expect(board.flights.map((f) => f.canonicalFlightKey).sort()).toEqual([
-      "LHE:2027-01-06:2027-01-26:SV735:SV734:21",
-      "LHE:2027-01-06:2027-01-26:SV735:SV738:21",
+      "LHE:JED:2027-01-06:2027-01-26:SV:SV735:SV734:with_flight",
+      "LHE:JED:2027-01-06:2027-01-26:SV:SV735:SV738:with_flight",
     ])
   })
 

@@ -1466,7 +1466,7 @@ describe("Remediation Suite — Studio Actions, Queries & UI (E-013, E-021, E-02
           entry.sql.includes("REGEXP_REPLACE")
       )
       expect(staffSearchSql?.sql).toContain(
-        "^(sar|upk|tfc|jnh|saer|upsky|jinnah)-"
+        "^(sar|upk|tfc|jnh|saer|upsky|jinnah|rhm|rahimia|fup|up|ug|upv)-"
       )
 
       mockState.authMode = "super_admin"

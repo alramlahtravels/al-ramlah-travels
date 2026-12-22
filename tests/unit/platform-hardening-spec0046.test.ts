@@ -533,6 +533,8 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
       expect(jsonQuery.autoPublish).toBe(false)
       expect(mockControls.recordedIngestCalls[0]?.options).toEqual({
         autoPublish: false,
+        preQuarantinedItems: [],
+        todayPktIso: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
       })
 
       const reqHeader = new Request(
@@ -554,6 +556,8 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
       expect(jsonHeader.autoPublish).toBe(false)
       expect(mockControls.recordedIngestCalls[1]?.options).toEqual({
         autoPublish: false,
+        preQuarantinedItems: [],
+        todayPktIso: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
       })
       expect(mockControls.rateLimitCalls[0]).toMatchObject({
         namespace: "admin:vendor-sync",
@@ -1568,7 +1572,8 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
 
       const slugPageSrc = readWebFile("app/(public)/umrah-packages/[slug]/page.tsx")
       expect(slugPageSrc).not.toContain("LEAD-OPTION")
-      expect(slugPageSrc).toContain("getInactiveUmrahPackageRedirectBySlug")
+      // Spec 0066 (AC-2 / AC-3): upgraded to 307 active-sibling failover + 308 evergreen spoke redirects
+      expect(slugPageSrc).toContain("resolveInactiveUmrahPackageRedirectBySlug")
       const inactivePkgBlockStart = slugPageSrc.indexOf(
         "if (!pkg || !pkg.isActive)",
         slugPageSrc.indexOf("export default async function UmrahPackageDetailPage")
@@ -1576,14 +1581,18 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
       expect(inactivePkgBlockStart).toBeGreaterThan(-1)
       const inactivePkgBlock = slugPageSrc.slice(
         inactivePkgBlockStart,
-        inactivePkgBlockStart + 350
+        inactivePkgBlockStart + 400
       )
-      const redirectCallIdx = inactivePkgBlock.indexOf(
-        "permanentRedirect(inactiveRedirect)"
+      const tempRedirectCallIdx = inactivePkgBlock.indexOf(
+        "redirect(inactiveRedirect.targetPath)"
+      )
+      const permRedirectCallIdx = inactivePkgBlock.indexOf(
+        "permanentRedirect(inactiveRedirect.targetPath)"
       )
       const notFoundCallIdx = inactivePkgBlock.indexOf("notFound()")
-      expect(redirectCallIdx).toBeGreaterThan(-1)
-      expect(notFoundCallIdx).toBeGreaterThan(redirectCallIdx)
+      expect(tempRedirectCallIdx).toBeGreaterThan(-1)
+      expect(permRedirectCallIdx).toBeGreaterThan(-1)
+      expect(notFoundCallIdx).toBeGreaterThan(permRedirectCallIdx)
 
       const applicationsSrc = readWebFile("app/actions/applications.ts")
       expect(applicationsSrc).toContain("hasUnpricedInfant")

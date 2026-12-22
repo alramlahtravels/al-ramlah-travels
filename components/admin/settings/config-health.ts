@@ -98,6 +98,9 @@ export interface ConfigHealthDbSummary {
   activeSocialCount?: number
   ibanVerified?: boolean
   activeVendorAdaptersCount?: number
+  vendorSyncGlobalEnabled?: boolean
+  vendorSyncAlertCount?: number
+  vendorSyncLatestRunAt?: string | null
 }
 
 /**
@@ -318,7 +321,50 @@ export function evaluateSystemConfigHealth(
       configured: (dbSummary.activeVendorAdaptersCount ?? 0) > 0,
       requiredInProd: false,
     },
+    ...(typeof dbSummary.vendorSyncGlobalEnabled === "boolean"
+      ? [
+          {
+            key: "VENDOR_SYNC_GLOBAL_ENABLED",
+            label: "Global Drip Sync Runner Enabled",
+            configured: dbSummary.vendorSyncGlobalEnabled,
+            requiredInProd: false,
+          },
+        ]
+      : []),
+    ...(typeof dbSummary.vendorSyncAlertCount === "number"
+      ? [
+          {
+            key: "VENDOR_SYNC_ALERTS_CLEAR",
+            label: "No Active Cooldown / Drop-Breaker / Failed Alerts",
+            configured: dbSummary.vendorSyncAlertCount === 0,
+            requiredInProd: false,
+          },
+        ]
+      : []),
   ]
+
+  const vendorSyncAlertCount = dbSummary.vendorSyncAlertCount ?? 0
+  const hasVendorSyncAlerts = vendorSyncAlertCount > 0
+  const vendorSyncLatestRunNote = dbSummary.vendorSyncLatestRunAt
+    ? ` Latest run: ${dbSummary.vendorSyncLatestRunAt}.`
+    : ""
+  const vendorSyncPauseNote =
+    dbSummary.vendorSyncGlobalEnabled === false
+      ? " Global drip sync is currently paused."
+      : ""
+  const vendorSyncAlertNote = hasVendorSyncAlerts
+    ? ` ${vendorSyncAlertCount} active cooldown, drop-breaker, or failure alert(s) require attention in Studio.`
+    : ""
+  const vendorSyncStatus: ConfigSubsystemStatus =
+    vendorSyncTokenConfigured && !hasVendorSyncAlerts
+      ? "ready"
+      : vendorSyncChecks.some((c) => c.configured) || hasVendorSyncAlerts
+        ? "partial"
+        : "missing"
+  const vendorSyncReady = vendorSyncTokenConfigured && !hasVendorSyncAlerts
+  const vendorSyncSummaryNote = vendorSyncTokenConfigured
+    ? `VENDOR_SYNC_TOKEN active for automated /api/admin/vendor-sync ingestion.${vendorSyncPauseNote}${vendorSyncAlertNote}${vendorSyncLatestRunNote}`
+    : `Set VENDOR_SYNC_TOKEN (>=24 chars) to enable headless /api/admin/vendor-sync ingestion.${vendorSyncPauseNote}${vendorSyncAlertNote}${vendorSyncLatestRunNote}`
 
   const sentryDsnConfigured =
     (hasRealValue(sourceEnv.NEXT_PUBLIC_SENTRY_DSN) &&
@@ -502,17 +548,11 @@ export function evaluateSystemConfigHealth(
       id: "vendor_sync",
       title: "Multi-Vendor MCP Sync",
       description:
-        "External UpSky, SAER.PK & TFC ingestion token & supplier adapter status",
-      status: vendorSyncTokenConfigured
-        ? "ready"
-        : vendorSyncChecks.some((c) => c.configured)
-          ? "partial"
-          : "missing",
-      ready: vendorSyncTokenConfigured,
+        "External UpSky, Rahimia Group, Jinnah Travels, SAER.PK & TFC ingestion token & supplier adapter status",
+      status: vendorSyncStatus,
+      ready: vendorSyncReady,
       checks: vendorSyncChecks,
-      summaryNote: vendorSyncTokenConfigured
-        ? "VENDOR_SYNC_TOKEN active for automated /api/vendor-sync ingestion."
-        : "Set VENDOR_SYNC_TOKEN (>=24 chars) to enable headless MCP sync pushes.",
+      summaryNote: vendorSyncSummaryNote,
     },
     {
       id: "observability",

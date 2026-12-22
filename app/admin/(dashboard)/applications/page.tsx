@@ -10,6 +10,7 @@ import {
   type ExtendedApplicationStatus,
 } from "@/db/schema/applications"
 import { requireAdminPageSession } from "@/lib/auth-guard"
+import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
 import { ApplicationsFilters } from "@/components/admin/applications/applications-filters"
 import { ApplicationsKpiStrip } from "@/components/admin/applications/applications-kpi-strip"
 import { ApplicationsTable, type ApplicationRowItem } from "@/components/admin/applications/applications-table"
@@ -183,6 +184,15 @@ export default async function ApplicationsQueuePage({
     orderBy: [desc(schema.applications.createdAt)],
     limit: PAGE_SIZE,
     offset,
+    columns: {
+      documentPortalTokenHash: false,
+      documentPortalTokenEncrypted: false,
+      inquirySnapshotJson: false,
+      vendorExternalRefSnapshot: false,
+      rawOptionRefSnapshot: false,
+      upstreamSourceSnapshot: false,
+      supplierPnr: false,
+    },
     with: {
       departureCity: {
         columns: { cityName: true, airportCode: true },
@@ -248,7 +258,9 @@ export default async function ApplicationsQueuePage({
       : null,
     groupTicket: app.groupTicket
       ? {
-          ticketCode: app.groupTicket.ticketCode,
+          ticketCode: isSuperAdmin
+            ? app.groupTicket.ticketCode
+            : maskPublicVendorCode(app.groupTicket.ticketCode),
           sector: app.groupTicket.sector,
         }
       : null,

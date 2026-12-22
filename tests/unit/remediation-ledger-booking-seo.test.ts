@@ -1096,7 +1096,7 @@ describe("E-048: submitGroupBookingApplication preserves, validates, seats & pri
     expect(mockState.inserts).toHaveLength(0)
   })
 
-  it("treats CWB as 0 hotel beds for minimum room occupancy supplement checks", async () => {
+  it("treats CWB as 0 hotel beds and rejects under-minimum private rooms via resolveWholeRoomMultipleValidation (Spec 0066 AC-2)", async () => {
     mockState.selectHandler = (table) => {
       if (table === schema.groupPackages) {
         return [makeStandardGroupPackageRow()]
@@ -1107,7 +1107,7 @@ describe("E-048: submitGroupBookingApplication preserves, validates, seats & pri
       return []
     }
 
-    // 1 adult + 1 CWB in Double (min 2 hotel beds) -> 1 hotel bed < 2 -> supplement review required
+    // Spec 0066 (AC-2): 1 adult + 1 CWB in Double = 1 hotel bed (< 2 min beds) -> rejected cleanly instead of silent PKR 0 pending_quote
     const res = await submitGroupBookingApplication({
       groupPackageId: PKG_ID,
       groupDepartureId: DEP_ID,
@@ -1121,18 +1121,9 @@ describe("E-048: submitGroupBookingApplication preserves, validates, seats & pri
       contact: validContact,
     })
 
-    expect(res.success).toBe(true)
-    const appInsert = mockState.inserts.find(
-      (i) => i.table === schema.applications
-    )
-    const appRow = appInsert!.payload as Record<string, unknown>
-    expect(appRow.status).toBe("pending_quote")
-    expect(appRow.agreedTotalPkr).toBe(0)
-    expect(appRow.depositRequiredPkr).toBe(0)
-    expect(appRow.bedAndSeatCount).toBe(2)
-    expect(String(appRow.customerPriceNotes)).toContain(
-      "1 hotel bed(s), 2 flight seat(s), minimum 2 hotel beds"
-    )
+    expect(res.success).toBe(false)
+    expect(res.error).toContain("Double rooms require at least 2 bed-occupying")
+    expect(mockState.inserts).toHaveLength(0)
   })
 
   it("resolves matrix option CWB retail and wholesale net rates from resolveServerBookingOptionPricing", async () => {

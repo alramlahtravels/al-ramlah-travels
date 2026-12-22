@@ -1,5 +1,5 @@
 import { cache } from "react"
-import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
 import { createPublicCachedLoader } from "@/lib/cache/safe-unstable-cache"
@@ -10,6 +10,7 @@ import {
   resolveAnyPakistanGatewayCity,
   type PakistanGatewayCitySlug,
 } from "@/lib/seo/slugs"
+import { buildCanonicalFlightClusterMap } from "@/lib/umrah/vendor-winner-comparator"
 
 export { isEphemeralDateHashPackageSlug }
 
@@ -328,27 +329,46 @@ export const selectCanonicalIndexablePackages = cache(
   }
 )
 
+function getTodayPktIsoDate(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Karachi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now)
+}
+
+export interface InactivePackageRedirectResolution {
+  targetPath: string
+  statusCode: 307 | 308
+}
+
 /**
- * Resolves a permanent `308` evergreen redirect target for deactivated (`isActive = false`)
- * vendor-synced or ephemeral date-hash Umrah packages (`Spec 0046` `E-052` / `E-004` / `E-063`).
- * Returns `null` when the slug does not exist or is a manually retired non-vendor/non-ephemeral route.
+ * Resolves either a temporary `307` failover redirect to an active open sibling package
+ * sharing the same `canonicalFlightKey` (`Spec 0066` `AC-2`), or a permanent `308` evergreen
+ * spoke redirect for deactivated (`isActive = false`) vendor-synced, curated/manual (`PUB-15`),
+ * or ephemeral date-hash Umrah packages.
+ * Returns `null` for active bookable packages, active sold-out packages with no live sibling,
+ * and unknown non-ephemeral slugs (preserving genuine `404 Not Found` responses).
  */
-export const getInactiveUmrahPackageRedirectBySlug = cache(
-  async (slug: string): Promise<string | null> => {
+export const resolveInactiveUmrahPackageRedirectBySlug = cache(
+  async (slug: string): Promise<InactivePackageRedirectResolution | null> => {
     const cleanSlug = (slug || "").trim().toLowerCase()
     if (!cleanSlug) return null
 
-    const resolveFallbackRedirect = async (): Promise<string | null> => {
-      const fallback = resolveRedirectFromUnmatchedPackageSlug(cleanSlug)
-      if (!fallback) return null
-      if (fallback.targetPath) {
-        return fallback.targetPath
+    const resolveFallbackRedirect =
+      async (): Promise<InactivePackageRedirectResolution | null> => {
+        const fallback = resolveRedirectFromUnmatchedPackageSlug(cleanSlug)
+        if (!fallback) return null
+        if (fallback.targetPath) {
+          return { targetPath: fallback.targetPath, statusCode: 308 }
+        }
+        const targetPath = await resolveEvergreenSpokeWithMatrixCheck(
+          fallback.gatewayCitySlug,
+          fallback.durationDays
+        )
+        return { targetPath, statusCode: 308 }
       }
-      return await resolveEvergreenSpokeWithMatrixCheck(
-        fallback.gatewayCitySlug,
-        fallback.durationDays
-      )
-    }
 
     try {
       const [pkgRow] = await db
@@ -357,35 +377,33 @@ export const getInactiveUmrahPackageRedirectBySlug = cache(
           slug: schema.groupPackages.slug,
           durationDays: schema.groupPackages.durationDays,
           supplierId: schema.groupPackages.supplierId,
+          isActive: schema.groupPackages.isActive,
         })
         .from(schema.groupPackages)
-        .where(
-          and(
-            eq(schema.groupPackages.slug, cleanSlug),
-            eq(schema.groupPackages.isActive, false)
-          )
-        )
+        .where(eq(schema.groupPackages.slug, cleanSlug))
         .limit(1)
 
       if (!pkgRow) {
         return await resolveFallbackRedirect()
       }
 
-      const retiredTarget = RETIRED_LEGACY_PACKAGE_REDIRECTS[cleanSlug]
-      if (retiredTarget) {
-        return retiredTarget
+      const isActivePackage = pkgRow.isActive === true
+
+      if (!isActivePackage) {
+        const retiredTarget = RETIRED_LEGACY_PACKAGE_REDIRECTS[cleanSlug]
+        if (retiredTarget) {
+          return { targetPath: retiredTarget, statusCode: 308 }
+        }
       }
 
-      const isVendorOrEphemeral =
-        pkgRow.supplierId !== null ||
-        isEphemeralDateHashPackageSlug(pkgRow.slug)
-      if (!isVendorOrEphemeral) {
-        return null
-      }
-
-      const [depRow] = await db
+      const depRows = await db
         .select({
           airportCode: schema.departureCities.airportCode,
+          canonicalFlightKey: schema.groupDepartures.canonicalFlightKey,
+          status: schema.groupDepartures.status,
+          departureDate: schema.groupDepartures.departureDate,
+          totalSeats: schema.groupDepartures.totalSeats,
+          bookedSeats: schema.groupDepartures.bookedSeats,
         })
         .from(schema.groupDepartures)
         .leftJoin(
@@ -394,22 +412,205 @@ export const getInactiveUmrahPackageRedirectBySlug = cache(
         )
         .where(eq(schema.groupDepartures.packageId, pkgRow.id))
         .orderBy(asc(schema.groupDepartures.departureDate))
-        .limit(1)
 
+      const todayPktIso = getTodayPktIsoDate()
+
+      if (isActivePackage) {
+        if (depRows.length === 0) {
+          return null
+        }
+        const hasOpenUpcomingDeparture = depRows.some((dep) => {
+          const remaining =
+            Number(dep.totalSeats ?? 0) - Number(dep.bookedSeats ?? 0)
+          return (
+            (dep.status === "open" || dep.status === "filling_fast") &&
+            typeof dep.departureDate === "string" &&
+            dep.departureDate >= todayPktIso &&
+            remaining > 0
+          )
+        })
+        if (hasOpenUpcomingDeparture) {
+          return null
+        }
+      }
+
+      // 1. Temporary 307 failover to an active open sibling sharing the same canonicalFlightKey
+      const canonicalFlightKeys = Array.from(
+        new Set(
+          depRows
+            .map((dep) =>
+              typeof dep.canonicalFlightKey === "string"
+                ? dep.canonicalFlightKey.trim()
+                : ""
+            )
+            .filter((key) => key.length > 0)
+        )
+      )
+
+      if (canonicalFlightKeys.length > 0) {
+        const siblingRows = await db
+          .select({
+            packageId: schema.groupPackages.id,
+            slug: schema.groupPackages.slug,
+          })
+          .from(schema.groupDepartures)
+          .innerJoin(
+            schema.groupPackages,
+            eq(schema.groupDepartures.packageId, schema.groupPackages.id)
+          )
+          .where(
+            and(
+              eq(schema.groupPackages.isActive, true),
+              ne(schema.groupPackages.id, pkgRow.id),
+              inArray(
+                schema.groupDepartures.canonicalFlightKey,
+                canonicalFlightKeys
+              ),
+              inArray(schema.groupDepartures.status, ["open", "filling_fast"]),
+              gte(schema.groupDepartures.departureDate, todayPktIso),
+              sql`${schema.groupDepartures.totalSeats} - ${schema.groupDepartures.bookedSeats} > 0`
+            )
+          )
+          .orderBy(
+            sql`CASE WHEN ${schema.groupPackages.visibilityMode} = 'live' THEN 0 ELSE 1 END`,
+            asc(schema.groupPackages.sortOrder),
+            desc(schema.groupPackages.updatedAt)
+          )
+          .limit(1)
+
+        const exactSibling = siblingRows[0]
+        if (
+          exactSibling &&
+          typeof exactSibling.slug === "string" &&
+          exactSibling.slug.trim().length > 0 &&
+          exactSibling.packageId !== pkgRow.id &&
+          exactSibling.slug.trim().toLowerCase() !== cleanSlug
+        ) {
+          return {
+            targetPath: `/umrah-packages/${exactSibling.slug.trim()}`,
+            statusCode: 307,
+          }
+        }
+
+        // Broaden to departure-date stem candidates to fold unambiguous ":ANY:" return-flight keys
+        const targetDepartureDates = Array.from(
+          new Set(
+            depRows
+              .map((dep) =>
+                typeof dep.departureDate === "string"
+                  ? dep.departureDate.trim()
+                  : ""
+              )
+              .filter((d) => d.length > 0)
+          )
+        )
+        if (targetDepartureDates.length > 0) {
+          const candidateRows = await db
+            .select({
+              packageId: schema.groupPackages.id,
+              slug: schema.groupPackages.slug,
+              canonicalFlightKey: schema.groupDepartures.canonicalFlightKey,
+              status: schema.groupDepartures.status,
+              departureDate: schema.groupDepartures.departureDate,
+              totalSeats: schema.groupDepartures.totalSeats,
+              bookedSeats: schema.groupDepartures.bookedSeats,
+            })
+            .from(schema.groupDepartures)
+            .innerJoin(
+              schema.groupPackages,
+              eq(schema.groupDepartures.packageId, schema.groupPackages.id)
+            )
+            .where(
+              and(
+                eq(schema.groupPackages.isActive, true),
+                ne(schema.groupPackages.id, pkgRow.id),
+                inArray(
+                  schema.groupDepartures.departureDate,
+                  targetDepartureDates
+                ),
+                ne(schema.groupDepartures.status, "closed")
+              )
+            )
+            .orderBy(
+              sql`CASE WHEN ${schema.groupPackages.visibilityMode} = 'live' THEN 0 ELSE 1 END`,
+              asc(schema.groupPackages.sortOrder),
+              desc(schema.groupPackages.updatedAt)
+            )
+
+          if (Array.isArray(candidateRows) && candidateRows.length > 0) {
+            const clusterMap = buildCanonicalFlightClusterMap([
+              ...canonicalFlightKeys,
+              ...candidateRows.map((row) => row.canonicalFlightKey),
+            ])
+            const targetClusterKeys = new Set(
+              canonicalFlightKeys.map((key) => clusterMap.get(key) ?? key)
+            )
+
+            const matchedSibling = candidateRows.find((row) => {
+              const rowKey =
+                typeof row.canonicalFlightKey === "string"
+                  ? row.canonicalFlightKey.trim()
+                  : ""
+              if (!rowKey) return false
+              const rowClusterKey = clusterMap.get(rowKey) ?? rowKey
+              if (!targetClusterKeys.has(rowClusterKey)) return false
+              const remaining =
+                Number(row.totalSeats ?? 0) - Number(row.bookedSeats ?? 0)
+              return (
+                (row.status === "open" || row.status === "filling_fast") &&
+                typeof row.departureDate === "string" &&
+                row.departureDate >= todayPktIso &&
+                remaining > 0 &&
+                typeof row.slug === "string" &&
+                row.slug.trim().length > 0 &&
+                row.packageId !== pkgRow.id &&
+                row.slug.trim().toLowerCase() !== cleanSlug
+              )
+            })
+
+            if (matchedSibling) {
+              return {
+                targetPath: `/umrah-packages/${matchedSibling.slug.trim()}`,
+                statusCode: 307,
+              }
+            }
+          }
+        }
+      }
+
+      // Active sold-out packages with no active sibling stay reachable on their own page
+      if (isActivePackage) {
+        return null
+      }
+
+      // 2. Permanent 308 evergreen spoke redirect for deactivated vendor, ephemeral, or curated/manual packages (PUB-15)
+      const primaryAirportCode = depRows[0]?.airportCode ?? null
       const primaryGatewayCitySlug = inferGatewayCitySlugFromPackage(
-        depRow?.airportCode ?? null,
+        primaryAirportCode,
         pkgRow.slug
       )
 
-      return await resolveEvergreenSpokeWithMatrixCheck(
+      const targetPath = await resolveEvergreenSpokeWithMatrixCheck(
         primaryGatewayCitySlug,
         pkgRow.durationDays
       )
+      return { targetPath, statusCode: 308 }
     } catch {
       if (!isEphemeralDateHashPackageSlug(cleanSlug)) {
         return null
       }
       return await resolveFallbackRedirect()
     }
+  }
+)
+
+/**
+ * Backward-compatible wrapper returning only the redirect path string for callers
+ * expecting `Promise<string | null>`. Delegates to `resolveInactiveUmrahPackageRedirectBySlug`.
+ */
+export const getInactiveUmrahPackageRedirectBySlug = cache(
+  async (slug: string): Promise<string | null> => {
+    const resolved = await resolveInactiveUmrahPackageRedirectBySlug(slug)
+    return resolved?.targetPath ?? null
   }
 )

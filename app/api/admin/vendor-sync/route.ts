@@ -4,12 +4,27 @@ import { NextResponse } from "next/server"
 import { withTransaction } from "@/db"
 import { recordAuditLog } from "@/lib/audit-log"
 import { getAuthenticatedAdminOrNull } from "@/lib/auth-guard"
-import { ingestVendorSyncPayloadTx } from "@/lib/domain/vendor-sync"
+import {
+  buildQuarantinedSyncItemEntry,
+  ingestVendorSyncPayloadTx,
+  type QuarantinedSyncItemInput,
+} from "@/lib/domain/vendor-sync"
 import { enforceRateLimit, extractClientIp } from "@/lib/rate-limit"
 import { revalidateInventorySeoPaths } from "@/lib/seo/revalidate-public"
-import { alRamlahVendorSyncPayloadV2Schema } from "@/lib/validations/vendor-sync"
+import {
+  alRamlahVendorSyncPackageV2Schema,
+  alRamlahVendorSyncTicketV2Schema,
+  evaluatePackageQuarantineReason,
+  evaluateTicketQuarantineReason,
+  getTodayPktDateString,
+  vendorSyncEnvelopeSchema,
+  type AlRamlahVendorSyncPackageV2,
+  type AlRamlahVendorSyncPayloadV2,
+  type AlRamlahVendorSyncTicketV2,
+} from "@/lib/validations/vendor-sync"
 
 export const dynamic = "force-dynamic"
+export const maxDuration = 60
 
 const MAX_VENDOR_SYNC_BODY_BYTES = Math.floor(3.5 * 1024 * 1024) // 3.5 MB (under Vercel 4.5 MB limit)
 
@@ -176,13 +191,13 @@ export async function POST(request: Request) {
     )
   }
 
-  const parsed = alRamlahVendorSyncPayloadV2Schema.safeParse(body)
-  if (!parsed.success) {
+  const parsedEnvelope = vendorSyncEnvelopeSchema.safeParse(body)
+  if (!parsedEnvelope.success) {
     return NextResponse.json(
       {
         success: false,
         error:
-          parsed.error.issues[0]?.message ||
+          parsedEnvelope.error.issues[0]?.message ||
           "Payload does not conform to al-ramlah-vendor-sync/v2.",
       },
       { status: 400, headers: { "Cache-Control": "no-store" } }
@@ -191,7 +206,7 @@ export async function POST(request: Request) {
 
   const rateLimit = await enforceRateLimit(
     "admin:vendor-sync",
-    `${actorId ?? "bearer"}:${parsed.data.vendor}`,
+    `${actorId ?? "bearer"}:${parsedEnvelope.data.vendor}`,
     {
       max: 60,
       windowSec: 60,
@@ -213,12 +228,101 @@ export async function POST(request: Request) {
     )
   }
 
+  // Per-row Zod + domain quarantine (Spec 0063 AC-3): isolate corrupt rows
+  // without aborting healthy sibling items in the same chunk.
+  const todayPktIso = getTodayPktDateString()
+  const quarantinedAtIso = new Date().toISOString()
+  const validPackages: AlRamlahVendorSyncPackageV2[] = []
+  const validTickets: AlRamlahVendorSyncTicketV2[] = []
+  const preQuarantinedItems: QuarantinedSyncItemInput[] = []
+
+  for (const rawPkg of parsedEnvelope.data.packages) {
+    const pkgParsed = alRamlahVendorSyncPackageV2Schema.safeParse(rawPkg)
+    if (!pkgParsed.success) {
+      const issue = pkgParsed.error.issues[0]
+      const pathLabel = issue?.path?.length ? `${issue.path.join(".")}: ` : ""
+      preQuarantinedItems.push(
+        buildQuarantinedSyncItemEntry(
+          "umrah_package",
+          rawPkg,
+          `Schema validation failed: ${pathLabel}${issue?.message ?? "invalid package"}`,
+          quarantinedAtIso
+        )
+      )
+      continue
+    }
+    const quarantineReason = evaluatePackageQuarantineReason(
+      pkgParsed.data,
+      todayPktIso
+    )
+    if (quarantineReason) {
+      preQuarantinedItems.push(
+        buildQuarantinedSyncItemEntry(
+          "umrah_package",
+          pkgParsed.data,
+          quarantineReason,
+          quarantinedAtIso
+        )
+      )
+      continue
+    }
+    validPackages.push(pkgParsed.data)
+  }
+
+  for (const rawTicket of parsedEnvelope.data.tickets) {
+    const ticketParsed = alRamlahVendorSyncTicketV2Schema.safeParse(rawTicket)
+    if (!ticketParsed.success) {
+      const issue = ticketParsed.error.issues[0]
+      const pathLabel = issue?.path?.length ? `${issue.path.join(".")}: ` : ""
+      preQuarantinedItems.push(
+        buildQuarantinedSyncItemEntry(
+          "group_ticket",
+          rawTicket,
+          `Schema validation failed: ${pathLabel}${issue?.message ?? "invalid ticket"}`,
+          quarantinedAtIso
+        )
+      )
+      continue
+    }
+    const quarantineReason = evaluateTicketQuarantineReason(
+      ticketParsed.data,
+      todayPktIso
+    )
+    if (quarantineReason) {
+      preQuarantinedItems.push(
+        buildQuarantinedSyncItemEntry(
+          "group_ticket",
+          ticketParsed.data,
+          quarantineReason,
+          quarantinedAtIso
+        )
+      )
+      continue
+    }
+    validTickets.push(ticketParsed.data)
+  }
+
+  const sanitizedPayload: AlRamlahVendorSyncPayloadV2 = {
+    schemaVersion: parsedEnvelope.data.schemaVersion,
+    vendor: parsedEnvelope.data.vendor,
+    exportedAtIso: parsedEnvelope.data.exportedAtIso,
+    portalMeta: parsedEnvelope.data.portalMeta,
+    packages: validPackages,
+    tickets: validTickets,
+    calculatorCatalog: parsedEnvelope.data.calculatorCatalog,
+    reconciliation: parsedEnvelope.data.reconciliation,
+  }
+
   try {
     const summary = await withTransaction(async (tx) => {
       const ingestionSummary = await ingestVendorSyncPayloadTx(
         tx,
-        parsed.data,
-        { autoPublish }
+        sanitizedPayload,
+        {
+          autoPublish,
+          preQuarantinedItems,
+          todayPktIso,
+        }
       )
 
       await recordAuditLog(

@@ -55,12 +55,6 @@ export default async function CustomUmrahBuilderPage(): Promise<React.ReactEleme
         label: schema.visaRates.label,
         maxDays: schema.visaRates.maxDays,
         pricePkr: schema.visaRates.pricePkr,
-        priceSar: schema.visaRates.priceSar,
-        withoutMasarPriceSar: schema.visaRates.withoutMasarPriceSar,
-        withMasar10DaysSar: schema.visaRates.withMasar10DaysSar,
-        withMasar15DaysSar: schema.visaRates.withMasar15DaysSar,
-        withMasar21DaysSar: schema.visaRates.withMasar21DaysSar,
-        withMasar28DaysSar: schema.visaRates.withMasar28DaysSar,
         notes: schema.visaRates.notes,
         updatedAt: schema.visaRates.updatedAt,
       })

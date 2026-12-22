@@ -1,6 +1,12 @@
 import crypto from "node:crypto"
 import { and, eq } from "drizzle-orm"
+import {
+  parseInquirySnapshotJsonb,
+  type InquirySnapshot,
+  type InquirySnapshotFlight,
+} from "@/db/schema/jsonb-parsers"
 import { expandVendorPayloadHotelOptions } from "@/lib/domain/vendor-sync-compact"
+import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
 
 export type GroupRoomOccupancyTierKey =
   | "sharing"
@@ -160,6 +166,7 @@ export interface GroupItineraryTicketInput {
 }
 
 export interface ResolveGroupBookingItineraryInput {
+  inquirySnapshotJson?: unknown
   groupPackage?: GroupItineraryPackageInput | null
   selectedHotelOptionCode?: string | null
   selectedRoomType?: string | null
@@ -172,18 +179,24 @@ export interface ResolveGroupBookingItineraryInput {
 }
 
 export interface ResolvedGroupHotelStay {
+  leg?: number
   city: "makkah" | "madinah"
   hotelName: string
   starRating: number | null
   distanceLabel: string | null
   nights: number
   isShuttle: boolean
+  orSimilar?: boolean
+  checkInDate?: string | null
+  checkOutDate?: string | null
 }
 
 export interface ResolvedGroupFlightItinerary {
   kind: "group_package" | "group_ticket"
   airlineLabel: string | null
   departureCityLabel: string | null
+  gatewayCode?: string | null
+  arrivalAirportCode?: string | null
   batchCode: string | null
   ticketCode: string | null
   pnrCode: string | null
@@ -192,16 +205,36 @@ export interface ResolvedGroupFlightItinerary {
   returnDate: string | null
   outboundFlightNumber: string | null
   outboundTime: string | null
+  outboundArrivalTime?: string | null
+  outboundArrivesNextDay?: boolean
   returnFlightNumber: string | null
   returnTime: string | null
+  returnArrivalTime?: string | null
+  returnArrivesNextDay?: boolean
   flightScheduleSummary: string | null
   routingNote: string | null
   baggageAllowance: string | null
+  outboundBaggageKg?: number | null
+  returnBaggageKg?: number | null
   mealIncluded: boolean | null
   isRoundTrip: boolean | null
 }
 
+export type VoucherItineraryResolutionTier =
+  | "snapshot"
+  | "legacy_multi_hotel"
+  | "legacy_vendor_sync"
+  | "legacy_price_notes"
+  | "legacy_package_master"
+  | "unavailable"
+
+export const SNAPSHOT_UNAVAILABLE_MESSAGE =
+  "Itinerary snapshot unavailable — verify with operations desk"
+
 export interface ResolvedGroupBookingItinerary {
+  resolutionTier: VoucherItineraryResolutionTier
+  snapshotUnavailable: boolean
+  snapshotUnavailableMessage: string | null
   selectedOptionCode: string | null
   selectedOptionLabel: string | null
   selectedRoomType: GroupRoomOccupancyTierKey | null
@@ -210,6 +243,13 @@ export interface ResolvedGroupBookingItinerary {
   madinahHotel: ResolvedGroupHotelStay | null
   hotelsSummaryText: string | null
   stays: ResolvedGroupHotelStay[]
+  inclusions?: {
+    visa: boolean
+    transport: boolean
+    ziyarat: boolean
+    giftedInclusions: string[]
+    hotelMealPlan: "room_only" | "breakfast" | "half_board" | "full_board"
+  } | null
   flight: ResolvedGroupFlightItinerary | null
 }
 
@@ -307,7 +347,7 @@ export function parseHotelsFromCustomerPriceNotes(
   return null
 }
 
-function buildResolvedHotelsFromPackage(
+function buildResolvedHotelsFromLegacyPackage(
   groupPackage: GroupItineraryPackageInput,
   selectedHotelOptionCode: string | null,
   customerPriceNotes: string | null | undefined,
@@ -317,6 +357,9 @@ function buildResolvedHotelsFromPackage(
   madinahHotel: ResolvedGroupHotelStay | null
   selectedOptionLabel: string | null
   matchedOption: boolean
+  resolutionTier: VoucherItineraryResolutionTier
+  snapshotUnavailable: boolean
+  snapshotUnavailableMessage: string | null
 } {
   const packageId = cleanTextOrNull(groupPackage.id)
   const targetCode = cleanTextOrNull(selectedHotelOptionCode)
@@ -330,7 +373,7 @@ function buildResolvedHotelsFromPackage(
     Math.round(groupPackage.madinahNights ?? 0)
   )
 
-  // Tier 1: Look up selectedHotelOptionCode inside groupPackage.multiHotelOptions
+  // Tier 1 (Legacy pre-0014): Look up selectedHotelOptionCode inside groupPackage.multiHotelOptions
   const multiOpts = groupPackage.multiHotelOptions ?? []
   if (targetCodeLower && multiOpts.length > 0) {
     const matchedIdx = multiOpts.findIndex((opt, idx) => {
@@ -402,11 +445,14 @@ function buildResolvedHotelsFromPackage(
         madinahHotel,
         selectedOptionLabel: cleanTextOrNull(opt.label),
         matchedOption: true,
+        resolutionTier: "legacy_multi_hotel",
+        snapshotUnavailable: false,
+        snapshotUnavailableMessage: null,
       }
     }
   }
 
-  // Tier 2: Look up selectedHotelOptionCode inside vendor_sync_items payloads (sanitized: zero net costs/vendor refs)
+  // Tier 2 (Legacy pre-0014): Look up selectedHotelOptionCode inside vendor_sync_items payloads (sanitized)
   if (targetCodeLower && vendorSyncPayloads && vendorSyncPayloads.length > 0) {
     for (const payload of vendorSyncPayloads) {
       const expanded = expandVendorPayloadHotelOptions(payload)
@@ -468,13 +514,16 @@ function buildResolvedHotelsFromPackage(
               : null,
             selectedOptionLabel: cleanTextOrNull(opt.title),
             matchedOption: true,
+            resolutionTier: "legacy_vendor_sync",
+            snapshotUnavailable: false,
+            snapshotUnavailableMessage: null,
           }
         }
       }
     }
   }
 
-  // Tier 3: Parse customerPriceNotes hotel snapshot (`[Option OPT-XXXX: Makkah & Madinah]` or `[Label (Makkah / Madinah)]`)
+  // Tier 3 (Legacy pre-0014): Parse customerPriceNotes hotel snapshot
   const parsedNotes = parseHotelsFromCustomerPriceNotes(customerPriceNotes)
   if (parsedNotes?.makkahHotelName) {
     return {
@@ -498,21 +547,38 @@ function buildResolvedHotelsFromPackage(
         : null,
       selectedOptionLabel: parsedNotes.optionLabel,
       matchedOption: true,
+      resolutionTier: "legacy_price_notes",
+      snapshotUnavailable: false,
+      snapshotUnavailableMessage: null,
     }
   }
 
-  // Tier 4: Fallback to package master hotels / immutable name snapshots
-  const fallbackMakkahName =
-    cleanTextOrNull(groupPackage.makkahHotel?.name) ??
-    cleanTextOrNull(groupPackage.makkahHotelNameSnapshot)
-  const fallbackMadinahName =
-    cleanTextOrNull(groupPackage.madinahHotel?.name) ??
-    cleanTextOrNull(groupPackage.madinahHotelNameSnapshot)
+  // Spec 0062 AC-4: Tier 4 silent lead master hotel substitution is HARD-DELETED.
+  // When an explicit selectedHotelOptionCode cannot be resolved across Tiers 0-3, fail closed.
+  if (targetCodeLower) {
+    return {
+      makkahHotel: null,
+      madinahHotel: null,
+      selectedOptionLabel: null,
+      matchedOption: false,
+      resolutionTier: "unavailable",
+      snapshotUnavailable: true,
+      snapshotUnavailableMessage: SNAPSHOT_UNAVAILABLE_MESSAGE,
+    }
+  }
 
-  const fallbackMakkah: ResolvedGroupHotelStay | null = fallbackMakkahName
+  // Non-option single-hotel legacy package fixtures (no selectedHotelOptionCode recorded)
+  const legacyMakkahName =
+    cleanTextOrNull(groupPackage.makkahHotelNameSnapshot) ??
+    cleanTextOrNull(groupPackage.makkahHotel?.name)
+  const legacyMadinahName =
+    cleanTextOrNull(groupPackage.madinahHotelNameSnapshot) ??
+    cleanTextOrNull(groupPackage.madinahHotel?.name)
+
+  const legacyMakkah: ResolvedGroupHotelStay | null = legacyMakkahName
     ? {
         city: "makkah",
-        hotelName: fallbackMakkahName,
+        hotelName: legacyMakkahName,
         starRating:
           groupPackage.makkahHotel?.starRating ??
           groupPackage.makkahStars ??
@@ -532,10 +598,10 @@ function buildResolvedHotelsFromPackage(
       }
     : null
 
-  const fallbackMadinah: ResolvedGroupHotelStay | null = fallbackMadinahName
+  const legacyMadinah: ResolvedGroupHotelStay | null = legacyMadinahName
     ? {
         city: "madinah",
-        hotelName: fallbackMadinahName,
+        hotelName: legacyMadinahName,
         starRating:
           groupPackage.madinahHotel?.starRating ??
           groupPackage.madinahStars ??
@@ -556,11 +622,88 @@ function buildResolvedHotelsFromPackage(
     : null
 
   return {
-    makkahHotel: fallbackMakkah,
-    madinahHotel: fallbackMadinah,
+    makkahHotel: legacyMakkah,
+    madinahHotel: legacyMadinah,
     selectedOptionLabel: null,
     matchedOption: false,
+    resolutionTier:
+      legacyMakkah || legacyMadinah ? "legacy_package_master" : "unavailable",
+    snapshotUnavailable: false,
+    snapshotUnavailableMessage: null,
   }
+}
+
+function buildFlightFromSnapshot(
+  snapshot: InquirySnapshot,
+  flight: InquirySnapshotFlight
+): ResolvedGroupFlightItinerary {
+  const airlineName = cleanTextOrNull(flight.airlineName)
+  const airlineIata = cleanTextOrNull(flight.airlineIata)
+  const airlineLabel = airlineName
+    ? airlineIata
+      ? `${airlineName} (${airlineIata})`
+      : airlineName
+    : airlineIata
+  const maskedBatch = flight.batchCode
+    ? maskPublicVendorCode(flight.batchCode) || null
+    : null
+  const isTicket = snapshot.bookingKind === "group_ticket"
+  const gatewayCode = cleanTextOrNull(flight.gatewayCode)
+  const arrivalAirportCode = cleanTextOrNull(flight.arrivalAirportCode)
+  const sector =
+    isTicket && gatewayCode && arrivalAirportCode
+      ? flight.returnDate || flight.returnFlightNumber
+        ? `${gatewayCode}-${arrivalAirportCode}-${gatewayCode}`
+        : `${gatewayCode}-${arrivalAirportCode}`
+      : null
+
+  return {
+    kind: isTicket ? "group_ticket" : "group_package",
+    airlineLabel,
+    departureCityLabel: gatewayCode,
+    gatewayCode,
+    arrivalAirportCode,
+    batchCode: maskedBatch,
+    ticketCode: isTicket ? maskedBatch : null,
+    pnrCode: null,
+    sector,
+    departureDate: cleanTextOrNull(flight.outboundDate),
+    returnDate: cleanTextOrNull(flight.returnDate),
+    outboundFlightNumber: cleanTextOrNull(flight.outboundFlightNumber),
+    outboundTime: cleanTextOrNull(flight.outboundTime),
+    outboundArrivalTime: cleanTextOrNull(flight.outboundArrivalTime),
+    outboundArrivesNextDay: Boolean(flight.outboundArrivesNextDay),
+    returnFlightNumber: cleanTextOrNull(flight.returnFlightNumber),
+    returnTime: cleanTextOrNull(flight.returnTime),
+    returnArrivalTime: cleanTextOrNull(flight.returnArrivalTime),
+    returnArrivesNextDay: Boolean(flight.returnArrivesNextDay),
+    flightScheduleSummary: null,
+    routingNote: null,
+    baggageAllowance: cleanTextOrNull(flight.baggageAllowance),
+    outboundBaggageKg:
+      typeof flight.outboundBaggageKg === "number"
+        ? flight.outboundBaggageKg
+        : null,
+    returnBaggageKg:
+      typeof flight.returnBaggageKg === "number" ? flight.returnBaggageKg : null,
+    mealIncluded:
+      typeof flight.mealIncluded === "boolean" ? flight.mealIncluded : null,
+    isRoundTrip: Boolean(flight.returnDate || flight.returnFlightNumber),
+  }
+}
+
+function resolveHotelsSummaryText(
+  stays: ReadonlyArray<ResolvedGroupHotelStay>
+): string | null {
+  if (stays.length === 0) return null
+  return stays
+    .map(
+      (s) =>
+        `${s.city === "makkah" ? "Makkah" : "Madinah"}: ${s.hotelName}${
+          s.orSimilar ? " (or similar)" : ""
+        }${s.nights > 0 ? ` (${s.nights}N)` : ""}`
+    )
+    .join(" · ")
 }
 
 function buildResolvedFlightItinerary(
@@ -578,12 +721,15 @@ function buildResolvedFlightItinerary(
       ? `${departureCity.cityName}${departureCity.airportCode ? ` (${departureCity.airportCode})` : ""}`
       : null
 
+    const maskedTicketCode = groupTicket.ticketCode
+      ? maskPublicVendorCode(groupTicket.ticketCode) || null
+      : null
     return {
       kind: "group_ticket",
       airlineLabel: airlineName,
       departureCityLabel: depCityLabel,
-      batchCode: cleanTextOrNull(groupTicket.ticketCode),
-      ticketCode: cleanTextOrNull(groupTicket.ticketCode),
+      batchCode: maskedTicketCode,
+      ticketCode: maskedTicketCode,
       pnrCode: cleanTextOrNull(groupTicket.pnrCode),
       sector: cleanTextOrNull(groupTicket.sector),
       departureDate: cleanTextOrNull(groupTicket.outboundDate),
@@ -628,7 +774,9 @@ function buildResolvedFlightItinerary(
       kind: "group_package",
       airlineLabel,
       departureCityLabel,
-      batchCode: cleanTextOrNull(groupDeparture?.batchCode),
+      batchCode: groupDeparture?.batchCode
+        ? maskPublicVendorCode(groupDeparture.batchCode) || null
+        : null,
       ticketCode: null,
       pnrCode: null,
       sector: null,
@@ -652,29 +800,101 @@ function buildResolvedFlightItinerary(
 }
 
 /**
- * Pure synchronous resolver turning `group_booking` and `group_ticket` relations +
- * snapshotted metadata into customer-safe Makkah/Madinah stays and flight summaries (`CONST-SEO-03`).
+ * Pure synchronous resolver turning `inquiry_snapshot_json` (`Tier 0` authoritative)
+ * or legacy `group_booking` / `group_ticket` relations into customer-safe Makkah/Madinah
+ * stays (preserving 3-leg split stays) and flight summaries (`CONST-SEO-03`, `Spec 0062 AC-4`).
+ *
+ * Tier 4 silent lead master hotel substitution is hard-deleted when an explicit
+ * `selectedHotelOptionCode` fails to match Tiers 0-3 (failing closed with `snapshotUnavailable: true`).
  */
 export function resolveGroupBookingItinerary(
   input: ResolveGroupBookingItineraryInput
 ): ResolvedGroupBookingItinerary {
-  const selectedRoomType = normalizeGroupRoomTier(input.selectedRoomType)
-  const selectedRoomTierLabel = formatRoomTierLabel(selectedRoomType)
   const selectedOptionCode = cleanTextOrNull(input.selectedHotelOptionCode)
 
+  // Tier 0 (Authoritative): Immutable write-once inquiry_snapshot_json completely bypasses live tables & notes
+  const snapshot = parseInquirySnapshotJsonb(input.inquirySnapshotJson)
+  if (snapshot) {
+    const selectedRoomType =
+      normalizeGroupRoomTier(snapshot.pricing.selectedRoomType) ??
+      normalizeGroupRoomTier(input.selectedRoomType)
+    const selectedRoomTierLabel = formatRoomTierLabel(selectedRoomType)
+
+    const stays: ResolvedGroupHotelStay[] = [...(snapshot.hotels?.stays ?? [])]
+      .sort((a, b) => a.leg - b.leg)
+      .map((leg) => ({
+        leg: leg.leg,
+        city: leg.city,
+        hotelName: leg.name,
+        starRating:
+          typeof leg.stars === "number" && leg.stars >= 1 && leg.stars <= 5
+            ? Math.round(leg.stars)
+            : null,
+        distanceLabel: formatItineraryDistanceLabel(
+          leg.distanceMeters,
+          leg.isShuttle,
+          null
+        ),
+        nights: Math.max(0, Math.round(leg.nights)),
+        isShuttle: Boolean(leg.isShuttle),
+        orSimilar: Boolean(leg.orSimilar),
+        checkInDate: leg.checkInDate ?? null,
+        checkOutDate: leg.checkOutDate ?? null,
+      }))
+
+    const makkahHotel = stays.find((s) => s.city === "makkah") ?? null
+    const madinahHotel = stays.find((s) => s.city === "madinah") ?? null
+    const selectedOptionLabel =
+      stays.length > 0 ? stays.map((s) => s.hotelName).join(" & ") : null
+
+    return {
+      resolutionTier: "snapshot",
+      snapshotUnavailable: false,
+      snapshotUnavailableMessage: null,
+      selectedOptionCode,
+      selectedOptionLabel,
+      selectedRoomType,
+      selectedRoomTierLabel,
+      makkahHotel,
+      madinahHotel,
+      hotelsSummaryText: resolveHotelsSummaryText(stays),
+      stays,
+      inclusions: snapshot.hotels?.inclusions ?? null,
+      flight: snapshot.flight
+        ? buildFlightFromSnapshot(snapshot, snapshot.flight)
+        : null,
+    }
+  }
+
+  const selectedRoomType = normalizeGroupRoomTier(input.selectedRoomType)
+  const selectedRoomTierLabel = formatRoomTierLabel(selectedRoomType)
+
   const hotelsResult = input.groupPackage
-    ? buildResolvedHotelsFromPackage(
+    ? buildResolvedHotelsFromLegacyPackage(
         input.groupPackage,
         selectedOptionCode,
         input.customerPriceNotes,
         input.vendorSyncPayloads
       )
-    : {
-        makkahHotel: null,
-        madinahHotel: null,
-        selectedOptionLabel: null,
-        matchedOption: false,
-      }
+    : selectedOptionCode
+      ? {
+          makkahHotel: null,
+          madinahHotel: null,
+          selectedOptionLabel: null,
+          matchedOption: false,
+          resolutionTier: "unavailable" as const,
+          snapshotUnavailable: true,
+          snapshotUnavailableMessage: SNAPSHOT_UNAVAILABLE_MESSAGE,
+        }
+      : {
+          makkahHotel: null,
+          madinahHotel: null,
+          selectedOptionLabel: null,
+          matchedOption: false,
+          resolutionTier: "unavailable" as const,
+          snapshotUnavailable: false,
+          snapshotUnavailableMessage: null,
+        }
 
   const stays: ResolvedGroupHotelStay[] = []
   if (hotelsResult.makkahHotel) {
@@ -684,38 +904,36 @@ export function resolveGroupBookingItinerary(
     stays.push(hotelsResult.madinahHotel)
   }
 
-  const hotelsSummaryText =
-    stays.length > 0
-      ? stays
-          .map(
-            (s) =>
-              `${s.city === "makkah" ? "Makkah" : "Madinah"}: ${s.hotelName}${
-                s.nights > 0 ? ` (${s.nights}N)` : ""
-              }`
-          )
-          .join(" · ")
-      : null
-
   return {
+    resolutionTier: hotelsResult.resolutionTier,
+    snapshotUnavailable: hotelsResult.snapshotUnavailable,
+    snapshotUnavailableMessage: hotelsResult.snapshotUnavailableMessage,
     selectedOptionCode,
     selectedOptionLabel: hotelsResult.selectedOptionLabel,
     selectedRoomType,
     selectedRoomTierLabel,
     makkahHotel: hotelsResult.makkahHotel,
     madinahHotel: hotelsResult.madinahHotel,
-    hotelsSummaryText,
+    hotelsSummaryText: resolveHotelsSummaryText(stays),
     stays,
+    inclusions: null,
     flight: buildResolvedFlightItinerary(input),
   }
 }
 
 /**
- * Async companion that queries published `vendor_sync_items` ONLY when `groupPackage.id`
- * and `selectedHotelOptionCode` exist and no match was found in `multiHotelOptions`.
+ * Async companion that returns `Tier 0` (`inquiry_snapshot_json`) immediately without
+ * querying live `vendor_sync_items`, and only falls back to querying published
+ * `vendor_sync_items` for legacy pre-`0014` rows lacking both a snapshot and a Tier 1 match.
  */
 export async function resolveGroupBookingItineraryWithSync(
   input: ResolveGroupBookingItineraryInput
 ): Promise<ResolvedGroupBookingItinerary> {
+  // Tier 0 short-circuit: never touch live vendor_sync_items when an immutable snapshot exists
+  if (parseInquirySnapshotJsonb(input.inquirySnapshotJson) !== null) {
+    return resolveGroupBookingItinerary(input)
+  }
+
   const initial = resolveGroupBookingItinerary(input)
   const packageId = cleanTextOrNull(input.groupPackage?.id)
   const optionCode = cleanTextOrNull(input.selectedHotelOptionCode)

@@ -221,6 +221,7 @@ function createFakeTransport(
       payload: emptyPayload("jinnah"),
       pagination: { page, totalPages: 1, totalItems: 0 },
     }),
+    fetchRahimiaSummary: async () => emptyPayload("rahimia"),
     ...overrides,
   }
 }
@@ -298,6 +299,7 @@ describe("Spec 0044: Canonical Anti-Burst Two-Phase Drip Vendor Sync Runner", ()
     expect(logs.join("\n")).toContain("saer")
     expect(logs.join("\n")).toContain("tfc")
     expect(logs.join("\n")).toContain("jinnah")
+    expect(logs.join("\n")).toContain("rahimia")
     expect(logs.join("\n")).toContain("Jinnah Cursor")
     expect(transportSpy).not.toHaveBeenCalled()
     expect(fetchSpy).not.toHaveBeenCalled()
@@ -583,7 +585,7 @@ describe("Spec 0044: Canonical Anti-Burst Two-Phase Drip Vendor Sync Runner", ()
       "oman_one_way",
       "uk_one_way",
     ])
-    expect(upskyStep1.nextCategoryIndex).toBe(5)
+    expect(upskyStep1.nextCategoryIndex).toBe(0)
     expect(upskyStep1.shouldFetchHotelRates).toBe(true)
 
     const upskyStep2 = planUpskySecondaryWork({
@@ -596,8 +598,8 @@ describe("Spec 0044: Canonical Anti-Burst Two-Phase Drip Vendor Sync Runner", ()
       tabsPerCycle: 2,
       hotelRatesTtlHours: 12,
     })
-    expect(upskyStep2.selectedCategories).toEqual(["bahrain_one_way", "umrah"])
-    expect(upskyStep2.nextCategoryIndex).toBe(1)
+    expect(upskyStep2.selectedCategories).toEqual(["umrah", "ksa_one_way"])
+    expect(upskyStep2.nextCategoryIndex).toBe(2)
 
     const mergedUpskyTickets = mergeUpskyCategoryTickets(
       [makeTicket("upk-tkt-1", "ksa_one_way")],

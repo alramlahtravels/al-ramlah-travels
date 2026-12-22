@@ -3,40 +3,60 @@
 import * as React from "react"
 import { useRouter } from "next/navigation"
 import {
+  Activity,
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Clock,
+  Eye,
   FileJson,
   Inbox,
   Loader2,
+  PauseCircle,
+  PlayCircle,
   RefreshCw,
   Search,
   Server,
   ShieldAlert,
+  ShieldX,
+  SlidersHorizontal,
+  Star,
   Terminal,
   Trash2,
   Upload,
   X,
 } from "lucide-react"
 import {
+  loadQuarantinedVendorSyncItemsPageAction,
   queryStagedVendorSyncItemsAction,
+  type QuarantinedVendorSyncItemDto,
+  type QuarantinedVendorSyncPageResult,
   type StagedVendorSyncItemSummary,
   type StudioPaginationMeta,
+  type StudioSyncAlertDto,
+  type StudioSyncControlPlaneDto,
+  type VendorSyncRunSummaryDto,
+  type VendorSyncSettingsDto,
 } from "@/app/actions/studio-queries"
 import {
   curateAndPublishStagedFlightGroupAction,
   dismissVendorSyncItemsAction,
+  getFlightGroupHotelOptionsAction,
   importVendorSyncPayloadAction,
   publishStagedGroupTicketsAction,
+  toggleSupplierSyncFlagsAction,
   updateSupplierMarkupAndRecalculateAction,
+  updateVendorSyncSettingsAction,
 } from "@/app/actions/vendor-sync"
 import {
   Alert,
   AlertAction,
   AlertDescription,
+  AlertTitle,
 } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -58,6 +78,15 @@ import {
 import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet"
+import { Switch } from "@/components/ui/switch"
+import {
   Table,
   TableBody,
   TableCell,
@@ -65,8 +94,15 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
+import type { VendorAdapter } from "@/db/schema/suppliers"
+import {
+  VENDOR_BY_ADAPTER,
+  supportsSupplierCommission,
+} from "@/lib/domain/vendor-registry"
+import type { AlRamlahVendorSyncHotelOptionV2 } from "@/lib/validations/vendor-sync"
 import { cn } from "@/lib/utils"
 
 export interface VendorSyncItemRecord {
@@ -88,12 +124,7 @@ export interface VendorSyncItemRecord {
     name: string
     slug: string
     codePrefix: string
-    vendorAdapter:
-      | "manual"
-      | "upsky_mcp"
-      | "saer_mcp"
-      | "tfc_mcp"
-      | "jinnah_mcp"
+    vendorAdapter: VendorAdapter
     umrahMarkupMode: "fixed_pkr" | "percent"
     umrahMarkupValue: number
     ticketMarkupMode: "fixed_pkr" | "percent"
@@ -106,12 +137,7 @@ export interface SupplierStudioSummary {
   name: string
   slug: string
   codePrefix: string
-  vendorAdapter:
-    | "manual"
-    | "upsky_mcp"
-    | "saer_mcp"
-    | "tfc_mcp"
-    | "jinnah_mcp"
+  vendorAdapter: VendorAdapter
   umrahMarkupMode: "fixed_pkr" | "percent"
   umrahMarkupValue: number
   ticketMarkupMode: "fixed_pkr" | "percent"
@@ -119,6 +145,8 @@ export interface SupplierStudioSummary {
   commissionDeductionPkr?: number
   upskyCommissionDeductionPkr?: number
   autoUpdatePublishedOnSync: boolean
+  autoPublishNewItems?: boolean
+  isActive?: boolean
   liveFlightsCount: number
   totalFlightsCount: number
   liveTicketsCount: number
@@ -133,6 +161,8 @@ export interface VendorSyncInboxClientProps {
   initialItems?: VendorSyncItemRecord[]
   initialStagedItems?: StagedVendorSyncItemSummary[]
   initialStagedPagination?: StudioPaginationMeta
+  syncControlPlane?: StudioSyncControlPlaneDto | null
+  initialQuarantinedPage?: QuarantinedVendorSyncPageResult | null
   isSuperAdmin: boolean
 }
 
@@ -149,15 +179,1373 @@ interface SupplierDraftState {
 }
 
 const STAGED_QUEUE_PAGE_SIZE = 50
+const QUARANTINED_PAGE_SIZE = 20
+
+const RUN_STATUS_STYLES: Record<string, string> = {
+  succeeded:
+    "border-status-success-border bg-status-success-bg text-status-success",
+  running: "border-status-info-border bg-status-info-bg text-status-info",
+  partial:
+    "border-status-warning-border bg-status-warning-bg text-status-warning",
+  cooldown:
+    "border-status-warning-border bg-status-warning-bg text-status-warning",
+  drop_breaker:
+    "border-status-danger-border bg-status-danger-bg text-status-danger",
+  failed:
+    "border-status-danger-border bg-status-danger-bg text-status-danger",
+}
+
+const ALERT_KIND_LABELS: Record<StudioSyncAlertDto["kind"], string> = {
+  cooldown: "Cooldown",
+  drop_breaker: "Drop Breaker",
+  failed: "Failed Run",
+}
+
+function formatRunStatusLabel(status: string): string {
+  switch (status) {
+    case "drop_breaker":
+      return "Drop Breaker"
+    case "succeeded":
+      return "Succeeded"
+    case "partial":
+      return "Partial"
+    case "cooldown":
+      return "Cooldown"
+    case "running":
+      return "Running"
+    case "failed":
+      return "Failed"
+    default:
+      return status
+  }
+}
+
+function formatNetPkrOrDash(val: number | null | undefined): string {
+  if (typeof val !== "number" || !Number.isFinite(val) || val <= 0) return "—"
+  return `PKR ${Math.round(val).toLocaleString("en-PK")}`
+}
+
+function formatHotelDistanceChip(hotel: {
+  distanceMeters: number | null
+  isShuttle: boolean
+  road?: string | null
+}): string {
+  if (hotel.isShuttle) {
+    return hotel.distanceMeters !== null
+      ? `Shuttle (${hotel.distanceMeters} m)`
+      : "Shuttle"
+  }
+  if (hotel.distanceMeters !== null) {
+    return `${hotel.distanceMeters.toLocaleString("en-PK")} m`
+  }
+  return hotel.road?.trim() || "Distance TBA"
+}
+
+function GlobalSyncControlPlaneCard({
+  controlPlane,
+  onSettingsUpdated,
+}: {
+  controlPlane: StudioSyncControlPlaneDto
+  onSettingsUpdated: (next: VendorSyncSettingsDto) => void
+}) {
+  const router = useRouter()
+  const [settings, setSettings] = React.useState<VendorSyncSettingsDto>(
+    controlPlane.settings
+  )
+  const [prevPropSettings, setPrevPropSettings] = React.useState(
+    controlPlane.settings
+  )
+  if (prevPropSettings !== controlPlane.settings) {
+    setPrevPropSettings(controlPlane.settings)
+    setSettings(controlPlane.settings)
+  }
+
+  const [globalEnabled, setGlobalEnabled] = React.useState(
+    controlPlane.settings.globalEnabled
+  )
+  const [windowStartPkt, setWindowStartPkt] = React.useState(
+    controlPlane.settings.windowStartPkt
+  )
+  const [windowEndPkt, setWindowEndPkt] = React.useState(
+    controlPlane.settings.windowEndPkt
+  )
+  const [cadenceMinutes, setCadenceMinutes] = React.useState(
+    String(controlPlane.settings.cadenceMinutes)
+  )
+  const [dropBreakerRatio, setDropBreakerRatio] = React.useState(
+    String(controlPlane.settings.dropBreakerRatio)
+  )
+  const [dropBreakerConfirmations, setDropBreakerConfirmations] =
+    React.useState(String(controlPlane.settings.dropBreakerConfirmations))
+  const [isSaving, setIsSaving] = React.useState(false)
+  const [isTogglingQuick, setIsTogglingQuick] = React.useState(false)
+
+  const [prevSyncedId, setPrevSyncedId] = React.useState(
+    controlPlane.settings.updatedAt
+  )
+  if (prevSyncedId !== controlPlane.settings.updatedAt) {
+    setPrevSyncedId(controlPlane.settings.updatedAt)
+    setGlobalEnabled(controlPlane.settings.globalEnabled)
+    setWindowStartPkt(controlPlane.settings.windowStartPkt)
+    setWindowEndPkt(controlPlane.settings.windowEndPkt)
+    setCadenceMinutes(String(controlPlane.settings.cadenceMinutes))
+    setDropBreakerRatio(String(controlPlane.settings.dropBreakerRatio))
+    setDropBreakerConfirmations(
+      String(controlPlane.settings.dropBreakerConfirmations)
+    )
+  }
+
+  async function persistSettings(nextPayload: {
+    globalEnabled: boolean
+    windowStartPkt: string
+    windowEndPkt: string
+    cadenceMinutes: number
+    dropBreakerRatio: number
+    dropBreakerConfirmations: number
+  }) {
+    const res = await updateVendorSyncSettingsAction(nextPayload)
+    if (!res.success) {
+      toast.add({
+        title: "Failed to update sync policy",
+        description: res.error,
+        type: "error",
+      })
+      return false
+    }
+    setSettings(res.settings)
+    setGlobalEnabled(res.settings.globalEnabled)
+    setWindowStartPkt(res.settings.windowStartPkt)
+    setWindowEndPkt(res.settings.windowEndPkt)
+    setCadenceMinutes(String(res.settings.cadenceMinutes))
+    setDropBreakerRatio(String(res.settings.dropBreakerRatio))
+    setDropBreakerConfirmations(String(res.settings.dropBreakerConfirmations))
+    onSettingsUpdated(res.settings)
+    toast.add({
+      title: res.settings.globalEnabled
+        ? "Global drip sync policy saved (Enabled)"
+        : "Global drip sync policy saved (Paused)",
+      description: `Window ${res.settings.windowStartPkt}–${res.settings.windowEndPkt} PKT · Every ${res.settings.cadenceMinutes}m`,
+      type: "success",
+    })
+    router.refresh()
+    return true
+  }
+
+  async function handleQuickToggle() {
+    setIsTogglingQuick(true)
+    try {
+      await persistSettings({
+        globalEnabled: !settings.globalEnabled,
+        windowStartPkt: settings.windowStartPkt,
+        windowEndPkt: settings.windowEndPkt,
+        cadenceMinutes: settings.cadenceMinutes,
+        dropBreakerRatio: settings.dropBreakerRatio,
+        dropBreakerConfirmations: settings.dropBreakerConfirmations,
+      })
+    } finally {
+      setIsTogglingQuick(false)
+    }
+  }
+
+  async function handleSavePolicy(e: React.FormEvent) {
+    e.preventDefault()
+    const parsedCadence = Number.parseInt(cadenceMinutes, 10)
+    const parsedRatio = Number.parseFloat(dropBreakerRatio)
+    const parsedConfirmations = Number.parseInt(dropBreakerConfirmations, 10)
+
+    if (
+      !Number.isFinite(parsedCadence) ||
+      parsedCadence < 15 ||
+      parsedCadence > 720
+    ) {
+      toast.add({
+        title: "Invalid cadence",
+        description: "Cadence minutes must be between 15 and 720.",
+        type: "error",
+      })
+      return
+    }
+    if (
+      !Number.isFinite(parsedRatio) ||
+      parsedRatio <= 0 ||
+      parsedRatio > 1
+    ) {
+      toast.add({
+        title: "Invalid drop-breaker ratio",
+        description: "Ratio must be greater than 0 and at most 1.00.",
+        type: "error",
+      })
+      return
+    }
+    if (
+      !Number.isFinite(parsedConfirmations) ||
+      parsedConfirmations < 1 ||
+      parsedConfirmations > 5
+    ) {
+      toast.add({
+        title: "Invalid confirmations count",
+        description: "Confirmations must be between 1 and 5.",
+        type: "error",
+      })
+      return
+    }
+
+    setIsSaving(true)
+    try {
+      await persistSettings({
+        globalEnabled,
+        windowStartPkt: windowStartPkt.trim(),
+        windowEndPkt: windowEndPkt.trim(),
+        cadenceMinutes: parsedCadence,
+        dropBreakerRatio: parsedRatio,
+        dropBreakerConfirmations: parsedConfirmations,
+      })
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  const recentRuns: VendorSyncRunSummaryDto[] = controlPlane.recentRuns
+
+  return (
+    <section
+      aria-label="Global Drip Sync Control Plane"
+      className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-2xs"
+    >
+      {/* Header Row */}
+      <div className="flex flex-col gap-3 border-b border-border/80 pb-3.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <SlidersHorizontal
+              className="size-4 text-gold-text"
+              aria-hidden="true"
+            />
+            <h2 className="font-heading text-sm font-bold text-foreground sm:text-base">
+              Global Drip Sync Control Plane
+            </h2>
+            <Badge
+              variant="outline"
+              className={cn(
+                "text-[11px] font-semibold",
+                settings.globalEnabled
+                  ? "border-status-success-border bg-status-success-bg text-status-success"
+                  : "border-status-warning-border bg-status-warning-bg text-status-warning"
+              )}
+            >
+              {settings.globalEnabled ? "Global Sync Enabled" : "Global Sync Paused"}
+            </Badge>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Controls the single-runner anti-burst drip sync schedule across all
+            active non-manual suppliers. Policy changes take effect on the next
+            runner config fetch.
+          </p>
+        </div>
+
+        <Button
+          type="button"
+          size="sm"
+          variant={settings.globalEnabled ? "outline" : "default"}
+          disabled={isTogglingQuick || isSaving}
+          onClick={() => void handleQuickToggle()}
+          className={cn(
+            "shrink-0 cursor-pointer gap-1.5 text-xs font-semibold",
+            settings.globalEnabled
+              ? "border-status-warning-border text-status-warning hover:bg-status-warning-bg"
+              : "bg-primary text-primary-foreground hover:bg-primary/90"
+          )}
+        >
+          {isTogglingQuick ? (
+            <Loader2
+              className="size-3.5 animate-spin motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+          ) : settings.globalEnabled ? (
+            <PauseCircle className="size-3.5" aria-hidden="true" />
+          ) : (
+            <PlayCircle className="size-3.5 text-gold" aria-hidden="true" />
+          )}
+          <span>
+            {settings.globalEnabled ? "Pause Global Sync" : "Resume Global Sync"}
+          </span>
+        </Button>
+      </div>
+
+      {/* Active Alerts Banner */}
+      {controlPlane.activeAlerts.length > 0 && (
+        <Alert
+          variant="destructive"
+          className="border-status-danger-border bg-status-danger-bg text-status-danger"
+        >
+          <AlertTriangle
+            className="size-4 shrink-0 text-status-danger"
+            aria-hidden="true"
+          />
+          <AlertTitle className="text-xs font-bold text-status-danger">
+            {controlPlane.activeAlerts.length} Active Vendor Sync Alert
+            {controlPlane.activeAlerts.length === 1 ? "" : "s"}
+          </AlertTitle>
+          <AlertDescription className="mt-1.5 flex flex-col gap-1.5 text-xs text-status-danger">
+            {controlPlane.activeAlerts.map((alert) => (
+              <div
+                key={`${alert.supplierId}-${alert.kind}`}
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                <Badge
+                  variant="outline"
+                  className="border-status-danger-border bg-card font-mono text-[10px] font-bold text-status-danger"
+                >
+                  {ALERT_KIND_LABELS[alert.kind]}
+                </Badge>
+                <span className="font-semibold">{alert.supplierName}:</span>
+                <span>{alert.message}</span>
+                {alert.untilIso && (
+                  <span className="inline-flex items-center gap-1 text-[11px]">
+                    <Clock className="size-3" aria-hidden="true" />
+                    <span>Until</span>
+                    <span className="font-mono tabular-nums">
+                      {formatPktTimestamp(alert.untilIso)}
+                    </span>
+                    <span>PKT</span>
+                  </span>
+                )}
+              </div>
+            ))}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {/* Editable Policy Form */}
+      <form
+        onSubmit={(e) => void handleSavePolicy(e)}
+        className="grid grid-cols-1 gap-3 rounded-lg border border-border/80 bg-secondary/40 p-4 sm:grid-cols-2 lg:grid-cols-6"
+      >
+        <div className="flex items-center justify-between gap-2 py-1 sm:col-span-2 lg:col-span-2">
+          <div className="min-w-0">
+            <Label
+              htmlFor="sync-global-enabled"
+              className="cursor-pointer text-xs font-semibold text-foreground"
+            >
+              Global Enabled
+            </Label>
+            <p className="text-[11px] text-muted-foreground">
+              Allow scheduled runner execution
+            </p>
+          </div>
+          <Switch
+            id="sync-global-enabled"
+            checked={globalEnabled}
+            onCheckedChange={setGlobalEnabled}
+          />
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <Label
+            htmlFor="sync-window-start"
+            className="text-xs font-semibold text-foreground"
+          >
+            Window Start (PKT)
+          </Label>
+          <Input
+            id="sync-window-start"
+            type="time"
+            value={windowStartPkt}
+            onChange={(e) => setWindowStartPkt(e.target.value)}
+            className="h-9 bg-card font-mono text-xs tabular-nums"
+            required
+          />
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <Label
+            htmlFor="sync-window-end"
+            className="text-xs font-semibold text-foreground"
+          >
+            Window End (PKT)
+          </Label>
+          <Input
+            id="sync-window-end"
+            type="time"
+            value={windowEndPkt}
+            onChange={(e) => setWindowEndPkt(e.target.value)}
+            className="h-9 bg-card font-mono text-xs tabular-nums"
+            required
+          />
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <Label
+            htmlFor="sync-cadence-min"
+            className="text-xs font-semibold text-foreground"
+          >
+            Cadence (min)
+          </Label>
+          <Input
+            id="sync-cadence-min"
+            type="number"
+            min={15}
+            max={720}
+            value={cadenceMinutes}
+            onChange={(e) => setCadenceMinutes(e.target.value)}
+            className="h-9 bg-card font-mono text-xs tabular-nums"
+            required
+          />
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <Label
+            htmlFor="sync-drop-ratio"
+            className="text-xs font-semibold text-foreground"
+          >
+            Drop Ratio (0–1)
+          </Label>
+          <Input
+            id="sync-drop-ratio"
+            type="number"
+            step="0.05"
+            min="0.05"
+            max="1"
+            value={dropBreakerRatio}
+            onChange={(e) => setDropBreakerRatio(e.target.value)}
+            className="h-9 bg-card font-mono text-xs tabular-nums"
+            required
+          />
+        </div>
+
+        <div className="flex flex-col gap-1 sm:col-span-1 lg:col-span-2">
+          <Label
+            htmlFor="sync-drop-confirm"
+            className="text-xs font-semibold text-foreground"
+          >
+            Drop-Breaker Confirmations (1–5 scans)
+          </Label>
+          <Input
+            id="sync-drop-confirm"
+            type="number"
+            min={1}
+            max={5}
+            value={dropBreakerConfirmations}
+            onChange={(e) => setDropBreakerConfirmations(e.target.value)}
+            className="h-9 bg-card font-mono text-xs tabular-nums"
+            required
+          />
+        </div>
+
+        <div className="flex items-end justify-between gap-3 sm:col-span-2 lg:col-span-4">
+          <span className="text-[11px] text-muted-foreground">
+            {settings.updatedAt
+              ? `Last updated ${formatPktTimestamp(settings.updatedAt)} PKT`
+              : "Using default runner safety bounds"}
+          </span>
+          <Button
+            type="submit"
+            size="sm"
+            disabled={isSaving || isTogglingQuick}
+            className="h-9 shrink-0 cursor-pointer gap-1.5 bg-primary text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+          >
+            {isSaving && (
+              <Loader2
+                className="size-3.5 animate-spin text-gold motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+            )}
+            <span>Save Sync Policy</span>
+          </Button>
+        </div>
+      </form>
+
+      {/* Recent Sync Runs Table */}
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Activity className="size-3.5 text-gold-text" aria-hidden="true" />
+            <h3 className="text-xs font-bold text-foreground">
+              Recent Sync Runs
+            </h3>
+            <Badge
+              variant="secondary"
+              className="font-mono text-[10px] tabular-nums"
+            >
+              {recentRuns.length}
+            </Badge>
+          </div>
+          <span className="text-[11px] text-muted-foreground">
+            Latest telemetry logged in PostgreSQL
+          </span>
+        </div>
+
+        {recentRuns.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-border bg-background px-4 py-5 text-center text-xs text-muted-foreground">
+            No vendor sync runs recorded yet.
+          </div>
+        ) : (
+          <div
+            tabIndex={0}
+            className="overflow-x-auto rounded-lg border border-border bg-background focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            <Table className="min-w-[920px] text-xs">
+              <TableHeader>
+                <TableRow className="bg-secondary/50 text-[11px] font-semibold text-muted-foreground hover:bg-secondary/50">
+                  <TableHead className="px-3 py-2">Supplier</TableHead>
+                  <TableHead className="px-3 py-2">Phase</TableHead>
+                  <TableHead className="px-3 py-2">Status</TableHead>
+                  <TableHead className="px-3 py-2 text-right">Fetched</TableHead>
+                  <TableHead className="px-3 py-2 text-right">Changed</TableHead>
+                  <TableHead className="px-3 py-2 text-right">
+                    Published
+                  </TableHead>
+                  <TableHead className="px-3 py-2 text-right">Staged</TableHead>
+                  <TableHead className="px-3 py-2 text-right">
+                    Quarantined
+                  </TableHead>
+                  <TableHead className="px-3 py-2 text-right">Closed</TableHead>
+                  <TableHead className="px-3 py-2">HTTP / Cooldown</TableHead>
+                  <TableHead className="px-3 py-2">Started (PKT)</TableHead>
+                  <TableHead className="px-3 py-2">Error</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {recentRuns.map((run) => (
+                  <TableRow key={run.id}>
+                    <TableCell className="px-3 py-2 whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        <Badge className="bg-primary font-mono text-[10px] font-bold text-primary-foreground">
+                          {run.supplierCodePrefix}
+                        </Badge>
+                        <span className="font-medium text-foreground">
+                          {run.supplierName}
+                        </span>
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-3 py-2 font-mono text-[11px] text-muted-foreground whitespace-nowrap">
+                      {run.phase}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 whitespace-nowrap">
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          "text-[10px] font-semibold",
+                          RUN_STATUS_STYLES[run.status] ??
+                            "border-border bg-secondary text-muted-foreground"
+                        )}
+                      >
+                        {formatRunStatusLabel(run.status)}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-right font-mono tabular-nums text-foreground">
+                      {run.itemsFetched.toLocaleString("en-PK")}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-right font-mono tabular-nums text-foreground">
+                      {run.itemsChanged.toLocaleString("en-PK")}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-right font-mono tabular-nums text-status-success">
+                      {run.itemsPublished.toLocaleString("en-PK")}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-right font-mono tabular-nums text-foreground">
+                      {run.itemsStaged.toLocaleString("en-PK")}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-right font-mono tabular-nums text-status-danger">
+                      {run.itemsQuarantined.toLocaleString("en-PK")}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-right font-mono tabular-nums text-muted-foreground">
+                      {run.itemsClosed.toLocaleString("en-PK")}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 font-mono text-[11px] tabular-nums whitespace-nowrap text-muted-foreground">
+                      {run.httpStatus ? `HTTP ${run.httpStatus}` : "—"}
+                      {run.cooldownUntil
+                        ? ` · cd ${formatPktTimestamp(run.cooldownUntil)}`
+                        : ""}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 font-mono text-[11px] tabular-nums whitespace-nowrap text-muted-foreground">
+                      {formatPktTimestamp(run.startedAt)}
+                    </TableCell>
+                    <TableCell
+                      className="max-w-[200px] truncate px-3 py-2 text-[11px] text-status-danger"
+                      title={run.errorSummary ?? undefined}
+                    >
+                      {run.errorSummary || "—"}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}
+
+function StagedOptionsInspectorSheet({
+  item,
+  open,
+  onOpenChange,
+  onPublished,
+}: {
+  item: StagedVendorSyncItemSummary | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onPublished: (itemId: string) => void
+}) {
+  const [options, setOptions] = React.useState<
+    AlRamlahVendorSyncHotelOptionV2[]
+  >([])
+  const [loading, setLoading] = React.useState(false)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
+  const [search, setSearch] = React.useState("")
+  const [selectedRefs, setSelectedRefs] = React.useState<Set<string>>(
+    () => new Set()
+  )
+  const [primaryRef, setPrimaryRef] = React.useState<string | null>(null)
+  const [isPublishing, setIsPublishing] = React.useState(false)
+  const [retryNonce, setRetryNonce] = React.useState(0)
+
+  const activeKey = open && item ? item.id : ""
+  const [prevActiveKey, setPrevActiveKey] = React.useState(activeKey)
+  if (prevActiveKey !== activeKey) {
+    setPrevActiveKey(activeKey)
+    setSearch("")
+    setOptions([])
+    setLoadError(null)
+    setSelectedRefs(new Set())
+    setPrimaryRef(null)
+    setLoading(Boolean(activeKey))
+    setRetryNonce(0)
+  }
+
+  const handleRetryLoad = React.useCallback(() => {
+    if (!activeKey) return
+    setLoading(true)
+    setLoadError(null)
+    setRetryNonce((prev) => prev + 1)
+  }, [activeKey])
+
+  React.useEffect(() => {
+    if (!activeKey) return
+    let cancelled = false
+    void getFlightGroupHotelOptionsAction(activeKey)
+      .then((res) => {
+        if (cancelled) return
+        if (!res.success) {
+          setOptions([])
+          setLoadError(res.error)
+          setLoading(false)
+          return
+        }
+        setOptions(res.hotelOptions)
+        setSelectedRefs(new Set(res.hotelOptions.map((o) => o.optionRef)))
+        setPrimaryRef(res.hotelOptions[0]?.optionRef ?? null)
+        setLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setOptions([])
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : "Failed to load hotel options for this flight group."
+        )
+        setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeKey, retryNonce])
+
+  const filteredOptions = React.useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return options
+    return options.filter(
+      (opt) =>
+        opt.title.toLowerCase().includes(q) ||
+        opt.optionRef.toLowerCase().includes(q) ||
+        opt.makkahHotel.name.toLowerCase().includes(q) ||
+        (opt.madinahHotel?.name ?? "").toLowerCase().includes(q)
+    )
+  }, [options, search])
+
+  function toggleOption(optionRef: string, checked: boolean) {
+    setSelectedRefs((prev) => {
+      const next = new Set(prev)
+      if (checked) {
+        next.add(optionRef)
+      } else {
+        next.delete(optionRef)
+      }
+      return next
+    })
+    if (!checked && primaryRef === optionRef) {
+      setPrimaryRef(null)
+    }
+  }
+
+  function handleSelectAllVisible() {
+    setSelectedRefs((prev) => {
+      const next = new Set(prev)
+      for (const opt of filteredOptions) {
+        next.add(opt.optionRef)
+      }
+      return next
+    })
+    if (!primaryRef && filteredOptions[0]) {
+      setPrimaryRef(filteredOptions[0].optionRef)
+    }
+  }
+
+  function handleSelectNone() {
+    setSelectedRefs(new Set())
+    setPrimaryRef(null)
+  }
+
+  async function handlePublishSelected() {
+    if (!item || selectedRefs.size === 0) return
+    setIsPublishing(true)
+    try {
+      const selectedArray = Array.from(selectedRefs)
+      const resolvedPrimary =
+        primaryRef && selectedRefs.has(primaryRef)
+          ? primaryRef
+          : selectedArray[0]
+      const res = await curateAndPublishStagedFlightGroupAction({
+        syncItemIds: [item.id],
+        selectedOptionRefs: selectedArray,
+        primaryOptionRef: resolvedPrimary,
+        isActive: true,
+        isFeatured: false,
+      })
+      if (!res.success) {
+        toast.add({
+          title: "Publish failed",
+          description: res.error,
+          type: "error",
+        })
+        return
+      }
+      toast.add({
+        title: "Staged options published",
+        description: `Published ${selectedArray.length.toLocaleString("en-PK")} hotel combination(s) for ${item.title}.`,
+        type: "success",
+      })
+      onPublished(item.id)
+      onOpenChange(false)
+    } catch (err: unknown) {
+      toast.add({
+        title: "Publish failed",
+        description:
+          err instanceof Error
+            ? err.message
+            : "Error publishing selected options.",
+        type: "error",
+      })
+    } finally {
+      setIsPublishing(false)
+    }
+  }
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        side="right"
+        className="flex h-full w-full flex-col gap-0 border-l border-gold-border bg-card p-0 sm:max-w-3xl"
+      >
+        <SheetHeader className="border-b border-border bg-secondary/40 px-5 py-4 pr-12">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {item && (
+              <Badge className="bg-primary font-mono text-[10px] font-bold text-primary-foreground">
+                {item.supplierCodePrefix}
+              </Badge>
+            )}
+            <SheetTitle className="font-heading text-base font-bold text-foreground">
+              {item ? item.title : "Inspect Hotel Options"}
+            </SheetTitle>
+          </div>
+          <SheetDescription className="text-xs text-muted-foreground">
+            {item ? (
+              <span className="flex flex-wrap items-center gap-2">
+                <span>{item.supplierName}</span>
+                {item.sectorSummary && (
+                  <span className="font-mono">{item.sectorSummary}</span>
+                )}
+                {item.departureDate && (
+                  <span className="font-mono tabular-nums">
+                    {item.departureDate}
+                    {item.returnDate ? ` → ${item.returnDate}` : ""}
+                  </span>
+                )}
+                <span className="font-mono text-[11px]">
+                  {item.vendorExternalRef}
+                </span>
+              </span>
+            ) : (
+              "Review and select hotel combinations to publish live."
+            )}
+          </SheetDescription>
+        </SheetHeader>
+
+        {/* Toolbar */}
+        <div className="flex flex-col gap-2.5 border-b border-border px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <InputGroup className="h-8 w-full bg-background sm:w-72">
+            <InputGroupAddon align="inline-start">
+              <Search
+                className="size-3.5 text-muted-foreground"
+                aria-hidden="true"
+              />
+            </InputGroupAddon>
+            <InputGroupInput
+              aria-label="Filter hotel options"
+              placeholder="Filter Makkah, Madinah, or option ref…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="text-xs"
+            />
+            {search && (
+              <InputGroupAddon align="inline-end">
+                <InputGroupButton
+                  size="icon-xs"
+                  aria-label="Clear options search"
+                  onClick={() => setSearch("")}
+                >
+                  <X aria-hidden="true" />
+                </InputGroupButton>
+              </InputGroupAddon>
+            )}
+          </InputGroup>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-muted-foreground">
+              <span className="font-mono font-semibold text-foreground tabular-nums">
+                {selectedRefs.size.toLocaleString("en-PK")}
+              </span>{" "}
+              /{" "}
+              <span className="font-mono tabular-nums">
+                {options.length.toLocaleString("en-PK")}
+              </span>{" "}
+              selected
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={loading || filteredOptions.length === 0}
+              onClick={handleSelectAllVisible}
+              className="cursor-pointer text-xs"
+            >
+              Select All
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={loading || selectedRefs.size === 0}
+              onClick={handleSelectNone}
+              className="cursor-pointer text-xs"
+            >
+              Clear
+            </Button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto px-5 py-3">
+          {loading ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
+              <Loader2
+                className="size-6 animate-spin text-primary motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+              <span>Loading all hotel combinations…</span>
+            </div>
+          ) : loadError ? (
+            <Alert
+              variant="destructive"
+              className="border-status-danger-border bg-status-danger-bg text-status-danger"
+            >
+              <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+              <AlertDescription className="text-xs">
+                {loadError}
+              </AlertDescription>
+              {item && (
+                <AlertAction>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={handleRetryLoad}
+                    className="cursor-pointer text-xs"
+                  >
+                    Retry
+                  </Button>
+                </AlertAction>
+              )}
+            </Alert>
+          ) : filteredOptions.length === 0 ? (
+            <Empty className="border border-dashed border-border bg-background p-8">
+              <EmptyHeader>
+                <EmptyTitle className="text-sm font-semibold">
+                  No matching hotel combinations
+                </EmptyTitle>
+                <EmptyDescription className="text-xs">
+                  Clear the search filter to view all{" "}
+                  {options.length.toLocaleString("en-PK")} option(s).
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-border bg-background">
+              <Table className="min-w-[760px] text-xs">
+                <TableHeader>
+                  <TableRow className="bg-secondary/50 text-[11px] font-semibold text-muted-foreground hover:bg-secondary/50">
+                    <TableHead className="w-10 px-2.5 py-2" />
+                    <TableHead className="px-2.5 py-2">
+                      Makkah &amp; Madinah Hotels
+                    </TableHead>
+                    <TableHead className="px-2.5 py-2 text-right">
+                      Nights
+                    </TableHead>
+                    <TableHead className="px-2.5 py-2 text-right">
+                      Sharing
+                    </TableHead>
+                    <TableHead className="px-2.5 py-2 text-right">
+                      Quint
+                    </TableHead>
+                    <TableHead className="px-2.5 py-2 text-right">
+                      Quad
+                    </TableHead>
+                    <TableHead className="px-2.5 py-2 text-right">
+                      Triple
+                    </TableHead>
+                    <TableHead className="px-2.5 py-2 text-right">
+                      Double
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredOptions.map((opt) => {
+                    const checked = selectedRefs.has(opt.optionRef)
+                    const isPrimary = primaryRef === opt.optionRef && checked
+                    return (
+                      <TableRow
+                        key={opt.optionRef}
+                        className={cn(checked ? "bg-card" : "bg-secondary/20")}
+                      >
+                        <TableCell className="px-2.5 py-2.5 align-top">
+                          <Checkbox
+                            aria-label={`Select option ${opt.title}`}
+                            checked={checked}
+                            onCheckedChange={(c) =>
+                              toggleOption(opt.optionRef, Boolean(c))
+                            }
+                          />
+                        </TableCell>
+                        <TableCell className="px-2.5 py-2.5 align-top">
+                          <div className="flex flex-col gap-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-foreground">
+                                {opt.makkahHotel.name}
+                              </span>
+                              {opt.makkahHotel.stars !== null &&
+                                opt.makkahHotel.stars > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-semibold text-gold-text tabular-nums">
+                                    <Star
+                                      className="size-2.5 fill-gold text-gold"
+                                      aria-hidden="true"
+                                    />
+                                    {opt.makkahHotel.stars}
+                                  </span>
+                                )}
+                              <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                                {formatHotelDistanceChip(opt.makkahHotel)}
+                              </span>
+                              {opt.makkahHotel.orSimilar && (
+                                <Badge
+                                  variant="outline"
+                                  className="h-4 px-1 text-[9px] font-semibold text-muted-foreground"
+                                >
+                                  or similar
+                                </Badge>
+                              )}
+                            </div>
+
+                            {opt.madinahHotel && (
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                                <span className="font-medium text-foreground">
+                                  {opt.madinahHotel.name}
+                                </span>
+                                {opt.madinahHotel.stars !== null &&
+                                  opt.madinahHotel.stars > 0 && (
+                                    <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-semibold text-gold-text tabular-nums">
+                                      <Star
+                                        className="size-2.5 fill-gold text-gold"
+                                        aria-hidden="true"
+                                      />
+                                      {opt.madinahHotel.stars}
+                                    </span>
+                                  )}
+                                <span className="font-mono text-[10px] tabular-nums">
+                                  {formatHotelDistanceChip(opt.madinahHotel)}
+                                </span>
+                                {opt.madinahHotel.orSimilar && (
+                                  <Badge
+                                    variant="outline"
+                                    className="h-4 px-1 text-[9px] font-semibold text-muted-foreground"
+                                  >
+                                    or similar
+                                  </Badge>
+                                )}
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-[10px] text-muted-foreground">
+                                {opt.optionRef}
+                              </span>
+                              {isPrimary ? (
+                                <Badge
+                                  variant="outline"
+                                  className="h-4 border-gold-border bg-accent/40 px-1.5 text-[9px] font-bold text-gold-text"
+                                >
+                                  Primary
+                                </Badge>
+                              ) : (
+                                checked && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPrimaryRef(opt.optionRef)}
+                                    className="cursor-pointer text-[10px] font-semibold text-primary hover:underline"
+                                  >
+                                    Set as primary
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell className="px-2.5 py-2.5 text-right align-top text-[11px] whitespace-nowrap text-muted-foreground">
+                          <span className="font-mono tabular-nums">
+                            {opt.makkahNights}
+                          </span>
+                          M /{" "}
+                          <span className="font-mono tabular-nums">
+                            {opt.madinahNights}
+                          </span>
+                          Md
+                        </TableCell>
+                        <TableCell className="px-2.5 py-2.5 text-right align-top font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums text-primary">
+                          {formatNetPkrOrDash(opt.trueNetPkr.sharing)}
+                        </TableCell>
+                        <TableCell className="px-2.5 py-2.5 text-right align-top font-mono text-[11px] whitespace-nowrap tabular-nums text-foreground">
+                          {formatNetPkrOrDash(opt.trueNetPkr.quint)}
+                        </TableCell>
+                        <TableCell className="px-2.5 py-2.5 text-right align-top font-mono text-[11px] whitespace-nowrap tabular-nums text-foreground">
+                          {formatNetPkrOrDash(opt.trueNetPkr.quad)}
+                        </TableCell>
+                        <TableCell className="px-2.5 py-2.5 text-right align-top font-mono text-[11px] whitespace-nowrap tabular-nums text-foreground">
+                          {formatNetPkrOrDash(opt.trueNetPkr.triple)}
+                        </TableCell>
+                        <TableCell className="px-2.5 py-2.5 text-right align-top font-mono text-[11px] whitespace-nowrap tabular-nums text-foreground">
+                          {formatNetPkrOrDash(opt.trueNetPkr.double)}
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </div>
+
+        <SheetFooter className="flex-row items-center justify-between gap-3 border-t border-border bg-secondary/40 px-5 py-3">
+          <span className="text-xs text-muted-foreground">
+            Net wholesale PKR shown; supplier markup applies automatically on
+            publish.
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isPublishing}
+              onClick={() => onOpenChange(false)}
+              className="cursor-pointer text-xs"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={
+                loading || isPublishing || !item || selectedRefs.size === 0
+              }
+              onClick={() => void handlePublishSelected()}
+              className="cursor-pointer gap-1.5 bg-primary text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+            >
+              {isPublishing ? (
+                <Loader2
+                  className="size-3.5 animate-spin text-gold motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Upload className="size-3.5 text-gold" aria-hidden="true" />
+              )}
+              <span>
+                Publish Selected (
+                <span className="font-mono tabular-nums">
+                  {selectedRefs.size.toLocaleString("en-PK")}
+                </span>
+                )
+              </span>
+            </Button>
+          </div>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
+  )
+}
+
+function QuarantinedItemsPanel({
+  suppliers,
+  pageData,
+  loading,
+  supplierFilter,
+  kindFilter,
+  onFilterChange,
+  onPageChange,
+  onRefresh,
+}: {
+  suppliers: SupplierStudioSummary[]
+  pageData: QuarantinedVendorSyncPageResult
+  loading: boolean
+  supplierFilter: string
+  kindFilter: StagedKindFilter
+  onFilterChange: (next: {
+    supplierId: string
+    itemKind: StagedKindFilter
+  }) => void
+  onPageChange: (nextPage: number) => void
+  onRefresh: () => void
+}) {
+  const items: QuarantinedVendorSyncItemDto[] = pageData.items
+  return (
+    <div className="flex flex-col gap-3">
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Filter quarantined items by kind"
+            className="inline-flex h-9 items-center gap-0.5 rounded-lg border border-border bg-secondary/70 p-1"
+          >
+            {STAGED_KIND_PILLS.map((pill) => {
+              const active = kindFilter === pill.value
+              return (
+                <Button
+                  key={pill.value}
+                  type="button"
+                  size="xs"
+                  variant={active ? "default" : "ghost"}
+                  aria-pressed={active}
+                  disabled={loading}
+                  onClick={() =>
+                    onFilterChange({
+                      supplierId: supplierFilter,
+                      itemKind: pill.value,
+                    })
+                  }
+                  className={cn(
+                    "h-7 cursor-pointer px-2.5 text-xs font-semibold",
+                    active
+                      ? "bg-primary text-primary-foreground shadow-2xs"
+                      : "text-foreground hover:bg-background/80"
+                  )}
+                >
+                  {pill.label}
+                </Button>
+              )
+            })}
+          </div>
+
+          {suppliers.length > 0 && (
+            <NativeSelect
+              aria-label="Filter quarantined items by supplier"
+              value={supplierFilter}
+              disabled={loading}
+              onChange={(e) =>
+                onFilterChange({
+                  supplierId: e.target.value,
+                  itemKind: kindFilter,
+                })
+              }
+              className="w-48 [&_select]:h-9 [&_select]:cursor-pointer [&_select]:bg-background [&_select]:text-xs [&_select]:font-medium"
+            >
+              <NativeSelectOption value="all">All Suppliers</NativeSelectOption>
+              {suppliers.map((sup) => (
+                <NativeSelectOption key={sup.id} value={sup.id}>
+                  {sup.name} ({sup.codePrefix})
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
+        </div>
+
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={loading}
+          onClick={onRefresh}
+          className="h-8 cursor-pointer gap-1.5 text-xs"
+        >
+          <RefreshCw
+            className={cn(
+              "size-3.5 motion-reduce:animate-none",
+              loading && "animate-spin"
+            )}
+            aria-hidden="true"
+          />
+          <span>Refresh</span>
+        </Button>
+      </div>
+
+      {items.length === 0 ? (
+        <Empty className="border border-dashed border-border bg-background p-8">
+          <EmptyHeader>
+            <EmptyMedia
+              variant="icon"
+              className="size-10 rounded-lg bg-secondary text-muted-foreground"
+            >
+              <ShieldX className="size-5" aria-hidden="true" />
+            </EmptyMedia>
+            <EmptyTitle className="text-sm font-semibold text-foreground">
+              No quarantined vendor items
+            </EmptyTitle>
+            <EmptyDescription className="text-xs">
+              Rows rejected for expired dates, inverted returns, QA placeholder
+              hotels, or schema errors appear here with exact reasons.
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        <div className="flex flex-col gap-3">
+          <div
+            tabIndex={0}
+            className="overflow-x-auto rounded-lg border border-border bg-background focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            <Table className="min-w-[820px] text-xs">
+              <TableHeader>
+                <TableRow className="bg-secondary/50 text-[11px] font-semibold text-muted-foreground hover:bg-secondary/50">
+                  <TableHead className="px-3 py-2.5">Supplier</TableHead>
+                  <TableHead className="px-3 py-2.5">Kind</TableHead>
+                  <TableHead className="px-3 py-2.5">External Ref</TableHead>
+                  <TableHead className="px-3 py-2.5">Title</TableHead>
+                  <TableHead className="px-3 py-2.5">
+                    Quarantine Reason
+                  </TableHead>
+                  <TableHead className="px-3 py-2.5">Last Synced</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {items.map((row) => (
+                  <TableRow key={row.id}>
+                    <TableCell className="px-3 py-2.5 align-top whitespace-nowrap">
+                      <div className="flex flex-col gap-0.5">
+                        <Badge className="w-fit bg-primary font-mono text-[10px] font-bold text-primary-foreground">
+                          {row.supplierCodePrefix}
+                        </Badge>
+                        <span className="text-[11px] text-muted-foreground">
+                          {row.supplierName}
+                        </span>
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-3 py-2.5 align-top whitespace-nowrap">
+                      <Badge
+                        variant="outline"
+                        className="border-border bg-secondary/50 text-[10px] font-semibold text-foreground"
+                      >
+                        {row.itemKind === "umrah_package"
+                          ? "Umrah Package"
+                          : "Group Ticket"}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="px-3 py-2.5 align-top font-mono text-[11px] text-muted-foreground">
+                      {row.vendorExternalRef}
+                    </TableCell>
+                    <TableCell className="px-3 py-2.5 align-top font-semibold text-foreground">
+                      {row.title}
+                    </TableCell>
+                    <TableCell className="max-w-[340px] px-3 py-2.5 align-top">
+                      <div className="rounded-md border border-status-danger-border bg-status-danger-bg px-2 py-1 text-[11px] font-medium text-status-danger">
+                        {row.quarantineReason}
+                      </div>
+                    </TableCell>
+                    <TableCell className="px-3 py-2.5 align-top font-mono text-[11px] whitespace-nowrap text-muted-foreground tabular-nums">
+                      {formatPktTimestamp(row.lastSyncedAt)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span>
+              Page{" "}
+              <span className="font-mono font-semibold text-foreground tabular-nums">
+                {pageData.page}
+              </span>{" "}
+              of{" "}
+              <span className="font-mono font-semibold text-foreground tabular-nums">
+                {pageData.totalPages}
+              </span>{" "}
+              ·{" "}
+              <span className="font-mono font-semibold text-foreground tabular-nums">
+                {pageData.totalCount.toLocaleString("en-PK")}
+              </span>{" "}
+              quarantined item(s)
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={pageData.page <= 1 || loading}
+                onClick={() => onPageChange(Math.max(1, pageData.page - 1))}
+                className="cursor-pointer gap-1 text-xs"
+              >
+                <ChevronLeft className="size-3.5" aria-hidden="true" />
+                <span>Prev</span>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={pageData.page >= pageData.totalPages || loading}
+                onClick={() =>
+                  onPageChange(
+                    Math.min(pageData.totalPages, pageData.page + 1)
+                  )
+                }
+                className="cursor-pointer gap-1 text-xs"
+              >
+                <span>Next</span>
+                <ChevronRight className="size-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
 
 const ADAPTER_BADGE_LABELS: Record<
   SupplierStudioSummary["vendorAdapter"],
   string
 > = {
-  saer_mcp: "SAER.PK MCP",
-  upsky_mcp: "UpSky MCP",
-  tfc_mcp: "TFC Tours MCP",
-  jinnah_mcp: "Jinnah Travels MCP",
+  saer_mcp: VENDOR_BY_ADAPTER.saer_mcp.shortLabel,
+  upsky_mcp: VENDOR_BY_ADAPTER.upsky_mcp.shortLabel,
+  tfc_mcp: VENDOR_BY_ADAPTER.tfc_mcp.shortLabel,
+  jinnah_mcp: VENDOR_BY_ADAPTER.jinnah_mcp.shortLabel,
+  rahimia_mcp: VENDOR_BY_ADAPTER.rahimia_mcp.shortLabel,
   manual: "Manual Feed",
 }
 
@@ -197,6 +1585,9 @@ function formatUpstreamSourceBadge(
   }
   if (/jinnah/i.test(clean) && vendorAdapter !== "jinnah_mcp") {
     return "Resold via Jinnah"
+  }
+  if (/^ecrm$|rahimia/i.test(clean) && vendorAdapter !== "rahimia_mcp") {
+    return "Resold via Rahimia (eCRM)"
   }
   return `Source: ${clean}`
 }
@@ -350,10 +1741,19 @@ function SupplierMarkupCard({
   supplier,
   busyId,
   onSave,
+  onFlagToggled,
 }: {
   supplier: SupplierStudioSummary
   busyId: string | null
   onSave: (supplier: SupplierStudioSummary, draft: SupplierDraftState) => void
+  onFlagToggled: (
+    supplierId: string,
+    patch: {
+      isActive: boolean
+      autoUpdatePublishedOnSync: boolean
+      autoPublishNewItems: boolean
+    }
+  ) => void
 }) {
   const [umrahMarkupMode, setUmrahMarkupMode] = React.useState<MarkupModeValue>(
     supplier.umrahMarkupMode
@@ -374,6 +1774,15 @@ function SupplierMarkupCard({
     React.useState<number>(resolvedInitialCommission)
   const [overwriteCustomMarkups, setOverwriteCustomMarkups] =
     React.useState(false)
+  const [isActive, setIsActive] = React.useState(supplier.isActive !== false)
+  const [autoUpdatePublishedOnSync, setAutoUpdatePublishedOnSync] =
+    React.useState(supplier.autoUpdatePublishedOnSync !== false)
+  const [autoPublishNewItems, setAutoPublishNewItems] = React.useState(
+    supplier.autoPublishNewItems !== false
+  )
+  const [busyFlag, setBusyFlag] = React.useState<
+    null | "isActive" | "autoUpdatePublishedOnSync" | "autoPublishNewItems"
+  >(null)
 
   const [prevSupplier, setPrevSupplier] = React.useState(supplier)
   if (prevSupplier !== supplier) {
@@ -383,15 +1792,99 @@ function SupplierMarkupCard({
     setTicketMarkupMode(supplier.ticketMarkupMode)
     setTicketMarkupValue(supplier.ticketMarkupValue)
     setCommissionDeductionPkr(resolvedInitialCommission)
+    setIsActive(supplier.isActive !== false)
+    setAutoUpdatePublishedOnSync(supplier.autoUpdatePublishedOnSync !== false)
+    setAutoPublishNewItems(supplier.autoPublishNewItems !== false)
   }
 
-  const isUpsky =
-    supplier.vendorAdapter === "upsky_mcp" ||
-    supplier.slug.toLowerCase() === "upsky"
-  const isJinnah = supplier.vendorAdapter === "jinnah_mcp"
-  const supportsCommissionDeduction = isUpsky || isJinnah
+  async function handleToggleFlag(
+    flag: "isActive" | "autoUpdatePublishedOnSync" | "autoPublishNewItems",
+    nextValue: boolean
+  ) {
+    const prevActive = isActive
+    const prevAutoUpdate = autoUpdatePublishedOnSync
+    const prevAutoPublish = autoPublishNewItems
+
+    if (flag === "isActive") setIsActive(nextValue)
+    if (flag === "autoUpdatePublishedOnSync")
+      setAutoUpdatePublishedOnSync(nextValue)
+    if (flag === "autoPublishNewItems") setAutoPublishNewItems(nextValue)
+
+    setBusyFlag(flag)
+    try {
+      const res = await toggleSupplierSyncFlagsAction({
+        supplierId: supplier.id,
+        ...(flag === "isActive" ? { isActive: nextValue } : {}),
+        ...(flag === "autoUpdatePublishedOnSync"
+          ? { autoUpdatePublishedOnSync: nextValue }
+          : {}),
+        ...(flag === "autoPublishNewItems"
+          ? { autoPublishNewItems: nextValue }
+          : {}),
+      })
+      if (!res.success) {
+        setIsActive(prevActive)
+        setAutoUpdatePublishedOnSync(prevAutoUpdate)
+        setAutoPublishNewItems(prevAutoPublish)
+        toast.add({
+          title: "Flag update failed",
+          description: res.error,
+          type: "error",
+        })
+        return
+      }
+      setIsActive(res.supplier.isActive)
+      setAutoUpdatePublishedOnSync(res.supplier.autoUpdatePublishedOnSync)
+      setAutoPublishNewItems(res.supplier.autoPublishNewItems)
+      onFlagToggled(supplier.id, {
+        isActive: res.supplier.isActive,
+        autoUpdatePublishedOnSync: res.supplier.autoUpdatePublishedOnSync,
+        autoPublishNewItems: res.supplier.autoPublishNewItems,
+      })
+      toast.add({
+        title: `${supplier.name} updated`,
+        description:
+          flag === "isActive"
+            ? res.supplier.isActive
+              ? "Supplier resumed for scheduled sync."
+              : "Supplier paused from scheduled sync."
+            : flag === "autoUpdatePublishedOnSync"
+              ? res.supplier.autoUpdatePublishedOnSync
+                ? "Existing published packages/tickets will auto-update on sync."
+                : "Existing published packages/tickets will NOT auto-update on sync."
+              : res.supplier.autoPublishNewItems
+                ? "Newly discovered items will auto-publish live."
+                : "Newly discovered items will land in the Staged Review Queue.",
+        type: "success",
+      })
+    } catch (err: unknown) {
+      setIsActive(prevActive)
+      setAutoUpdatePublishedOnSync(prevAutoUpdate)
+      setAutoPublishNewItems(prevAutoPublish)
+      toast.add({
+        title: "Flag update failed",
+        description:
+          err instanceof Error
+            ? err.message
+            : "Failed to toggle supplier sync flag.",
+        type: "error",
+      })
+    } finally {
+      setBusyFlag(null)
+    }
+  }
+
+  const supportsCommissionDeduction = supportsSupplierCommission(
+    supplier.vendorAdapter
+  )
+  const commissionAdapterLabel =
+    supplier.vendorAdapter === "manual"
+      ? supplier.name
+      : VENDOR_BY_ADAPTER[supplier.vendorAdapter].shortLabel.replace(
+          /\s+MCP$/i,
+          ""
+        )
   const isBusy = busyId === `save-${supplier.id}`
-  const isAutoUpdateLive = supplier.autoUpdatePublishedOnSync !== false
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -408,7 +1901,12 @@ function SupplierMarkupCard({
   return (
     <form
       onSubmit={handleSubmit}
-      className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-card p-5 shadow-2xs"
+      className={cn(
+        "flex flex-col justify-between gap-4 rounded-xl border bg-card p-5 shadow-2xs",
+        isActive
+          ? "border-border"
+          : "border-dashed border-status-warning-border"
+      )}
     >
       <div className="flex flex-col gap-4">
         {/* Card Header */}
@@ -434,13 +1932,92 @@ function SupplierMarkupCard({
             variant="outline"
             className={cn(
               "shrink-0 text-[11px] font-semibold",
-              isAutoUpdateLive
+              isActive
                 ? "border-status-success-border bg-status-success-bg text-status-success"
-                : "border-border bg-secondary text-muted-foreground"
+                : "border-status-warning-border bg-status-warning-bg text-status-warning"
             )}
           >
-            {isAutoUpdateLive ? "Auto-Update Live" : "Auto-Update Paused"}
+            {isActive ? "Active" : "Paused"}
           </Badge>
+        </div>
+
+        {/* Sync Automation Flags (ADM-08) */}
+        <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-secondary/40 p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <Label
+                htmlFor={`sup-active-${supplier.id}`}
+                className="cursor-pointer text-[11px] font-semibold text-foreground"
+              >
+                Supplier Active
+              </Label>
+              <span className="block text-[10px] text-muted-foreground">
+                {isActive
+                  ? "Included in scheduled drip sync"
+                  : "Paused — skipped during sync"}
+              </span>
+            </div>
+            <Switch
+              id={`sup-active-${supplier.id}`}
+              size="sm"
+              checked={isActive}
+              disabled={busyFlag !== null}
+              onCheckedChange={(checked) =>
+                void handleToggleFlag("isActive", Boolean(checked))
+              }
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
+            <div className="min-w-0">
+              <Label
+                htmlFor={`sup-autoupdate-${supplier.id}`}
+                className="cursor-pointer text-[11px] font-semibold text-foreground"
+              >
+                Auto-Update Published
+              </Label>
+              <span className="block text-[10px] text-muted-foreground">
+                Refresh live prices &amp; seats on sync
+              </span>
+            </div>
+            <Switch
+              id={`sup-autoupdate-${supplier.id}`}
+              size="sm"
+              checked={autoUpdatePublishedOnSync}
+              disabled={busyFlag !== null}
+              onCheckedChange={(checked) =>
+                void handleToggleFlag(
+                  "autoUpdatePublishedOnSync",
+                  Boolean(checked)
+                )
+              }
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
+            <div className="min-w-0">
+              <Label
+                htmlFor={`sup-autopublish-${supplier.id}`}
+                className="cursor-pointer text-[11px] font-semibold text-foreground"
+              >
+                Auto-Publish New Items
+              </Label>
+              <span className="block text-[10px] text-muted-foreground">
+                {autoPublishNewItems
+                  ? "New items publish live directly"
+                  : "New items held in Staged Queue"}
+              </span>
+            </div>
+            <Switch
+              id={`sup-autopublish-${supplier.id}`}
+              size="sm"
+              checked={autoPublishNewItems}
+              disabled={busyFlag !== null}
+              onCheckedChange={(checked) =>
+                void handleToggleFlag("autoPublishNewItems", Boolean(checked))
+              }
+            />
+          </div>
         </div>
 
         {/* Telemetry Grid */}
@@ -577,16 +2154,14 @@ function SupplierMarkupCard({
           </div>
         </div>
 
-        {/* Commission Deduction (UpSky / Jinnah MCP) */}
+        {/* Commission Deduction (registry-gated adapters) */}
         {supportsCommissionDeduction && (
           <div className="flex flex-col gap-1 rounded-lg border border-gold-border/70 bg-accent/25 p-3">
             <Label
               htmlFor={`commission-ded-${supplier.id}`}
               className="text-xs font-semibold text-gold-text"
             >
-              {isUpsky
-                ? "UpSky Commission Deduction (PKR)"
-                : "Jinnah Commission Deduction (PKR)"}
+              {`${commissionAdapterLabel} Commission Deduction (PKR)`}
             </Label>
             <Input
               id={`commission-ded-${supplier.id}`}
@@ -602,9 +2177,7 @@ function SupplierMarkupCard({
               required
             />
             <span className="text-[11px] text-muted-foreground">
-              {isUpsky
-                ? "Stripped from UpSky portal rate to isolate wholesale net cost."
-                : "Stripped from Jinnah portal rate to isolate wholesale net cost."}
+              {`Stripped from ${commissionAdapterLabel} portal rate to isolate wholesale net cost.`}
             </span>
           </div>
         )}
@@ -653,6 +2226,8 @@ export function VendorSyncInboxClient({
   initialItems = [],
   initialStagedItems,
   initialStagedPagination,
+  syncControlPlane = null,
+  initialQuarantinedPage = null,
   isSuperAdmin,
 }: VendorSyncInboxClientProps) {
   const router = useRouter()
@@ -663,6 +2238,117 @@ export function VendorSyncInboxClient({
   const [busyId, setBusyId] = React.useState<string | null>(null)
   const [importExpanded, setImportExpanded] = React.useState(false)
   const [importJsonText, setImportJsonText] = React.useState("")
+  const [inboxSubTab, setInboxSubTab] = React.useState<"staged" | "quarantined">(
+    "staged"
+  )
+  const [inspectingItem, setInspectingItem] =
+    React.useState<StagedVendorSyncItemSummary | null>(null)
+  const [localSuppliers, setLocalSuppliers] =
+    React.useState<SupplierStudioSummary[]>(suppliers)
+  const [prevSuppliersProp, setPrevSuppliersProp] = React.useState(suppliers)
+  if (prevSuppliersProp !== suppliers) {
+    setPrevSuppliersProp(suppliers)
+    setLocalSuppliers(suppliers)
+  }
+
+  const [controlPlaneState, setControlPlaneState] =
+    React.useState<StudioSyncControlPlaneDto | null>(syncControlPlane)
+  const [prevControlPlaneProp, setPrevControlPlaneProp] =
+    React.useState(syncControlPlane)
+  if (prevControlPlaneProp !== syncControlPlane) {
+    setPrevControlPlaneProp(syncControlPlane)
+    setControlPlaneState(syncControlPlane)
+  }
+
+  const emptyQuarantinedFallback =
+    React.useMemo<QuarantinedVendorSyncPageResult>(
+      () => ({
+        items: [],
+        page: 1,
+        pageSize: QUARANTINED_PAGE_SIZE,
+        totalCount: 0,
+        totalPages: 1,
+      }),
+      []
+    )
+  const [quarantinedPage, setQuarantinedPage] =
+    React.useState<QuarantinedVendorSyncPageResult>(
+      initialQuarantinedPage ?? emptyQuarantinedFallback
+    )
+  const [prevQuarantinedProp, setPrevQuarantinedProp] = React.useState(
+    initialQuarantinedPage
+  )
+  if (prevQuarantinedProp !== initialQuarantinedPage) {
+    setPrevQuarantinedProp(initialQuarantinedPage)
+    if (initialQuarantinedPage) {
+      setQuarantinedPage(initialQuarantinedPage)
+    }
+  }
+  const [quarantinedSupplierFilter, setQuarantinedSupplierFilter] =
+    React.useState<string>("all")
+  const [quarantinedKindFilter, setQuarantinedKindFilter] =
+    React.useState<StagedKindFilter>("all")
+  const [isFetchingQuarantined, setIsFetchingQuarantined] =
+    React.useState(false)
+  const quarantinedReqIdRef = React.useRef(0)
+
+  const runQuarantinedQuery = React.useCallback(
+    async (params: {
+      page: number
+      supplierId: string
+      itemKind: StagedKindFilter
+    }) => {
+      const reqId = ++quarantinedReqIdRef.current
+      setIsFetchingQuarantined(true)
+      try {
+        const res = await loadQuarantinedVendorSyncItemsPageAction({
+          page: params.page,
+          pageSize: QUARANTINED_PAGE_SIZE,
+          supplierId: params.supplierId,
+          itemKind: params.itemKind,
+        })
+        if (reqId !== quarantinedReqIdRef.current) return
+        if (!res.success) {
+          toast.add({
+            title: "Failed to load quarantined items",
+            description: res.error,
+            type: "error",
+          })
+          return
+        }
+        setQuarantinedPage(res.data)
+      } catch (err: unknown) {
+        if (reqId !== quarantinedReqIdRef.current) return
+        toast.add({
+          title: "Failed to load quarantined items",
+          description:
+            err instanceof Error
+              ? err.message
+              : "Network error loading quarantined items.",
+          type: "error",
+        })
+      } finally {
+        if (reqId === quarantinedReqIdRef.current) {
+          setIsFetchingQuarantined(false)
+        }
+      }
+    },
+    []
+  )
+
+  function handleSupplierFlagToggled(
+    supplierId: string,
+    patch: {
+      isActive: boolean
+      autoUpdatePublishedOnSync: boolean
+      autoPublishNewItems: boolean
+    }
+  ) {
+    setLocalSuppliers((prev) =>
+      prev.map((sup) => (sup.id === supplierId ? { ...sup, ...patch } : sup))
+    )
+    router.refresh()
+  }
 
   const fallbackAdaptedStaged = React.useMemo(
     () =>
@@ -863,6 +2549,7 @@ export function VendorSyncInboxClient({
 
       let publishedPackagesCount = 0
       let publishedTicketsCount = 0
+      const succeededIds = new Set<string>()
       const errors: string[] = []
 
       for (const pkgItem of packageItems) {
@@ -873,6 +2560,7 @@ export function VendorSyncInboxClient({
         })
         if (res.success) {
           publishedPackagesCount += 1
+          succeededIds.add(pkgItem.id)
         } else {
           errors.push(`${pkgItem.title}: ${res.error}`)
         }
@@ -886,6 +2574,15 @@ export function VendorSyncInboxClient({
         })
         if (ticketRes.success) {
           publishedTicketsCount += ticketRes.publishedCount
+          if (ticketRes.publishedCount === ticketItems.length) {
+            for (const ticketItem of ticketItems) {
+              succeededIds.add(ticketItem.id)
+            }
+          } else if (ticketRes.publishedCount < ticketItems.length) {
+            errors.push(
+              `${ticketItems.length - ticketRes.publishedCount} group ticket(s) were skipped during publish.`
+            )
+          }
         } else {
           errors.push(ticketRes.error)
         }
@@ -902,11 +2599,12 @@ export function VendorSyncInboxClient({
         return
       }
 
-      const publishedIds = new Set(itemsToPublish.map((i) => i.id))
-      if (!isStagedServerBacked) {
-        setStagedItems((prev) => prev.filter((item) => !publishedIds.has(item.id)))
+      if (!isStagedServerBacked && succeededIds.size > 0) {
+        setStagedItems((prev) => prev.filter((item) => !succeededIds.has(item.id)))
       }
-      setSelectedIds((prev) => prev.filter((id) => !publishedIds.has(id)))
+      if (succeededIds.size > 0) {
+        setSelectedIds((prev) => prev.filter((id) => !succeededIds.has(id)))
+      }
 
       const parts: string[] = []
       if (publishedPackagesCount > 0) {
@@ -1005,10 +2703,9 @@ export function VendorSyncInboxClient({
     setBusyId(`save-${supplier.id}`)
     setNotice(null)
     try {
-      const supportsCommissionDeduction =
-        supplier.vendorAdapter === "upsky_mcp" ||
-        supplier.slug.toLowerCase() === "upsky" ||
-        supplier.vendorAdapter === "jinnah_mcp"
+      const supportsCommissionDeduction = supportsSupplierCommission(
+        supplier.vendorAdapter
+      )
 
       const res = await updateSupplierMarkupAndRecalculateAction({
         supplierId: supplier.id,
@@ -1171,8 +2868,20 @@ export function VendorSyncInboxClient({
         </Alert>
       )}
 
-      {/* Supplier Cards Grid (4 equal columns on xl desktop) */}
-      {suppliers.length === 0 ? (
+      {/* Global Drip Sync Control Plane (ADM-08, super_admin only) */}
+      {controlPlaneState && (
+        <GlobalSyncControlPlaneCard
+          controlPlane={controlPlaneState}
+          onSettingsUpdated={(nextSettings) =>
+            setControlPlaneState((prev) =>
+              prev ? { ...prev, settings: nextSettings } : prev
+            )
+          }
+        />
+      )}
+
+      {/* Supplier Cards Grid (responsive 5-vendor layout, active & paused) */}
+      {localSuppliers.length === 0 ? (
         <Empty className="border border-dashed border-border bg-card p-10">
           <EmptyHeader>
             <EmptyMedia
@@ -1182,126 +2891,166 @@ export function VendorSyncInboxClient({
               <Server className="size-6" aria-hidden="true" />
             </EmptyMedia>
             <EmptyTitle className="text-sm font-bold text-foreground">
-              No active B2B suppliers loaded
+              No B2B suppliers loaded
             </EmptyTitle>
             <EmptyDescription className="text-xs">
               Run <code className="font-mono">npm run vendor:sync</code> or
-              import a JSON payload below to register SAER.PK, UpSky, TFC Tours,
-              or Jinnah Travels.
+              import a JSON payload below to register UpSky, Rahimia Group,
+              Jinnah Travels, SAER.PK, or TFC Tours.
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-          {suppliers.map((supplier) => (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
+          {localSuppliers.map((supplier) => (
             <SupplierMarkupCard
               key={supplier.id}
               supplier={supplier}
               busyId={busyId}
               onSave={handleSaveMarkup}
+              onFlagToggled={handleSupplierFlagToggled}
             />
           ))}
         </div>
       )}
 
-      {/* Staged Review Queue (E-058) */}
+      {/* Staged & Quarantined Review Queue (E-058, ADM-08) */}
       <section
         aria-label="Staged Review Queue"
         className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-2xs"
       >
-        <div className="flex flex-col gap-3 border-b border-border/80 pb-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-col gap-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <Inbox className="size-4 text-gold-text" aria-hidden="true" />
-              <h2 className="font-sans text-sm font-bold text-foreground sm:text-base">
-                Staged Review Queue
-              </h2>
-              <Badge
-                variant="outline"
-                className={cn(
-                  "gap-1 font-sans text-[11px] font-bold",
-                  totalStagedCount > 0
-                    ? "border-status-warning-border bg-status-warning-bg text-status-warning"
-                    : "border-border bg-secondary text-muted-foreground"
+        <Tabs
+          value={inboxSubTab}
+          onValueChange={(val) => {
+            const nextTab = val === "quarantined" ? "quarantined" : "staged"
+            setInboxSubTab(nextTab)
+            if (nextTab === "quarantined" && !initialQuarantinedPage) {
+              void runQuarantinedQuery({
+                page: 1,
+                supplierId: quarantinedSupplierFilter,
+                itemKind: quarantinedKindFilter,
+              })
+            }
+          }}
+          className="flex flex-col gap-4"
+        >
+          <div className="flex flex-col gap-3 border-b border-border/80 pb-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Inbox className="size-4 text-gold-text" aria-hidden="true" />
+                <h2 className="font-sans text-sm font-bold text-foreground sm:text-base">
+                  Staged Review Queue
+                </h2>
+                <TabsList className="h-9 rounded-lg border border-border bg-secondary/60 p-1">
+                  <TabsTrigger
+                    value="staged"
+                    className="h-7 cursor-pointer gap-1.5 rounded-md px-2.5 text-xs font-semibold data-active:border data-active:border-gold-border data-active:bg-card data-active:text-primary"
+                  >
+                    <span>Staged Review</span>
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "h-4 px-1 font-mono text-[10px] font-bold tabular-nums",
+                        totalStagedCount > 0
+                          ? "border-status-warning-border bg-status-warning-bg text-status-warning"
+                          : "border-border bg-secondary text-muted-foreground"
+                      )}
+                    >
+                      {totalStagedCount.toLocaleString("en-PK")}
+                    </Badge>
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="quarantined"
+                    className="h-7 cursor-pointer gap-1.5 rounded-md px-2.5 text-xs font-semibold data-active:border data-active:border-gold-border data-active:bg-card data-active:text-primary"
+                  >
+                    <span>Quarantined</span>
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "h-4 px-1 font-mono text-[10px] font-bold tabular-nums",
+                        quarantinedPage.totalCount > 0
+                          ? "border-status-danger-border bg-status-danger-bg text-status-danger"
+                          : "border-border bg-secondary text-muted-foreground"
+                      )}
+                    >
+                      {quarantinedPage.totalCount.toLocaleString("en-PK")}
+                    </Badge>
+                  </TabsTrigger>
+                </TabsList>
+                {(isFetchingStaged || isFetchingQuarantined) && (
+                  <Loader2
+                    className="size-3.5 animate-spin text-primary motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
                 )}
-              >
-                <span className="font-mono tabular-nums">
-                  {totalStagedCount.toLocaleString("en-PK")}
-                </span>
-                <span>staged</span>
-              </Badge>
-              {isFetchingStaged && (
-                <Loader2
-                  className="size-3.5 animate-spin text-primary motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-              )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {inboxSubTab === "staged"
+                  ? "Review staged vendor items before publishing live or dismissing from future sync queues. Inspect full hotel combinations before publishing Umrah flight groups."
+                  : "Rows quarantined by vendor sync validation with exact rejection reasons (expired dates, inverted returns, QA placeholder hotels, or schema mismatches)."}
+              </p>
             </div>
-            <p className="text-xs text-muted-foreground">
-              Review staged vendor items before publishing live or dismissing
-              from future sync queues. Resold TFC inventory via UpSky is badged
-              explicitly below.
-            </p>
+
+            {inboxSubTab === "staged" && selectedIds.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={Boolean(busyId) || isFetchingStaged}
+                  onClick={() =>
+                    void handlePublishStagedItems(
+                      visibleStagedItems.filter((item) =>
+                        selectedSet.has(item.id)
+                      )
+                    )
+                  }
+                  className="h-8 cursor-pointer gap-1.5 bg-primary text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+                >
+                  {busyId === "publish-selected" ? (
+                    <Loader2
+                      className="size-3.5 animate-spin text-gold motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Upload className="size-3.5 text-gold" aria-hidden="true" />
+                  )}
+                  <span>
+                    Publish Selected (
+                    <span className="font-mono tabular-nums">
+                      {selectedIds.length}
+                    </span>
+                    )
+                  </span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={Boolean(busyId) || isFetchingStaged}
+                  onClick={() => void handleDismissStagedItems(selectedIds)}
+                  className="h-8 cursor-pointer gap-1.5 border-status-danger-border text-xs font-semibold text-status-danger hover:bg-status-danger-bg"
+                >
+                  {busyId === "dismiss-selected" ? (
+                    <Loader2
+                      className="size-3.5 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    Dismiss Selected (
+                    <span className="font-mono tabular-nums">
+                      {selectedIds.length}
+                    </span>
+                    )
+                  </span>
+                </Button>
+              </div>
+            )}
           </div>
 
-          {selectedIds.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                disabled={Boolean(busyId) || isFetchingStaged}
-                onClick={() =>
-                  void handlePublishStagedItems(
-                    visibleStagedItems.filter((item) =>
-                      selectedSet.has(item.id)
-                    )
-                  )
-                }
-                className="h-8 cursor-pointer gap-1.5 bg-primary text-xs font-semibold text-primary-foreground hover:bg-primary/90"
-              >
-                {busyId === "publish-selected" ? (
-                  <Loader2
-                    className="size-3.5 animate-spin text-gold motion-reduce:animate-none"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Upload className="size-3.5 text-gold" aria-hidden="true" />
-                )}
-                <span>
-                  Publish Selected (
-                  <span className="font-mono tabular-nums">
-                    {selectedIds.length}
-                  </span>
-                  )
-                </span>
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={Boolean(busyId) || isFetchingStaged}
-                onClick={() => void handleDismissStagedItems(selectedIds)}
-                className="h-8 cursor-pointer gap-1.5 border-status-danger-border text-xs font-semibold text-status-danger hover:bg-status-danger-bg"
-              >
-                {busyId === "dismiss-selected" ? (
-                  <Loader2
-                    className="size-3.5 animate-spin motion-reduce:animate-none"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Trash2 className="size-3.5" aria-hidden="true" />
-                )}
-                <span>
-                  Dismiss Selected (
-                  <span className="font-mono tabular-nums">
-                    {selectedIds.length}
-                  </span>
-                  )
-                </span>
-              </Button>
-            </div>
-          )}
-        </div>
+          <TabsContent value="staged" className="mt-0 flex flex-col gap-4">
 
         {/* Staged Queue Filters */}
         <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
@@ -1569,7 +3318,20 @@ export function VendorSyncInboxClient({
                           {formatPktTimestamp(item.lastSyncedAt)}
                         </TableCell>
                         <TableCell className="px-3 py-2.5 text-right align-top">
-                          <div className="flex items-center justify-end gap-1.5">
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            {item.itemKind === "umrah_package" && (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={Boolean(busyId) || isFetchingStaged}
+                                onClick={() => setInspectingItem(item)}
+                                className="cursor-pointer gap-1 border-gold-border bg-accent/25 text-[11px] font-semibold text-gold-text hover:bg-accent/50"
+                              >
+                                <Eye className="size-3" aria-hidden="true" />
+                                <span>Inspect Options</span>
+                              </Button>
+                            )}
                             <Button
                               type="button"
                               size="xs"
@@ -1700,7 +3462,64 @@ export function VendorSyncInboxClient({
             )}
           </div>
         )}
+          </TabsContent>
+
+          <TabsContent value="quarantined" className="mt-0">
+            <QuarantinedItemsPanel
+              suppliers={localSuppliers}
+              pageData={quarantinedPage}
+              loading={isFetchingQuarantined}
+              supplierFilter={quarantinedSupplierFilter}
+              kindFilter={quarantinedKindFilter}
+              onFilterChange={({ supplierId, itemKind }) => {
+                setQuarantinedSupplierFilter(supplierId)
+                setQuarantinedKindFilter(itemKind)
+                void runQuarantinedQuery({
+                  page: 1,
+                  supplierId,
+                  itemKind,
+                })
+              }}
+              onPageChange={(nextPage) =>
+                void runQuarantinedQuery({
+                  page: nextPage,
+                  supplierId: quarantinedSupplierFilter,
+                  itemKind: quarantinedKindFilter,
+                })
+              }
+              onRefresh={() =>
+                void runQuarantinedQuery({
+                  page: quarantinedPage.page,
+                  supplierId: quarantinedSupplierFilter,
+                  itemKind: quarantinedKindFilter,
+                })
+              }
+            />
+          </TabsContent>
+        </Tabs>
       </section>
+
+      <StagedOptionsInspectorSheet
+        item={inspectingItem}
+        open={Boolean(inspectingItem)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setInspectingItem(null)
+        }}
+        onPublished={(publishedId) => {
+          if (!isStagedServerBacked) {
+            setStagedItems((prev) => prev.filter((row) => row.id !== publishedId))
+          } else {
+            void runStagedQuery({
+              page: stagedMeta.page,
+              supplierId: stagedSupplierFilter,
+              itemKind: stagedKindFilter,
+              search: stagedSearch,
+            })
+          }
+          setSelectedIds((prev) => prev.filter((id) => id !== publishedId))
+          router.refresh()
+        }}
+      />
 
       {/* How Live Sync Works + Collapsible Manual Payload Import */}
       <div className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-2xs">
@@ -1729,12 +3548,21 @@ export function VendorSyncInboxClient({
                 ).
               </li>
               <li>
-                2. Synced Umrah flights, hotel matrices, and group ticket blocks
-                auto-publish live (or land in the Staged Review Queue when{" "}
+                2. Newly discovered items auto-publish live when{" "}
+                <code className="font-mono text-foreground">
+                  autoPublishNewItems
+                </code>{" "}
+                is enabled on a supplier, or land in the Staged Review Queue
+                when paused. Existing published packages and tickets refresh
+                prices and seats automatically when{" "}
                 <code className="font-mono text-foreground">
                   autoUpdatePublishedOnSync
                 </code>{" "}
-                is paused) with 0-priced tiers staying &ldquo;On Request&rdquo;.
+                is enabled; suppliers with{" "}
+                <code className="font-mono text-foreground">isActive</code>{" "}
+                paused are skipped during scheduled sync runs. Invalid rows are
+                held in the Quarantined tab with exact rejection reasons, and
+                0-priced tiers stay &ldquo;On Request&rdquo;.
               </li>
               <li>
                 3. Editing any supplier&apos;s markup above and clicking{" "}

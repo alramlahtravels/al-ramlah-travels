@@ -31,7 +31,6 @@ import {
   visaRates,
   ziyaratPlaces,
 } from "@/db/schema"
-import { parseMultiHotelOptionsJsonb } from "@/db/schema/jsonb-parsers"
 import { recordAuditLog } from "@/lib/audit-log"
 import { provisionStaffAccountInternal } from "@/lib/auth"
 import { requireSuperAdmin } from "@/lib/auth-guard"
@@ -40,9 +39,10 @@ import {
   sanitizeGoogleMapsUrl,
   sanitizeSafeHotelPhotoUrl,
 } from "@/lib/domain/hotel-canonical"
+import { extractPgErrorCode } from "@/lib/domain/pg-error-diagnostics"
+import { supportsSupplierCommission } from "@/lib/domain/vendor-registry"
 import {
-  computeVendorInfantRetailPricePkr,
-  computeVendorRetailPricePkr,
+  recalculateSupplierInventoryTx,
   slugifyVendorSegment,
 } from "@/lib/domain/vendor-sync"
 import { parsePhoneE164 } from "@/lib/phone"
@@ -145,36 +145,6 @@ interface PgErrorCandidate {
   message?: unknown
   cause?: unknown
   originalError?: unknown
-}
-
-export async function inspectPgErrorCodeForDiagnostics(
-  err: unknown
-): Promise<string | null> {
-  return extractPgErrorCode(err)
-}
-
-function extractPgErrorCode(err: unknown): string | null {
-  let current: unknown = err
-  let depth = 0
-  while (current && typeof current === "object" && depth < 7) {
-    const candidate = current as PgErrorCandidate
-    if (
-      typeof candidate.code === "string" &&
-      /^\d{5}$|^[0-9A-Z]{5}$/.test(candidate.code)
-    ) {
-      return candidate.code
-    }
-    if (
-      candidate.originalError &&
-      typeof candidate.originalError === "object" &&
-      typeof (candidate.originalError as PgErrorCandidate).code === "string"
-    ) {
-      return String((candidate.originalError as PgErrorCandidate).code)
-    }
-    current = candidate.cause
-    depth += 1
-  }
-  return null
 }
 
 function collectErrorMessages(err: unknown): string {
@@ -422,6 +392,48 @@ export async function upsertHotel(rawInput: unknown) {
           return null
         }
 
+        if (before) {
+          const prevName = before.name.trim()
+          const nextName = validated.name.trim()
+          const prevCanonicalKey = before.canonicalKey?.trim() || ""
+          const isRenamed =
+            prevName !== nextName ||
+            (Boolean(prevCanonicalKey) &&
+              prevCanonicalKey !== resolvedCanonicalKey)
+          if (isRenamed) {
+            const prevCanonical = canonicalizeHotelName(before.city, prevName)
+            const oldAliases = [
+              {
+                hotelId: updated.id,
+                city: before.city,
+                aliasName: prevName,
+                normalizedAlias: (
+                  prevCanonical.normalizedAlias || prevName.toLowerCase()
+                ).slice(0, 160),
+              },
+              ...(prevCanonicalKey
+                ? [
+                    {
+                      hotelId: updated.id,
+                      city: before.city,
+                      aliasName: prevName,
+                      normalizedAlias: prevCanonicalKey.slice(0, 160),
+                    },
+                  ]
+                : []),
+            ].filter((item) => item.normalizedAlias.length > 0)
+            const dedupedOldAliases = Array.from(
+              new Map(oldAliases.map((a) => [a.normalizedAlias, a])).values()
+            )
+            if (dedupedOldAliases.length > 0) {
+              await tx
+                .insert(hotelAliases)
+                .values(dedupedOldAliases)
+                .onConflictDoNothing()
+            }
+          }
+        }
+
         if (resolvedAlias) {
           await tx
             .insert(hotelAliases)
@@ -585,15 +597,19 @@ export async function upsertHotel(rawInput: unknown) {
   }
 }
 
+const extendedMergeHotelsSchema = mergeHotelsSchema.safeExtend({
+  verifyTarget: z.boolean().optional().default(true),
+})
+
 export async function mergeHotelsAction(rawInput: unknown) {
   const adminSession = await requireSuperAdmin()
-  const parsed = mergeHotelsSchema.safeParse(rawInput)
+  const parsed = extendedMergeHotelsSchema.safeParse(rawInput)
   if (!parsed.success) {
     const formatted = formatZodIssues(parsed.error)
     return { success: false as const, ...formatted }
   }
 
-  const { sourceHotelId, targetHotelId } = parsed.data
+  const { sourceHotelId, targetHotelId, verifyTarget } = parsed.data
   const clientIp = await resolveAuditClientIp()
 
   try {
@@ -623,12 +639,20 @@ export async function mergeHotelsAction(rawInput: unknown) {
       ] = await Promise.all([
         tx
           .update(groupPackages)
-          .set({ makkahHotelId: target.id, updatedAt: new Date() })
+          .set({
+            makkahHotelId: target.id,
+            makkahHotelNameSnapshot: target.name,
+            updatedAt: new Date(),
+          })
           .where(eq(groupPackages.makkahHotelId, source.id))
           .returning({ id: groupPackages.id }),
         tx
           .update(groupPackages)
-          .set({ madinahHotelId: target.id, updatedAt: new Date() })
+          .set({
+            madinahHotelId: target.id,
+            madinahHotelNameSnapshot: target.name,
+            updatedAt: new Date(),
+          })
           .where(eq(groupPackages.madinahHotelId, source.id))
           .returning({ id: groupPackages.id }),
         tx
@@ -725,6 +749,7 @@ export async function mergeHotelsAction(rawInput: unknown) {
           googleMapsUrl: mergedGoogleMapsUrl,
           latitude: mergedLatitude,
           longitude: mergedLongitude,
+          isVerified: target.isVerified || verifyTarget !== false,
           updatedAt: new Date(),
         })
         .where(eq(hotels.id, target.id))
@@ -3243,465 +3268,6 @@ export async function getSystemConfigHealthAction(): Promise<{
   return { success: true as const, data: snapshot }
 }
 
-function adjustCatalogNetForCommissionDelta(
-  prevNet: number | null | undefined,
-  commissionDelta: number
-): number | null {
-  if (prevNet === null || prevNet === undefined) {
-    return null
-  }
-  if (prevNet <= 0) {
-    return 0
-  }
-  if (commissionDelta === 0) {
-    return prevNet
-  }
-  return Math.max(0, prevNet - commissionDelta)
-}
-
-function adjustCatalogOptionalNetForCommissionDelta(
-  prevNet: number | null | undefined,
-  commissionDelta: number
-): number | null | undefined {
-  if (prevNet === undefined) return undefined
-  return adjustCatalogNetForCommissionDelta(prevNet, commissionDelta)
-}
-
-async function recalculateSupplierInventoryInCatalogTx(params: {
-  tx: TransactionClient
-  supplierId: string
-  vendorAdapter: (typeof suppliers.$inferSelect)["vendorAdapter"]
-  umrahMarkupMode: "fixed_pkr" | "percent"
-  umrahMarkupValue: number
-  ticketMarkupMode: "fixed_pkr" | "percent"
-  ticketMarkupValue: number
-  commissionDelta: number
-  recalcPackages: boolean
-  recalcTickets: boolean
-  now: Date
-}): Promise<{
-  updatedPackagesCount: number
-  updatedTicketsCount: number
-  skippedCustomPackagesCount: number
-  skippedCustomTicketsCount: number
-}> {
-  const {
-    tx,
-    supplierId,
-    umrahMarkupMode,
-    umrahMarkupValue,
-    ticketMarkupMode,
-    ticketMarkupValue,
-    commissionDelta,
-    recalcPackages,
-    recalcTickets,
-    now,
-  } = params
-  const nowIso = now.toISOString()
-
-  let updatedPackagesCount = 0
-  let skippedCustomPackagesCount = 0
-  let updatedTicketsCount = 0
-  let skippedCustomTicketsCount = 0
-
-  if (recalcPackages) {
-    const supplierPackages = await tx
-      .select()
-      .from(groupPackages)
-      .where(eq(groupPackages.supplierId, supplierId))
-
-    const pkgUpdates: Array<{
-      id: string
-      netSharingPkr: number | null
-      netQuintPkr: number | null
-      netQuadPkr: number | null
-      netTriplePkr: number | null
-      netDoublePkr: number | null
-      sharingPricePkr: number
-      quintPricePkr: number
-      quadPricePkr: number
-      triplePricePkr: number
-      doublePricePkr: number
-      childWithoutBedPricePkr: number
-      infantPricePkr: number
-      multiHotelOptions: (typeof groupPackages.$inferSelect)["multiHotelOptions"]
-    }> = []
-
-    for (const pkg of supplierPackages) {
-      if (pkg.hasCustomMarkup === true) {
-        skippedCustomPackagesCount += 1
-        continue
-      }
-
-      const nextNetSharingPkr = adjustCatalogNetForCommissionDelta(
-        pkg.netSharingPkr,
-        commissionDelta
-      )
-      const nextNetQuintPkr = adjustCatalogNetForCommissionDelta(
-        pkg.netQuintPkr,
-        commissionDelta
-      )
-      const nextNetQuadPkr = adjustCatalogNetForCommissionDelta(
-        pkg.netQuadPkr,
-        commissionDelta
-      )
-      const nextNetTriplePkr = adjustCatalogNetForCommissionDelta(
-        pkg.netTriplePkr,
-        commissionDelta
-      )
-      const nextNetDoublePkr = adjustCatalogNetForCommissionDelta(
-        pkg.netDoublePkr,
-        commissionDelta
-      )
-
-      const hasAnyNet =
-        (nextNetSharingPkr ?? 0) > 0 ||
-        (nextNetQuintPkr ?? 0) > 0 ||
-        (nextNetQuadPkr ?? 0) > 0 ||
-        (nextNetTriplePkr ?? 0) > 0 ||
-        (nextNetDoublePkr ?? 0) > 0
-
-      const parsedMulti = parseMultiHotelOptionsJsonb(pkg.multiHotelOptions)
-      const updatedMulti = parsedMulti.map((opt) => {
-        const optNetSharing = adjustCatalogOptionalNetForCommissionDelta(
-          opt.netSharingPkr,
-          commissionDelta
-        )
-        const optNetQuint = adjustCatalogOptionalNetForCommissionDelta(
-          opt.netQuintPkr,
-          commissionDelta
-        )
-        const optNetQuad = adjustCatalogOptionalNetForCommissionDelta(
-          opt.netQuadPkr,
-          commissionDelta
-        )
-        const optNetTriple = adjustCatalogOptionalNetForCommissionDelta(
-          opt.netTriplePkr,
-          commissionDelta
-        )
-        const optNetDouble = adjustCatalogOptionalNetForCommissionDelta(
-          opt.netDoublePkr,
-          commissionDelta
-        )
-
-        return {
-          ...opt,
-          ...(optNetSharing !== undefined
-            ? { netSharingPkr: optNetSharing }
-            : {}),
-          ...(optNetQuint !== undefined ? { netQuintPkr: optNetQuint } : {}),
-          ...(optNetQuad !== undefined ? { netQuadPkr: optNetQuad } : {}),
-          ...(optNetTriple !== undefined ? { netTriplePkr: optNetTriple } : {}),
-          ...(optNetDouble !== undefined ? { netDoublePkr: optNetDouble } : {}),
-          sharingPricePkr:
-            optNetSharing !== undefined && optNetSharing !== null
-              ? computeVendorRetailPricePkr(
-                  optNetSharing,
-                  umrahMarkupMode,
-                  umrahMarkupValue
-                )
-              : opt.sharingPricePkr,
-          quintPricePkr:
-            optNetQuint !== undefined && optNetQuint !== null
-              ? computeVendorRetailPricePkr(
-                  optNetQuint,
-                  umrahMarkupMode,
-                  umrahMarkupValue
-                )
-              : (opt.quintPricePkr ?? 0),
-          quadPricePkr:
-            optNetQuad !== undefined && optNetQuad !== null
-              ? computeVendorRetailPricePkr(
-                  optNetQuad,
-                  umrahMarkupMode,
-                  umrahMarkupValue
-                )
-              : opt.quadPricePkr,
-          triplePricePkr:
-            optNetTriple !== undefined && optNetTriple !== null
-              ? computeVendorRetailPricePkr(
-                  optNetTriple,
-                  umrahMarkupMode,
-                  umrahMarkupValue
-                )
-              : opt.triplePricePkr,
-          doublePricePkr:
-            optNetDouble !== undefined && optNetDouble !== null
-              ? computeVendorRetailPricePkr(
-                  optNetDouble,
-                  umrahMarkupMode,
-                  umrahMarkupValue
-                )
-              : opt.doublePricePkr,
-        }
-      })
-
-      pkgUpdates.push({
-        id: pkg.id,
-        netSharingPkr: nextNetSharingPkr,
-        netQuintPkr: nextNetQuintPkr,
-        netQuadPkr: nextNetQuadPkr,
-        netTriplePkr: nextNetTriplePkr,
-        netDoublePkr: nextNetDoublePkr,
-        sharingPricePkr: hasAnyNet
-          ? computeVendorRetailPricePkr(
-              nextNetSharingPkr,
-              umrahMarkupMode,
-              umrahMarkupValue
-            )
-          : pkg.sharingPricePkr,
-        quintPricePkr: hasAnyNet
-          ? computeVendorRetailPricePkr(
-              nextNetQuintPkr,
-              umrahMarkupMode,
-              umrahMarkupValue
-            )
-          : pkg.quintPricePkr,
-        quadPricePkr: hasAnyNet
-          ? computeVendorRetailPricePkr(
-              nextNetQuadPkr,
-              umrahMarkupMode,
-              umrahMarkupValue
-            )
-          : pkg.quadPricePkr,
-        triplePricePkr: hasAnyNet
-          ? computeVendorRetailPricePkr(
-              nextNetTriplePkr,
-              umrahMarkupMode,
-              umrahMarkupValue
-            )
-          : pkg.triplePricePkr,
-        doublePricePkr: hasAnyNet
-          ? computeVendorRetailPricePkr(
-              nextNetDoublePkr,
-              umrahMarkupMode,
-              umrahMarkupValue
-            )
-          : pkg.doublePricePkr,
-        childWithoutBedPricePkr: hasAnyNet
-          ? computeVendorRetailPricePkr(
-              pkg.netChildWithoutBedPkr,
-              umrahMarkupMode,
-              umrahMarkupValue
-            )
-          : pkg.childWithoutBedPricePkr,
-        infantPricePkr:
-          (pkg.netInfantPkr ?? 0) > 0
-            ? computeVendorInfantRetailPricePkr(
-                pkg.netInfantPkr,
-                umrahMarkupMode,
-                umrahMarkupValue
-              )
-            : pkg.infantPricePkr,
-        multiHotelOptions: updatedMulti,
-      })
-    }
-
-    const chunkSize = 150
-    for (let i = 0; i < pkgUpdates.length; i += chunkSize) {
-      const chunk = pkgUpdates.slice(i, i + chunkSize)
-      const valuesSql = sql.join(
-        chunk.map(
-          (u) => sql`(
-            ${u.id}::uuid,
-            ${u.netSharingPkr}::bigint,
-            ${u.netQuintPkr}::bigint,
-            ${u.netQuadPkr}::bigint,
-            ${u.netTriplePkr}::bigint,
-            ${u.netDoublePkr}::bigint,
-            ${u.sharingPricePkr}::bigint,
-            ${u.quintPricePkr}::bigint,
-            ${u.quadPricePkr}::bigint,
-            ${u.triplePricePkr}::bigint,
-            ${u.doublePricePkr}::bigint,
-            ${u.childWithoutBedPricePkr}::bigint,
-            ${u.infantPricePkr}::bigint,
-            ${umrahMarkupMode}::markup_mode,
-            ${umrahMarkupValue}::integer,
-            ${JSON.stringify(u.multiHotelOptions)}::jsonb
-          )`
-        ),
-        sql`, `
-      )
-      await tx.execute(sql`
-        UPDATE group_packages AS gp
-        SET
-          net_sharing_pkr = v.net_sharing_pkr,
-          net_quint_pkr = v.net_quint_pkr,
-          net_quad_pkr = v.net_quad_pkr,
-          net_triple_pkr = v.net_triple_pkr,
-          net_double_pkr = v.net_double_pkr,
-          sharing_price_pkr = v.sharing_price_pkr,
-          quint_price_pkr = v.quint_price_pkr,
-          quad_price_pkr = v.quad_price_pkr,
-          triple_price_pkr = v.triple_price_pkr,
-          double_price_pkr = v.double_price_pkr,
-          child_without_bed_price_pkr = v.child_without_bed_price_pkr,
-          infant_price_pkr = v.infant_price_pkr,
-          markup_mode = v.markup_mode,
-          markup_value = v.markup_value,
-          has_custom_markup = false,
-          multi_hotel_options = v.multi_hotel_options,
-          updated_at = ${nowIso}::timestamptz
-        FROM (VALUES ${valuesSql}) AS v(
-          id, net_sharing_pkr, net_quint_pkr, net_quad_pkr,
-          net_triple_pkr, net_double_pkr, sharing_price_pkr,
-          quint_price_pkr, quad_price_pkr, triple_price_pkr,
-          double_price_pkr, child_without_bed_price_pkr,
-          infant_price_pkr, markup_mode, markup_value, multi_hotel_options
-        )
-        WHERE gp.id = v.id
-      `)
-
-      const depValuesSql = sql.join(
-        chunk.map(
-          (u) => sql`(
-            ${u.id}::uuid,
-            ${u.sharingPricePkr}::bigint,
-            ${u.quintPricePkr}::bigint,
-            ${u.quadPricePkr}::bigint,
-            ${u.triplePricePkr}::bigint,
-            ${u.doublePricePkr}::bigint
-          )`
-        ),
-        sql`, `
-      )
-      await tx.execute(sql`
-        UPDATE group_departures AS gd
-        SET
-          sharing_price_override_pkr = CASE
-            WHEN gd.sharing_price_override_pkr IS NOT NULL
-            THEN NULLIF(v.sharing_price_pkr, 0)
-            ELSE NULL
-          END,
-          quint_price_override_pkr = CASE
-            WHEN gd.quint_price_override_pkr IS NOT NULL
-            THEN NULLIF(v.quint_price_pkr, 0)
-            ELSE NULL
-          END,
-          quad_price_override_pkr = CASE
-            WHEN gd.quad_price_override_pkr IS NOT NULL
-            THEN NULLIF(v.quad_price_pkr, 0)
-            ELSE NULL
-          END,
-          triple_price_override_pkr = CASE
-            WHEN gd.triple_price_override_pkr IS NOT NULL
-            THEN NULLIF(v.triple_price_pkr, 0)
-            ELSE NULL
-          END,
-          double_price_override_pkr = CASE
-            WHEN gd.double_price_override_pkr IS NOT NULL
-            THEN NULLIF(v.double_price_pkr, 0)
-            ELSE NULL
-          END,
-          updated_at = ${nowIso}::timestamptz
-        FROM (VALUES ${depValuesSql}) AS v(
-          package_id, sharing_price_pkr, quint_price_pkr,
-          quad_price_pkr, triple_price_pkr, double_price_pkr
-        )
-        WHERE gd.package_id = v.package_id
-          AND (
-            gd.sharing_price_override_pkr IS NOT NULL
-            OR gd.quint_price_override_pkr IS NOT NULL
-            OR gd.quad_price_override_pkr IS NOT NULL
-            OR gd.triple_price_override_pkr IS NOT NULL
-            OR gd.double_price_override_pkr IS NOT NULL
-          )
-      `)
-    }
-    updatedPackagesCount = pkgUpdates.length
-  }
-
-  if (recalcTickets) {
-    const supplierTickets = await tx
-      .select()
-      .from(groupTickets)
-      .where(eq(groupTickets.supplierId, supplierId))
-
-    const ticketUpdates: Array<{
-      id: string
-      adultPricePkr: number
-      childPricePkr: number
-      infantPricePkr: number
-    }> = []
-
-    for (const t of supplierTickets) {
-      if (t.hasCustomMarkup === true) {
-        skippedCustomTicketsCount += 1
-        continue
-      }
-      if ((t.netAdultPkr ?? 0) <= 0) {
-        continue
-      }
-      ticketUpdates.push({
-        id: t.id,
-        adultPricePkr: Math.max(
-          1,
-          computeVendorRetailPricePkr(
-            t.netAdultPkr,
-            ticketMarkupMode,
-            ticketMarkupValue
-          )
-        ),
-        childPricePkr: computeVendorRetailPricePkr(
-          t.netChildPkr,
-          ticketMarkupMode,
-          ticketMarkupValue
-        ),
-        infantPricePkr:
-          (t.netInfantPkr ?? 0) > 0
-            ? computeVendorInfantRetailPricePkr(
-                t.netInfantPkr,
-                ticketMarkupMode,
-                ticketMarkupValue
-              )
-            : t.infantPricePkr,
-      })
-    }
-
-    const chunkSize = 150
-    for (let i = 0; i < ticketUpdates.length; i += chunkSize) {
-      const chunk = ticketUpdates.slice(i, i + chunkSize)
-      const valuesSql = sql.join(
-        chunk.map(
-          (t) => sql`(
-            ${t.id}::uuid,
-            ${t.adultPricePkr}::bigint,
-            ${t.childPricePkr}::bigint,
-            ${t.infantPricePkr}::bigint,
-            ${ticketMarkupMode}::markup_mode,
-            ${ticketMarkupValue}::integer
-          )`
-        ),
-        sql`, `
-      )
-      await tx.execute(sql`
-        UPDATE group_tickets AS gt
-        SET
-          adult_price_pkr = v.adult_price_pkr,
-          child_price_pkr = v.child_price_pkr,
-          infant_price_pkr = v.infant_price_pkr,
-          markup_mode = v.markup_mode,
-          markup_value = v.markup_value,
-          has_custom_markup = false,
-          updated_at = ${nowIso}::timestamptz
-        FROM (VALUES ${valuesSql}) AS v(
-          id, adult_price_pkr, child_price_pkr, infant_price_pkr, markup_mode, markup_value
-        )
-        WHERE gt.id = v.id
-      `)
-    }
-    updatedTicketsCount = ticketUpdates.length
-  }
-
-  return {
-    updatedPackagesCount,
-    updatedTicketsCount,
-    skippedCustomPackagesCount,
-    skippedCustomTicketsCount,
-  }
-}
-
 export async function upsertSupplier(rawInput: unknown) {
   const adminSession = await requireSuperAdmin()
   const parsed = supplierSchema.safeParse(rawInput)
@@ -3769,8 +3335,8 @@ export async function upsertSupplier(rawInput: unknown) {
           beforeSupplier.ticketMarkupMode !== updated.ticketMarkupMode ||
           beforeSupplier.ticketMarkupValue !== updated.ticketMarkupValue
         const supportsCommission =
-          updated.vendorAdapter === "upsky_mcp" ||
-          updated.vendorAdapter === "jinnah_mcp"
+          updated.supportsCommissionDeduction === true ||
+          supportsSupplierCommission(updated.vendorAdapter)
         const prevCommission = beforeSupplier.commissionDeductionPkr ?? 0
         const nextCommission = updated.commissionDeductionPkr ?? 0
         const commissionDelta = supportsCommission
@@ -3780,17 +3346,17 @@ export async function upsertSupplier(rawInput: unknown) {
 
         const recalcStats =
           umrahRuleChanged || ticketRuleChanged || commissionChanged
-            ? await recalculateSupplierInventoryInCatalogTx({
-                tx,
+            ? await recalculateSupplierInventoryTx(tx, {
                 supplierId: updated.id,
-                vendorAdapter: updated.vendorAdapter,
                 umrahMarkupMode: updated.umrahMarkupMode,
                 umrahMarkupValue: updated.umrahMarkupValue,
                 ticketMarkupMode: updated.ticketMarkupMode,
                 ticketMarkupValue: updated.ticketMarkupValue,
                 commissionDelta,
+                supportsCommissionDeduction: supportsCommission,
                 recalcPackages: umrahRuleChanged || commissionDelta !== 0,
                 recalcTickets: ticketRuleChanged,
+                overwriteCustomMarkups: false,
                 now,
               })
             : {

@@ -2764,8 +2764,8 @@ export function PackageWorkbenchClient({
               No Umrah Packages Loaded Yet
             </EmptyTitle>
             <EmptyDescription className="text-xs">
-              Create a manual Umrah package or sync live flights from SAER.PK,
-              UpSky, The Flight Centre, and Jinnah Travels (JNH).
+              Create a manual Umrah package or sync live flights from UpSky,
+              Rahimia Group, Jinnah Travels, SAER.PK, and The Flight Centre.
             </EmptyDescription>
           </EmptyHeader>
           {isSuperAdmin && (
@@ -2796,7 +2796,7 @@ export function PackageWorkbenchClient({
             <EmptyDescription className="text-xs">
               {hasActiveFilters
                 ? "Switch status (Active / Hidden / All) or clear active search and gateway filters."
-                : "Create a manual Umrah package or sync live flights from SAER.PK, UpSky, The Flight Centre, and Jinnah Travels (JNH)."}
+                : "Create a manual Umrah package or sync live flights from UpSky, Rahimia Group, Jinnah Travels, SAER.PK, and The Flight Centre."}
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
