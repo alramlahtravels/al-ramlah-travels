@@ -371,6 +371,7 @@ function GroupTicketFormBody({
 
       onSaved({
         ...res.data,
+        mealIncluded: res.data.mealIncluded ?? false,
         airline: selectedAirline,
         departureCity: selectedCity,
         supplier: ticket?.supplier ?? null,

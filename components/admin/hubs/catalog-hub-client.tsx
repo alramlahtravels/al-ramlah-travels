@@ -241,6 +241,8 @@ const ADAPTER_LABELS: Record<SupplierRecord["vendorAdapter"], string> = {
   tfc_mcp: getVendorAdapterLabel("tfc_mcp"),
   jinnah_mcp: getVendorAdapterLabel("jinnah_mcp"),
   rahimia_mcp: getVendorAdapterLabel("rahimia_mcp"),
+  skypass_mcp: getVendorAdapterLabel("skypass_mcp"),
+  kpt_mcp: getVendorAdapterLabel("kpt_mcp"),
 }
 
 function getCommissionVendorName(

@@ -801,7 +801,7 @@ function seedDefaultFixtures(): void {
       id: HOTEL_MAKKAH_ID,
       city: "makkah",
       name: "Al Kiswah Tower",
-      canonicalKey: "kiswah",
+      canonicalKey: "kiswah-tower",
     },
     {
       id: HOTEL_MADINAH_ID,
@@ -1466,7 +1466,7 @@ describe("Remediation Suite — Studio Actions, Queries & UI (E-013, E-021, E-02
           entry.sql.includes("REGEXP_REPLACE")
       )
       expect(staffSearchSql?.sql).toContain(
-        "^(sar|upk|tfc|jnh|saer|upsky|jinnah|rhm|rahimia|fup|up|ug|upv)-"
+        "^(sar|upk|tfc|jnh|saer|upsky|jinnah|rhm|rahimia|fup|up|ug|upv|sky|skypass|kpt|kpttravels)-"
       )
 
       mockState.authMode = "super_admin"

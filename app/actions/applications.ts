@@ -175,6 +175,7 @@ export interface PublicStatusApplicationDto {
     | "makkah_madinah"
     | "madinah_makkah"
     | "makkah_madinah_makkah"
+    | "madinah_makkah_madinah"
     | "makkah_madinah_jeddah"
     | "makkah_only"
     | "madinah_only"

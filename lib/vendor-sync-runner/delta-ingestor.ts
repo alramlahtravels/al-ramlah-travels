@@ -10,6 +10,7 @@ import {
   type VendorDeltaIngestionResult,
   type VendorItemHashes,
   type VendorItemHashesInput,
+  type VendorSyncSchemaVersion,
 } from "./types"
 
 const MAX_PACKAGES_PER_CHUNK = 20
@@ -18,13 +19,23 @@ export const MAX_PACKAGE_CHUNK_BYTES = 2_000_000
 export const MAX_VENDOR_SYNC_CHUNK_BYTES = 3_500_000
 export const DEFAULT_DROP_BREAKER_RATIO = 0.5
 export const DEFAULT_DROP_BREAKER_CONFIRMATIONS = 2
+export const CHUNK_POST_TIMEOUT_MS = 65_000
 const MIN_CHUNK_DELAY_MS = 2_500
 const DEFAULT_CHUNK_DELAY_MS = 2_600
+
+export type HashPublishMode = "pub" | "stg"
 
 export class DeltaIngestionError extends Error {
   public readonly needsRevalidation: boolean
   public readonly postsSent: number
   public readonly committedHashes: VendorItemHashes
+  public readonly httpStatus: number | null
+  public readonly itemsPublished: number
+  public readonly itemsStaged: number
+  public readonly itemsQuarantined: number
+  public readonly itemsClosed: number
+  public readonly quarantinedRefs: string[]
+  public readonly responses: Array<Record<string, unknown>>
 
   constructor(
     message: string,
@@ -32,6 +43,13 @@ export class DeltaIngestionError extends Error {
       needsRevalidation: boolean
       postsSent: number
       committedHashes: VendorItemHashes
+      httpStatus?: number | null
+      itemsPublished?: number
+      itemsStaged?: number
+      itemsQuarantined?: number
+      itemsClosed?: number
+      quarantinedRefs?: string[]
+      responses?: Array<Record<string, unknown>>
     }
   ) {
     super(message)
@@ -39,6 +57,13 @@ export class DeltaIngestionError extends Error {
     this.needsRevalidation = details.needsRevalidation
     this.postsSent = details.postsSent
     this.committedHashes = details.committedHashes
+    this.httpStatus = details.httpStatus ?? null
+    this.itemsPublished = details.itemsPublished ?? 0
+    this.itemsStaged = details.itemsStaged ?? 0
+    this.itemsQuarantined = details.itemsQuarantined ?? 0
+    this.itemsClosed = details.itemsClosed ?? 0
+    this.quarantinedRefs = details.quarantinedRefs ?? []
+    this.responses = details.responses ?? []
   }
 }
 
@@ -100,15 +125,26 @@ export function hashCanonicalItem(item: unknown): string {
   return `sha256:${digest}`
 }
 
+export function hashCanonicalItemWithMode(
+  item: unknown,
+  mode: HashPublishMode
+): string {
+  return `${mode}:${hashCanonicalItem(item)}`
+}
+
 export interface ComputeVendorDeltaInput {
   vendor: RunnerVendorKey
   packages: readonly AlRamlahVendorSyncPackageV2[]
   tickets: readonly AlRamlahVendorSyncTicketV2[]
   calculatorCatalog?: AlRamlahVendorSyncCalculatorCatalogV2
   prevHashes: VendorItemHashesInput
+  packagePublishMode?: HashPublishMode
+  ticketPublishMode?: HashPublishMode
   summaryScanHealthy: boolean
   packageScanHealthy?: boolean
   ticketScanHealthy?: boolean
+  explicitEmptyPackageScope?: boolean
+  explicitEmptyTicketScope?: boolean
   packageScopeComplete?: boolean
   ticketScopeComplete?: boolean
   reconcileWithFlight?: boolean
@@ -156,6 +192,8 @@ export interface ComputedVendorDelta {
         reconcileWithFlight?: boolean
         reconcileLandOnly?: boolean
         reconcileTickets?: boolean
+        explicitEmptyPackageScope?: boolean
+        explicitEmptyTicketScope?: boolean
       }
     | undefined
   hasAnyChange: boolean
@@ -229,6 +267,9 @@ export function computeVendorDelta(
   const prevTransports = input.prevHashes.transports ?? {}
   const prevConfirmations = input.prevConsecutiveDropConfirmations ?? {}
 
+  const packagePublishMode: HashPublishMode = input.packagePublishMode ?? "pub"
+  const ticketPublishMode: HashPublishMode = input.ticketPublishMode ?? "pub"
+
   const changedPackages: AlRamlahVendorSyncPackageV2[] = []
   const packageHashesByRef: Record<string, string> = {}
   const warnings: string[] = []
@@ -250,9 +291,16 @@ export function computeVendorDelta(
         `Package "${rawPkg.vendorExternalRef}" truncated hotelOptions ${rawPkg.hotelOptions.length} -> ${pkg.hotelOptions.length} to fit ${packageBudgetBytes}B chunk budget.`
       )
     }
-    const h = hashCanonicalItem(pkg)
-    packageHashesByRef[pkg.vendorExternalRef] = h
-    if (prevPackages[pkg.vendorExternalRef] !== h) {
+    const ref =
+      typeof pkg.vendorExternalRef === "string" ? pkg.vendorExternalRef.trim() : ""
+    const h = hashCanonicalItemWithMode(pkg, packagePublishMode)
+    if (ref) {
+      packageHashesByRef[ref] = h
+      if (prevPackages[ref] !== h) {
+        changedPackages.push(pkg)
+      }
+    } else {
+      // Malformed row without vendorExternalRef: push once so server-side per-row quarantine records it
       changedPackages.push(pkg)
     }
   }
@@ -260,9 +308,15 @@ export function computeVendorDelta(
   const changedTickets: AlRamlahVendorSyncTicketV2[] = []
   const ticketHashesByRef: Record<string, string> = {}
   for (const tkt of input.tickets) {
-    const h = hashCanonicalItem(tkt)
-    ticketHashesByRef[tkt.vendorExternalRef] = h
-    if (prevTickets[tkt.vendorExternalRef] !== h) {
+    const ref =
+      typeof tkt.vendorExternalRef === "string" ? tkt.vendorExternalRef.trim() : ""
+    const h = hashCanonicalItemWithMode(tkt, ticketPublishMode)
+    if (ref) {
+      ticketHashesByRef[ref] = h
+      if (prevTickets[ref] !== h) {
+        changedTickets.push(tkt)
+      }
+    } else {
       changedTickets.push(tkt)
     }
   }
@@ -308,11 +362,19 @@ export function computeVendorDelta(
 
   const activePkgList = (input.activePackageRefs ?? []).filter(Boolean)
   const activeTktList = (input.activeTicketRefs ?? []).filter(Boolean)
-  const pkgScanHealthy = input.packageScanHealthy ?? input.summaryScanHealthy
-  const tktScanHealthy = input.ticketScanHealthy ?? input.summaryScanHealthy
+  const explicitEmptyPackageScope = input.explicitEmptyPackageScope === true
+  const explicitEmptyTicketScope = input.explicitEmptyTicketScope === true
+  const forceReconcile = input.forceReconcile === true
+  const pkgScanHealthy =
+    input.packageScanHealthy ??
+    (input.summaryScanHealthy &&
+      (input.packages.length > 0 || explicitEmptyPackageScope || forceReconcile))
+  const tktScanHealthy =
+    input.ticketScanHealthy ??
+    (input.summaryScanHealthy &&
+      (input.tickets.length > 0 || explicitEmptyTicketScope || forceReconcile))
   const pkgScopeComplete = input.packageScopeComplete === true
   const tktScopeComplete = input.ticketScopeComplete === true
-  const forceReconcile = input.forceReconcile === true
 
   const dropBreakerTripped: string[] = []
   let dropRatioPrev: number | null = null
@@ -322,10 +384,22 @@ export function computeVendorDelta(
     ConsecutiveDropConfirmation
   > = { ...prevConfirmations }
 
+  const allowEmptyPkgWipe = explicitEmptyPackageScope || forceReconcile
   const wantsPackageRecon =
     pkgScanHealthy &&
-    (activePkgList.length > 0 || pkgScopeComplete) &&
+    (activePkgList.length > 0 || (pkgScopeComplete && allowEmptyPkgWipe)) &&
     (input.reconcileWithFlight !== false || input.reconcileLandOnly !== false)
+  if (
+    pkgScanHealthy &&
+    activePkgList.length === 0 &&
+    pkgScopeComplete &&
+    !allowEmptyPkgWipe &&
+    Object.keys(prevPackages).length > 0
+  ) {
+    warnings.push(
+      `Refused automatic 0-item package reconciliation without explicitEmptyPackageScope or --force-reconcile.`
+    )
+  }
 
   let pkgBreakerTripped = false
   if (wantsPackageRecon) {
@@ -354,10 +428,22 @@ export function computeVendorDelta(
     }
   }
 
+  const allowEmptyTktWipe = explicitEmptyTicketScope || forceReconcile
   const wantsTicketRecon =
     tktScanHealthy &&
-    (activeTktList.length > 0 || tktScopeComplete) &&
+    (activeTktList.length > 0 || (tktScopeComplete && allowEmptyTktWipe)) &&
     input.reconcileTickets !== false
+  if (
+    tktScanHealthy &&
+    activeTktList.length === 0 &&
+    tktScopeComplete &&
+    !allowEmptyTktWipe &&
+    Object.keys(prevTickets).length > 0
+  ) {
+    warnings.push(
+      `Refused automatic 0-item ticket reconciliation without explicitEmptyTicketScope or --force-reconcile.`
+    )
+  }
 
   let tktBreakerTripped = false
   if (wantsTicketRecon) {
@@ -409,6 +495,16 @@ export function computeVendorDelta(
           ...((canReconcilePackages && pkgScopeComplete) ||
           (canReconcileTickets && tktScopeComplete)
             ? { scopeComplete: true }
+            : {}),
+          ...(canReconcilePackages &&
+          activePkgList.length === 0 &&
+          allowEmptyPkgWipe
+            ? { explicitEmptyPackageScope: true }
+            : {}),
+          ...(canReconcileTickets &&
+          activeTktList.length === 0 &&
+          allowEmptyTktWipe
+            ? { explicitEmptyTicketScope: true }
             : {}),
           ...(input.reconcileWithFlight !== undefined
             ? { reconcileWithFlight: input.reconcileWithFlight }
@@ -462,7 +558,7 @@ function serializedBytes(value: unknown): number {
 
 function buildCatalogChunks(
   baseEnvelope: {
-    schemaVersion: "al-ramlah-vendor-sync/v2"
+    schemaVersion: VendorSyncSchemaVersion
     vendor: AlRamlahVendorSyncPayloadV2["vendor"]
     exportedAtIso: string
     portalMeta?: AlRamlahVendorSyncPayloadV2["portalMeta"]
@@ -562,6 +658,7 @@ function buildCatalogChunks(
 
 export function buildSyncPayloadChunks(params: {
   vendor: RunnerVendorKey
+  schemaVersion?: VendorSyncSchemaVersion
   exportedAtIso: string
   portalMeta?: AlRamlahVendorSyncPayloadV2["portalMeta"]
   delta: ComputedVendorDelta
@@ -572,8 +669,10 @@ export function buildSyncPayloadChunks(params: {
   const maxChunkBytes = params.maxChunkBytes ?? MAX_VENDOR_SYNC_CHUNK_BYTES
   const packageBudgetBytes = Math.min(MAX_PACKAGE_CHUNK_BYTES, maxChunkBytes)
   const payloadVendor = toPayloadVendorKey(params.vendor)
+  const schemaVersion: VendorSyncSchemaVersion =
+    params.schemaVersion ?? "al-ramlah-vendor-sync/v2"
   const baseEnvelope = {
-    schemaVersion: "al-ramlah-vendor-sync/v2" as const,
+    schemaVersion,
     vendor: payloadVendor,
     exportedAtIso: params.exportedAtIso,
     ...(params.portalMeta ? { portalMeta: params.portalMeta } : {}),
@@ -740,6 +839,7 @@ const defaultSleep = (ms: number): Promise<void> =>
 
 export interface IngestVendorDeltaOptions {
   vendor: RunnerVendorKey
+  schemaVersion?: VendorSyncSchemaVersion
   exportedAtIso: string
   portalMeta?: AlRamlahVendorSyncPayloadV2["portalMeta"]
   packages: readonly AlRamlahVendorSyncPackageV2[]
@@ -749,6 +849,8 @@ export interface IngestVendorDeltaOptions {
   summaryScanHealthy: boolean
   packageScanHealthy?: boolean
   ticketScanHealthy?: boolean
+  explicitEmptyPackageScope?: boolean
+  explicitEmptyTicketScope?: boolean
   packageScopeComplete?: boolean
   ticketScopeComplete?: boolean
   reconcileWithFlight?: boolean
@@ -773,17 +875,98 @@ export interface IngestVendorDeltaOptions {
   syncToken: string
   chunkDelayMs?: number
   autoPublish?: boolean
+  autoPublishPackages?: boolean
+  autoPublishTickets?: boolean
   dryRun?: boolean
   fetchImpl?: typeof fetch
   sleepFn?: (ms: number) => Promise<void>
+  onHeartbeat?: () => void
   onChunkCommitted?: (nextHashes: VendorItemHashes) => void | Promise<void>
+}
+
+function extractResponseMetrics(bodyJson: Record<string, unknown>): {
+  itemsPublished: number
+  itemsStaged: number
+  itemsQuarantined: number
+  itemsClosed: number
+  quarantinedRefs: string[]
+} {
+  const summaryObj =
+    bodyJson.summary &&
+    typeof bodyJson.summary === "object" &&
+    !Array.isArray(bodyJson.summary)
+      ? (bodyJson.summary as Record<string, unknown>)
+      : bodyJson
+
+  const num = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0
+
+  const itemsPublished =
+    num(summaryObj.autoPublishedPackages) +
+    num(summaryObj.autoPublishedTickets) +
+    num(summaryObj.updatedPublishedPackages) +
+    num(summaryObj.updatedPublishedTickets)
+  const itemsStaged =
+    num(summaryObj.stagedPackages) +
+    num(summaryObj.stagedTickets) +
+    num(summaryObj.packagesStaged) +
+    num(summaryObj.ticketsStaged)
+  const itemsQuarantined =
+    typeof summaryObj.quarantinedCount === "number" &&
+    Number.isFinite(summaryObj.quarantinedCount)
+      ? num(summaryObj.quarantinedCount)
+      : num(summaryObj.quarantinedPackages) + num(summaryObj.quarantinedTickets)
+  const itemsClosed =
+    num(summaryObj.reconciledPackagesClosed) +
+    num(summaryObj.reconciledTicketsClosed) +
+    num(summaryObj.closedPackages) +
+    num(summaryObj.closedTickets)
+
+  const rawRefs = Array.isArray(bodyJson.quarantinedRefs)
+    ? bodyJson.quarantinedRefs
+    : Array.isArray(summaryObj.quarantinedRefs)
+      ? summaryObj.quarantinedRefs
+      : []
+  const quarantinedRefs = rawRefs
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .map((v) => v.trim())
+
+  return {
+    itemsPublished,
+    itemsStaged,
+    itemsQuarantined,
+    itemsClosed,
+    quarantinedRefs,
+  }
 }
 
 export async function ingestVendorDelta(
   options: IngestVendorDeltaOptions
 ): Promise<VendorDeltaIngestionResult> {
-  const stageOnly = options.stageOnly === true || options.autoPublish === false
-  const autoPublish = !stageOnly
+  const hasPerKindAutoPublish =
+    options.autoPublishPackages !== undefined ||
+    options.autoPublishTickets !== undefined
+  const explicitStageOnly = hasPerKindAutoPublish
+    ? options.stageOnly === true
+    : options.stageOnly === true || options.autoPublish === false
+  const effectiveAutoPublishPackages = explicitStageOnly
+    ? false
+    : hasPerKindAutoPublish
+      ? (options.autoPublishPackages ?? true)
+      : (options.autoPublish ?? true)
+  const effectiveAutoPublishTickets = explicitStageOnly
+    ? false
+    : hasPerKindAutoPublish
+      ? (options.autoPublishTickets ?? true)
+      : (options.autoPublish ?? true)
+  const autoPublish =
+    effectiveAutoPublishPackages && effectiveAutoPublishTickets
+  const packagePublishMode: HashPublishMode = effectiveAutoPublishPackages
+    ? "pub"
+    : "stg"
+  const ticketPublishMode: HashPublishMode = effectiveAutoPublishTickets
+    ? "pub"
+    : "stg"
   const dryRun = options.dryRun === true
   const chunkDelayMs = Math.max(
     MIN_CHUNK_DELAY_MS,
@@ -803,9 +986,13 @@ export async function ingestVendorDelta(
     tickets: options.tickets,
     calculatorCatalog: options.calculatorCatalog,
     prevHashes: options.prevHashes,
+    packagePublishMode,
+    ticketPublishMode,
     summaryScanHealthy: options.summaryScanHealthy,
     packageScanHealthy: options.packageScanHealthy,
     ticketScanHealthy: options.ticketScanHealthy,
+    explicitEmptyPackageScope: options.explicitEmptyPackageScope,
+    explicitEmptyTicketScope: options.explicitEmptyTicketScope,
     packageScopeComplete: options.packageScopeComplete,
     ticketScopeComplete: options.ticketScopeComplete,
     reconcileWithFlight: options.reconcileWithFlight,
@@ -834,6 +1021,12 @@ export async function ingestVendorDelta(
     transports: { ...(options.prevHashes.transports ?? {}) },
   }
 
+  const computePostTimeoutMs = (): number => {
+    if (options.deadlineAtMs === undefined) return CHUNK_POST_TIMEOUT_MS
+    const remaining = options.deadlineAtMs - nowFn()
+    return Math.min(CHUNK_POST_TIMEOUT_MS, Math.max(5_000, remaining))
+  }
+
   const shouldForceRevalidateOnly = Boolean(options.forceRevalidate && !dryRun)
   if (!delta.hasAnyChange && !shouldForceRevalidateOnly) {
     return {
@@ -848,10 +1041,13 @@ export async function ingestVendorDelta(
       removedPackageRefs: 0,
       removedTicketRefs: 0,
       quarantinedCount: 0,
+      quarantinedRefs: [],
       dropRatioPrev: delta.dropRatioPrev,
       dropRatioCurr: delta.dropRatioCurr,
       reconciliationAttached: false,
       autoPublish,
+      autoPublishPackages: effectiveAutoPublishPackages,
+      autoPublishTickets: effectiveAutoPublishTickets,
       dryRun,
       needsRevalidation: Boolean(options.forceRevalidate),
       dropBreakerTripped: delta.dropBreakerTripped,
@@ -861,14 +1057,104 @@ export async function ingestVendorDelta(
     }
   }
 
+  // Spec 0068 AC-4: On needsRevalidation recovery with 0 item deltas, call dedicated
+  // POST /api/admin/vendor-sync/revalidate instead of posting a dummy empty v2 payload.
+  if (!delta.hasAnyChange && shouldForceRevalidateOnly) {
+    if (!options.syncToken || options.syncToken.trim().length < 24) {
+      throw new Error(
+        "Missing VENDOR_SYNC_TOKEN (>= 24 chars) for POST /api/admin/vendor-sync/revalidate."
+      )
+    }
+    const revalidateUrl = new URL(
+      "/api/admin/vendor-sync/revalidate",
+      options.syncUrl
+    ).toString()
+    options.onHeartbeat?.()
+    let revalRes: Response
+    try {
+      revalRes = await fetchImpl(revalidateUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${options.syncToken.trim()}`,
+        },
+        body: JSON.stringify({
+          packagesMutated: true,
+          ticketsMutated: true,
+          hotelsMutated: false,
+          reason: `runner_revalidation_recovery:${options.vendor}`,
+        }),
+        signal: AbortSignal.timeout(computePostTimeoutMs()),
+      })
+    } catch (fetchErr: unknown) {
+      const msg =
+        fetchErr instanceof Error ? fetchErr.message : String(fetchErr)
+      throw new DeltaIngestionError(
+        `POST /api/admin/vendor-sync/revalidate failed for ${options.vendor}: ${msg}`,
+        {
+          needsRevalidation: true,
+          postsSent: 0,
+          committedHashes,
+        }
+      )
+    }
+    options.onHeartbeat?.()
+    const bodyJson = (await revalRes.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >
+    if (!revalRes.ok) {
+      const errDetail =
+        typeof bodyJson.error === "string"
+          ? bodyJson.error
+          : JSON.stringify(bodyJson)
+      throw new DeltaIngestionError(
+        `POST /api/admin/vendor-sync/revalidate failed for ${options.vendor} with HTTP ${revalRes.status}: ${errDetail}`,
+        {
+          needsRevalidation: true,
+          postsSent: 0,
+          committedHashes,
+          httpStatus: revalRes.status,
+        }
+      )
+    }
+    return {
+      vendor: options.vendor,
+      skipped: false,
+      postsSent: 1,
+      changedPackages: 0,
+      changedTickets: 0,
+      changedHotels: 0,
+      changedVisas: 0,
+      changedTransports: 0,
+      removedPackageRefs: 0,
+      removedTicketRefs: 0,
+      quarantinedCount: 0,
+      quarantinedRefs: [],
+      dropRatioPrev: delta.dropRatioPrev,
+      dropRatioCurr: delta.dropRatioCurr,
+      reconciliationAttached: false,
+      autoPublish,
+      autoPublishPackages: effectiveAutoPublishPackages,
+      autoPublishTickets: effectiveAutoPublishTickets,
+      dryRun,
+      needsRevalidation: false,
+      dropBreakerTripped: delta.dropBreakerTripped,
+      nextConsecutiveDropConfirmations: delta.nextConsecutiveDropConfirmations,
+      nextHashes: committedHashes,
+      responses: [bodyJson],
+    }
+  }
+
   const includeReconciliation = Boolean(!dryRun && delta.reconciliation)
   const chunks = buildSyncPayloadChunks({
     vendor: options.vendor,
+    schemaVersion: options.schemaVersion,
     exportedAtIso: options.exportedAtIso,
     portalMeta: options.portalMeta,
     delta,
     includeReconciliation,
-    forceRevalidate: shouldForceRevalidateOnly,
+    forceRevalidate: false,
     maxChunkBytes: options.maxChunkBytes,
   })
 
@@ -885,10 +1171,13 @@ export async function ingestVendorDelta(
       removedPackageRefs: delta.removedPackageRefs.length,
       removedTicketRefs: delta.removedTicketRefs.length,
       quarantinedCount: 0,
+      quarantinedRefs: [],
       dropRatioPrev: delta.dropRatioPrev,
       dropRatioCurr: delta.dropRatioCurr,
       reconciliationAttached: false,
       autoPublish,
+      autoPublishPackages: effectiveAutoPublishPackages,
+      autoPublishTickets: effectiveAutoPublishTickets,
       dryRun,
       needsRevalidation: Boolean(options.forceRevalidate),
       dropBreakerTripped: delta.dropBreakerTripped,
@@ -904,15 +1193,17 @@ export async function ingestVendorDelta(
     )
   }
 
-  const postUrl = new URL(options.syncUrl)
-  if (!autoPublish) {
-    postUrl.searchParams.set("autoPublish", "false")
-  }
-  const targetUrlStr = postUrl.toString()
+  // On normal runs omit ?autoPublish=false and x-auto-publish* headers so DB
+  // suppliers.auto_publish_{packages,tickets} govern; only override on explicit CLI --stage-only.
+  const targetUrlStr = new URL(options.syncUrl).toString()
 
   const responses: Array<Record<string, unknown>> = []
   let postsSent = 0
   let quarantinedCount = 0
+  let itemsPublishedTotal = 0
+  let itemsStagedTotal = 0
+  let itemsClosedTotal = 0
+  const allQuarantinedRefs = new Set<string>()
   let sentSkippedRevalidate = Boolean(options.forceRevalidate)
 
   for (let i = 0; i < chunks.length; i += 1) {
@@ -933,10 +1224,13 @@ export async function ingestVendorDelta(
         removedPackageRefs: delta.removedPackageRefs.length,
         removedTicketRefs: delta.removedTicketRefs.length,
         quarantinedCount,
+        quarantinedRefs: Array.from(allQuarantinedRefs),
         dropRatioPrev: delta.dropRatioPrev,
         dropRatioCurr: delta.dropRatioCurr,
         reconciliationAttached: false,
         autoPublish,
+        autoPublishPackages: effectiveAutoPublishPackages,
+        autoPublishTickets: effectiveAutoPublishTickets,
         dryRun,
         needsRevalidation: sentSkippedRevalidate,
         dropBreakerTripped: delta.dropBreakerTripped,
@@ -951,6 +1245,8 @@ export async function ingestVendorDelta(
       await sleepFn(chunkDelayMs)
     }
 
+    options.onHeartbeat?.()
+
     const chunk = chunks[i]!
     const isLast = i === chunks.length - 1
     const shouldForceRevalidateHeader =
@@ -958,7 +1254,12 @@ export async function ingestVendorDelta(
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       Authorization: `Bearer ${options.syncToken.trim()}`,
-      "x-auto-publish": autoPublish ? "1" : "0",
+      ...(explicitStageOnly
+        ? {
+            "x-auto-publish-packages": "0",
+            "x-auto-publish-tickets": "0",
+          }
+        : {}),
       ...(isLast ? {} : { "x-skip-revalidate": "1" }),
       ...(shouldForceRevalidateHeader ? { "x-force-revalidate": "1" } : {}),
     }
@@ -969,9 +1270,10 @@ export async function ingestVendorDelta(
         method: "POST",
         headers,
         body: JSON.stringify(chunk),
-        signal: AbortSignal.timeout(120_000),
+        signal: AbortSignal.timeout(computePostTimeoutMs()),
       })
     } catch (fetchErr: unknown) {
+      options.onHeartbeat?.()
       const msg =
         fetchErr instanceof Error ? fetchErr.message : String(fetchErr)
       throw new DeltaIngestionError(
@@ -980,9 +1282,16 @@ export async function ingestVendorDelta(
           needsRevalidation: sentSkippedRevalidate,
           postsSent,
           committedHashes,
+          itemsPublished: itemsPublishedTotal,
+          itemsStaged: itemsStagedTotal,
+          itemsQuarantined: quarantinedCount,
+          itemsClosed: itemsClosedTotal,
+          quarantinedRefs: Array.from(allQuarantinedRefs),
+          responses,
         }
       )
     }
+    options.onHeartbeat?.()
 
     const bodyJson = (await res.json().catch(() => ({}))) as Record<
       string,
@@ -1000,6 +1309,13 @@ export async function ingestVendorDelta(
           needsRevalidation: sentSkippedRevalidate,
           postsSent,
           committedHashes,
+          httpStatus: res.status,
+          itemsPublished: itemsPublishedTotal,
+          itemsStaged: itemsStagedTotal,
+          itemsQuarantined: quarantinedCount,
+          itemsClosed: itemsClosedTotal,
+          quarantinedRefs: Array.from(allQuarantinedRefs),
+          responses,
         }
       )
     }
@@ -1008,77 +1324,74 @@ export async function ingestVendorDelta(
     responses.push(bodyJson)
     sentSkippedRevalidate = !isLast
 
-    const summaryObj =
-      bodyJson.summary &&
-      typeof bodyJson.summary === "object" &&
-      !Array.isArray(bodyJson.summary)
-        ? (bodyJson.summary as Record<string, unknown>)
-        : bodyJson
-    const rawChunkQuarantined =
-      typeof summaryObj.quarantinedCount === "number" &&
-      Number.isFinite(summaryObj.quarantinedCount)
-        ? summaryObj.quarantinedCount
-        : (typeof summaryObj.quarantinedPackages === "number"
-            ? summaryObj.quarantinedPackages
-            : 0) +
-          (typeof summaryObj.quarantinedTickets === "number"
-            ? summaryObj.quarantinedTickets
-            : 0)
-    quarantinedCount += Math.max(0, Math.floor(rawChunkQuarantined))
+    const metrics = extractResponseMetrics(bodyJson)
+    itemsPublishedTotal += metrics.itemsPublished
+    itemsStagedTotal += metrics.itemsStaged
+    quarantinedCount += metrics.itemsQuarantined
+    itemsClosedTotal += metrics.itemsClosed
+    const chunkQuarantinedSet = new Set(metrics.quarantinedRefs)
+    for (const ref of metrics.quarantinedRefs) {
+      allQuarantinedRefs.add(ref)
+    }
 
-    // In --stage-only (autoPublish=false) mode, isolate live itemHashes so subsequent live runs still publish
-    if (!stageOnly) {
-      for (const pkg of chunk.packages) {
-        const h = delta.packageHashesByRef[pkg.vendorExternalRef]
-        if (h) committedHashes.packages[pkg.vendorExternalRef] = h
+    // Commit mode-prefixed hashes in both "pub" and "stg" modes so staged feeds delta-skip
+    // cleanly and auto-invalidate on publish-mode flip; skip any ref quarantined by server.
+    for (const pkg of chunk.packages) {
+      const ref =
+        typeof pkg.vendorExternalRef === "string" ? pkg.vendorExternalRef.trim() : ""
+      if (!ref || chunkQuarantinedSet.has(ref)) continue
+      const h = delta.packageHashesByRef[ref]
+      if (h) committedHashes.packages[ref] = h
+    }
+    for (const tkt of chunk.tickets) {
+      const ref =
+        typeof tkt.vendorExternalRef === "string" ? tkt.vendorExternalRef.trim() : ""
+      if (!ref || chunkQuarantinedSet.has(ref)) continue
+      const h = delta.ticketHashesByRef[ref]
+      if (h) committedHashes.tickets[ref] = h
+    }
+    if (chunk.calculatorCatalog) {
+      for (const h of chunk.calculatorCatalog.hotels ?? []) {
+        const hash = delta.hotelHashesByRef[h.vendorHotelRef]
+        if (hash) committedHashes.hotels[h.vendorHotelRef] = hash
       }
-      for (const tkt of chunk.tickets) {
-        const h = delta.ticketHashesByRef[tkt.vendorExternalRef]
-        if (h) committedHashes.tickets[tkt.vendorExternalRef] = h
+      for (const v of chunk.calculatorCatalog.visas ?? []) {
+        const hash = delta.visaHashesByRef[v.vendorVisaRef]
+        if (hash) committedHashes.visas[v.vendorVisaRef] = hash
       }
-      if (chunk.calculatorCatalog) {
-        for (const h of chunk.calculatorCatalog.hotels ?? []) {
-          const hash = delta.hotelHashesByRef[h.vendorHotelRef]
-          if (hash) committedHashes.hotels[h.vendorHotelRef] = hash
-        }
-        for (const v of chunk.calculatorCatalog.visas ?? []) {
-          const hash = delta.visaHashesByRef[v.vendorVisaRef]
-          if (hash) committedHashes.visas[v.vendorVisaRef] = hash
-        }
-        for (const tr of chunk.calculatorCatalog.transports ?? []) {
-          const hash = delta.transportHashesByRef[tr.vendorTransportRef]
-          if (hash) committedHashes.transports[tr.vendorTransportRef] = hash
-        }
+      for (const tr of chunk.calculatorCatalog.transports ?? []) {
+        const hash = delta.transportHashesByRef[tr.vendorTransportRef]
+        if (hash) committedHashes.transports[tr.vendorTransportRef] = hash
       }
+    }
 
-      if (isLast && chunk.reconciliation) {
-        if (chunk.reconciliation.activePackageRefs) {
-          const activePkgSet = new Set(chunk.reconciliation.activePackageRefs)
-          for (const ref of Object.keys(committedHashes.packages)) {
-            if (!activePkgSet.has(ref)) {
-              delete committedHashes.packages[ref]
-            }
-          }
-        }
-        if (chunk.reconciliation.activeTicketRefs) {
-          const activeTktSet = new Set(chunk.reconciliation.activeTicketRefs)
-          for (const ref of Object.keys(committedHashes.tickets)) {
-            if (!activeTktSet.has(ref)) {
-              delete committedHashes.tickets[ref]
-            }
+    if (isLast && chunk.reconciliation) {
+      if (chunk.reconciliation.activePackageRefs) {
+        const activePkgSet = new Set(chunk.reconciliation.activePackageRefs)
+        for (const ref of Object.keys(committedHashes.packages)) {
+          if (!activePkgSet.has(ref)) {
+            delete committedHashes.packages[ref]
           }
         }
       }
-
-      if (options.onChunkCommitted) {
-        await options.onChunkCommitted({
-          packages: { ...committedHashes.packages },
-          tickets: { ...committedHashes.tickets },
-          hotels: { ...committedHashes.hotels },
-          visas: { ...committedHashes.visas },
-          transports: { ...committedHashes.transports },
-        })
+      if (chunk.reconciliation.activeTicketRefs) {
+        const activeTktSet = new Set(chunk.reconciliation.activeTicketRefs)
+        for (const ref of Object.keys(committedHashes.tickets)) {
+          if (!activeTktSet.has(ref)) {
+            delete committedHashes.tickets[ref]
+          }
+        }
       }
+    }
+
+    if (options.onChunkCommitted) {
+      await options.onChunkCommitted({
+        packages: { ...committedHashes.packages },
+        tickets: { ...committedHashes.tickets },
+        hotels: { ...committedHashes.hotels },
+        visas: { ...committedHashes.visas },
+        transports: { ...committedHashes.transports },
+      })
     }
   }
 
@@ -1094,10 +1407,13 @@ export async function ingestVendorDelta(
     removedPackageRefs: delta.removedPackageRefs.length,
     removedTicketRefs: delta.removedTicketRefs.length,
     quarantinedCount,
+    quarantinedRefs: Array.from(allQuarantinedRefs),
     dropRatioPrev: delta.dropRatioPrev,
     dropRatioCurr: delta.dropRatioCurr,
     reconciliationAttached: includeReconciliation,
     autoPublish,
+    autoPublishPackages: effectiveAutoPublishPackages,
+    autoPublishTickets: effectiveAutoPublishTickets,
     dryRun,
     needsRevalidation: false,
     dropBreakerTripped: delta.dropBreakerTripped,

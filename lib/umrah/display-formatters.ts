@@ -1,4 +1,8 @@
-import { getVendorBatchPrefixRegex } from "@/lib/domain/vendor-registry"
+import type { FlightSegmentsJson } from "@/db/schema/jsonb-parsers"
+import {
+  getVendorBatchPrefixRegex,
+  normalizeCanonicalFlightCodeToken,
+} from "@/lib/domain/vendor-registry"
 
 /**
  * Curated hospitality display formatters for public-facing hotel names,
@@ -29,6 +33,22 @@ const ACRONYMS = new Set([
   "AUH",
   "DOH",
   "MCT",
+  "ELQ",
+  "HAS",
+  "ABT",
+  "RKT",
+  "AAN",
+  "FJR",
+  "SLL",
+  "OHS",
+  "GWD",
+  "SKZ",
+  "BHV",
+  "DGK",
+  "RYK",
+  "IST",
+  "BHX",
+  "EDI",
   "LHR",
   "MAN",
   "IHG",
@@ -187,20 +207,249 @@ export function maskPublicVendorCode(code: string | null | undefined): string {
 }
 
 /**
- * Normalizes carrier flight numbers into a canonical deduplication key by uppercasing,
- * stripping spaces and hyphens, and collapsing leading zeros after a 2-character IATA
- * carrier prefix (e.g., `"SV 0701"`, `"SV-701"`, `"SV701"` -> `"SV701"`).
+ * Normalizes single-leg and multi-leg carrier flight numbers into a canonical
+ * deduplication key by uppercasing, stripping spaces/hyphens, collapsing leading
+ * zeros, prepending `airlineIataCode` to bare numeric legs, and joining multi-leg
+ * chains with `"+"` (e.g., `"739"` + `"SV"` -> `"SV739"`, `"FZ 392 / FZ 0827"` -> `"FZ392+FZ827"`).
  */
 export function normalizeFlightNumberKey(
-  raw: string | null | undefined
+  raw: string | null | undefined,
+  airlineIataCode?: string | null
 ): string {
-  const compact = (raw ?? "")
-    .trim()
-    .toUpperCase()
-    .replace(/[\s-]+/g, "")
-  if (!compact) return ""
-  return compact.replace(
-    /^([A-Z]{2}|[A-Z][0-9]|[0-9][A-Z])0+(\d.*)$/,
-    "$1$2"
+  return normalizeCanonicalFlightCodeToken(raw, airlineIataCode)
+}
+
+/**
+ * Formats an honest sector string preserving 1-Stop transit hubs (`FLOW-19`),
+ * e.g. `ISB -> MCT -> RUH` (`ISB-MCT-RUH`), never stripping intermediate stops.
+ */
+export function buildHonestFlightSector(input: {
+  explicitSector?: string | null
+  gatewayCode?: string | null
+  arrivalAirportCode?: string | null
+  viaAirportCode?: string | null
+  stopsCount?: number | null
+  isRoundTrip?: boolean | null
+  segments?: FlightSegmentsJson | null
+}): string | null {
+  const cleanExplicit = input.explicitSector?.trim()
+  if (cleanExplicit) return cleanExplicit
+
+  const outSegs = input.segments?.outbound ?? []
+  if (outSegs.length > 0) {
+    const outChain: string[] = [outSegs[0]!.originCode]
+    for (const seg of outSegs) {
+      if (outChain[outChain.length - 1] !== seg.destinationCode) {
+        outChain.push(seg.destinationCode)
+      }
+    }
+    const retSegs = input.segments?.return ?? []
+    if (retSegs.length > 0) {
+      for (const seg of retSegs) {
+        if (outChain[outChain.length - 1] !== seg.originCode) {
+          outChain.push(seg.originCode)
+        }
+        if (outChain[outChain.length - 1] !== seg.destinationCode) {
+          outChain.push(seg.destinationCode)
+        }
+      }
+      return outChain.join("-")
+    }
+    if (input.isRoundTrip && outChain.length >= 2) {
+      return [...outChain, ...outChain.slice(0, -1).reverse()].join("-")
+    }
+    return outChain.join("-")
+  }
+
+  const origin = input.gatewayCode?.trim().toUpperCase() || null
+  const dest = input.arrivalAirportCode?.trim().toUpperCase() || null
+  const via =
+    (input.stopsCount ?? 0) > 0
+      ? input.viaAirportCode?.trim().toUpperCase() || null
+      : null
+  if (!origin || !dest) return null
+
+  if (via && via !== origin && via !== dest) {
+    return input.isRoundTrip
+      ? `${origin}-${via}-${dest}-${via}-${origin}`
+      : `${origin}-${via}-${dest}`
+  }
+  return input.isRoundTrip ? `${origin}-${dest}-${origin}` : `${origin}-${dest}`
+}
+
+export interface TicketOfferBackupCandidate {
+  readonly ticketId: string
+  readonly ticketCode: string | null
+  readonly seatsRemaining: number
+  readonly totalSeats: number
+  readonly adultPricePkr: number
+  readonly childPricePkr: number
+  readonly infantPricePkr: number
+  readonly baggageAllowance: string | null
+  readonly mealIncluded: boolean | null
+  readonly allowsChildren?: boolean
+  readonly allowsInfants?: boolean
+  readonly isDirect?: boolean
+  readonly stopsCount?: number
+  readonly viaAirportCode?: string | null
+  readonly segments?: FlightSegmentsJson | null
+  readonly seatsPlus?: boolean
+}
+
+export interface TicketOfferPrimaryInput {
+  readonly id: string
+  readonly slug: string
+  readonly ticketCode: string
+  readonly seatsRemaining: number
+  readonly totalSeats: number
+  readonly adultPricePkr: number
+  readonly childPricePkr: number
+  readonly infantPricePkr: number
+  readonly baggageAllowance: string | null
+  readonly mealIncluded: boolean | null
+  readonly allowsChildren?: boolean
+  readonly allowsInfants?: boolean
+  readonly isDirect?: boolean
+  readonly stopsCount?: number
+  readonly viaAirportCode?: string | null
+  readonly segments?: FlightSegmentsJson | null
+  readonly seatsPlus?: boolean
+  readonly backupOffers?: readonly TicketOfferBackupCandidate[]
+}
+
+export interface ResolvedTicketOfferMatch {
+  readonly ticketId: string
+  readonly ticketCode: string
+  readonly seatsRemaining: number
+  readonly totalSeats: number
+  readonly adultPricePkr: number
+  readonly childPricePkr: number
+  readonly infantPricePkr: number
+  readonly baggageAllowance: string | null
+  readonly mealIncluded: boolean | null
+  readonly allowsChildren: boolean
+  readonly allowsInfants: boolean
+  readonly isDirect: boolean
+  readonly stopsCount: number
+  readonly viaAirportCode: string | null
+  readonly segments: FlightSegmentsJson | null
+  readonly seatsPlus: boolean
+  readonly isBackup: boolean
+  readonly eligible: boolean
+  readonly ineligibilityReason:
+    | "adult_only_children"
+    | "adult_only_infants"
+    | "insufficient_seats"
+    | null
+}
+
+/**
+ * Pure client-safe passenger-aware ticket offer matcher (`FLOW-01`, `FLOW-02`, `FLOW-19`, `FLOW-23`).
+ * Evaluates seats AND `allowsChildren` / `allowsInfants` eligibility on the primary offer,
+ * automatically failing over to the first eligible canonical `backupOffers` entry when families
+ * select children/infants on an Adult-Only lead offer or exceed lead seat count.
+ */
+export function resolveMatchedTicketOffer(
+  ticket: TicketOfferPrimaryInput,
+  totalSeatsNeeded: number,
+  passengerPolicy?: { children?: number; infants?: number }
+): ResolvedTicketOfferMatch {
+  const neededSeats = Math.max(1, Math.floor(totalSeatsNeeded))
+  const childrenCount = Math.max(0, Math.floor(passengerPolicy?.children ?? 0))
+  const infantsCount = Math.max(0, Math.floor(passengerPolicy?.infants ?? 0))
+
+  const evaluateEligibility = (offer: {
+    seatsRemaining: number
+    allowsChildren?: boolean
+    allowsInfants?: boolean
+  }): ResolvedTicketOfferMatch["ineligibilityReason"] => {
+    if (childrenCount > 0 && offer.allowsChildren === false) {
+      return "adult_only_children"
+    }
+    if (infantsCount > 0 && offer.allowsInfants === false) {
+      return "adult_only_infants"
+    }
+    if (Math.max(0, offer.seatsRemaining) < neededSeats) {
+      return "insufficient_seats"
+    }
+    return null
+  }
+
+  const primarySeats = Math.max(0, ticket.seatsRemaining)
+  const primaryStops = Math.max(0, Math.floor(ticket.stopsCount ?? 0))
+  const primaryReason = evaluateEligibility({
+    seatsRemaining: primarySeats,
+    allowsChildren: ticket.allowsChildren,
+    allowsInfants: ticket.allowsInfants,
+  })
+
+  const primary: ResolvedTicketOfferMatch = {
+    ticketId: ticket.id,
+    ticketCode: maskPublicVendorCode(ticket.ticketCode) || ticket.slug,
+    seatsRemaining: primarySeats,
+    totalSeats: ticket.totalSeats,
+    adultPricePkr: ticket.adultPricePkr,
+    childPricePkr: ticket.childPricePkr,
+    infantPricePkr: ticket.infantPricePkr,
+    baggageAllowance: ticket.baggageAllowance,
+    mealIncluded:
+      typeof ticket.mealIncluded === "boolean" ? ticket.mealIncluded : null,
+    allowsChildren: ticket.allowsChildren !== false,
+    allowsInfants: ticket.allowsInfants !== false,
+    isDirect:
+      typeof ticket.isDirect === "boolean"
+        ? ticket.isDirect
+        : primaryStops === 0,
+    stopsCount: primaryStops,
+    viaAirportCode: ticket.viaAirportCode ?? null,
+    segments: ticket.segments ?? null,
+    seatsPlus: Boolean(ticket.seatsPlus),
+    isBackup: false,
+    eligible: primaryReason === null,
+    ineligibilityReason: primaryReason,
+  }
+
+  if (primary.eligible) {
+    return primary
+  }
+
+  const backupOffers = ticket.backupOffers ?? []
+  const matchedBackup = backupOffers.find(
+    (offer) => evaluateEligibility(offer) === null
   )
+  if (!matchedBackup) {
+    return primary
+  }
+
+  const backupStops = Math.max(
+    0,
+    Math.floor(matchedBackup.stopsCount ?? primaryStops)
+  )
+  return {
+    ticketId: matchedBackup.ticketId,
+    ticketCode: maskPublicVendorCode(matchedBackup.ticketCode) || ticket.slug,
+    seatsRemaining: Math.max(0, matchedBackup.seatsRemaining),
+    totalSeats: matchedBackup.totalSeats,
+    adultPricePkr: matchedBackup.adultPricePkr,
+    childPricePkr: matchedBackup.childPricePkr,
+    infantPricePkr: matchedBackup.infantPricePkr,
+    baggageAllowance: matchedBackup.baggageAllowance,
+    mealIncluded:
+      typeof matchedBackup.mealIncluded === "boolean"
+        ? matchedBackup.mealIncluded
+        : null,
+    allowsChildren: matchedBackup.allowsChildren !== false,
+    allowsInfants: matchedBackup.allowsInfants !== false,
+    isDirect:
+      typeof matchedBackup.isDirect === "boolean"
+        ? matchedBackup.isDirect
+        : backupStops === 0,
+    stopsCount: backupStops,
+    viaAirportCode: matchedBackup.viaAirportCode ?? primary.viaAirportCode,
+    segments: matchedBackup.segments ?? primary.segments,
+    seatsPlus: Boolean(matchedBackup.seatsPlus),
+    isBackup: true,
+    eligible: true,
+    ineligibilityReason: null,
+  }
 }

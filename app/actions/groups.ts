@@ -12,6 +12,12 @@ import { recordAuditLog } from "@/lib/audit-log"
 import { requireAdmin, requireSuperAdmin } from "@/lib/auth-guard"
 import { bumpInventoryRevisionTx } from "@/lib/domain/inventory-revision"
 import { computeInventorySeatStatus } from "@/lib/domain/seat-status"
+import {
+  normalizeStopsCount,
+  normalizeViaAirportCode,
+  parseBaggageWeightKg,
+  resolveCleanAirlineIdentity,
+} from "@/lib/domain/vendor-sync"
 import { extractClientIp } from "@/lib/rate-limit"
 import {
   revalidateInventorySeoPaths,
@@ -20,6 +26,10 @@ import {
 import { buildCorridorRouteSlug } from "@/lib/seo/slugs"
 import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
 import { invalidateFlightMatrixCache } from "@/lib/umrah/flight-matrix-engine"
+import {
+  buildCanonicalTicketFlightKey,
+  buildNormalizedCanonicalFlightKey,
+} from "@/lib/umrah/vendor-winner-comparator"
 import {
   cloneGroupDepartureBatchSchema,
   groupDepartureSchema,
@@ -903,9 +913,54 @@ async function upsertGroupDepartureInTx(
     )
   }
 
+  const [depCityRow, parentPkgRow] = await Promise.all([
+    tx
+      .select({ airportCode: schema.departureCities.airportCode })
+      .from(schema.departureCities)
+      .where(eq(schema.departureCities.id, validated.departureCityId))
+      .limit(1),
+    tx
+      .select({
+        packageMode: schema.groupPackages.packageMode,
+        airlineId: schema.groupPackages.airlineId,
+      })
+      .from(schema.groupPackages)
+      .where(eq(schema.groupPackages.id, validated.packageId))
+      .limit(1),
+  ])
+
+  let parentAirlineIata: string | null = null
+  if (parentPkgRow[0]?.airlineId) {
+    const [airlineRow] = await tx
+      .select({ iataCode: schema.airlines.iataCode })
+      .from(schema.airlines)
+      .where(eq(schema.airlines.id, parentPkgRow[0].airlineId))
+      .limit(1)
+    parentAirlineIata = airlineRow?.iataCode ?? null
+  }
+  const gatewayCodeForKey = depCityRow[0]?.airportCode ?? "LHE"
+  const packageModeForKey = parentPkgRow[0]?.packageMode ?? "with_flight"
+  const depStopsCount = normalizeStopsCount(
+    validated.stopsCount,
+    validated.isDirect
+  )
+  const depViaAirportCode = normalizeViaAirportCode(
+    validated.viaAirportCode,
+    depStopsCount
+  )
+  const depIsDirect =
+    validated.isDirect !== undefined
+      ? validated.isDirect && depStopsCount === 0
+      : depStopsCount === 0
+  const depSeatsPlus = validated.seatsPlus ?? false
+  const depOutboundBaggageKg = parseBaggageWeightKg(
+    null,
+    validated.baggageAllowance
+  )
+
   if (validated.id) {
     const lockRes = await tx.execute(
-      sql`SELECT id, package_id, booked_seats, status FROM group_departures WHERE id = ${validated.id} FOR UPDATE`
+      sql`SELECT id, package_id, booked_seats, status, arrival_airport_code, is_direct, stops_count, via_airport_code, seats_plus FROM group_departures WHERE id = ${validated.id} FOR UPDATE`
     )
     const existingDep = (
       lockRes as unknown as {
@@ -914,6 +969,11 @@ async function upsertGroupDepartureInTx(
           package_id: string
           booked_seats: number
           status: "open" | "filling_fast" | "sold_out" | "closed"
+          arrival_airport_code?: string | null
+          is_direct?: boolean
+          stops_count?: number
+          via_airport_code?: string | null
+          seats_plus?: boolean
         }>
       }
     ).rows?.[0]
@@ -937,6 +997,40 @@ async function upsertGroupDepartureInTx(
       )
     }
 
+    const effectiveStopsCount =
+      validated.stopsCount !== undefined || validated.isDirect !== undefined
+        ? depStopsCount
+        : (existingDep.stops_count ?? 0)
+    const effectiveViaAirportCode =
+      validated.viaAirportCode !== undefined
+        ? normalizeViaAirportCode(validated.viaAirportCode, effectiveStopsCount)
+        : effectiveStopsCount > 0
+          ? (existingDep.via_airport_code ?? null)
+          : null
+    const effectiveIsDirect =
+      validated.isDirect !== undefined || validated.stopsCount !== undefined
+        ? depIsDirect
+        : (existingDep.is_direct ?? effectiveStopsCount === 0)
+    const effectiveSeatsPlus =
+      validated.seatsPlus !== undefined
+        ? validated.seatsPlus
+        : (existingDep.seats_plus ?? false)
+    const effectiveArrivalCode =
+      (existingDep.arrival_airport_code || "JED").trim().toUpperCase() || "JED"
+    const depCanonicalFlightKey =
+      buildNormalizedCanonicalFlightKey({
+        gatewayCode: gatewayCodeForKey,
+        arrivalAirportCode: effectiveArrivalCode,
+        outboundDate: validated.departureDate,
+        returnDate: validated.returnDate,
+        airlineIataCode: parentAirlineIata,
+        outboundFlightNumber: validated.outboundFlightNumber || null,
+        returnFlightNumber: validated.returnFlightNumber || null,
+        packageMode: packageModeForKey,
+        stopsCount: effectiveStopsCount,
+        viaAirportCode: effectiveViaAirportCode,
+      }) || null
+
     const todayPktIso = getTodayPktIsoDate()
     const isExpired = validated.departureDate < todayPktIso
     const effectiveForceClosed = Boolean(options?.forceClosed) || isExpired
@@ -959,6 +1053,8 @@ async function upsertGroupDepartureInTx(
         packageId: validated.packageId,
         batchCode: validated.batchCode,
         departureCityId: validated.departureCityId,
+        arrivalAirportCode: effectiveArrivalCode,
+        canonicalFlightKey: depCanonicalFlightKey,
         departureDate: validated.departureDate,
         returnDate: validated.returnDate,
         totalSeats: validated.totalSeats,
@@ -976,6 +1072,13 @@ async function upsertGroupDepartureInTx(
         flightScheduleSummary: validated.flightScheduleSummary || null,
         routingNote: validated.routingNote || null,
         baggageAllowance: validated.baggageAllowance || null,
+        ...(depOutboundBaggageKg !== null
+          ? { outboundBaggageKg: depOutboundBaggageKg }
+          : {}),
+        isDirect: effectiveIsDirect,
+        stopsCount: effectiveStopsCount,
+        viaAirportCode: effectiveViaAirportCode,
+        seatsPlus: effectiveSeatsPlus,
         updatedAt: new Date(),
       })
       .where(eq(schema.groupDepartures.id, validated.id))
@@ -1012,6 +1115,20 @@ async function upsertGroupDepartureInTx(
     )
   }
 
+  const depCanonicalFlightKey =
+    buildNormalizedCanonicalFlightKey({
+      gatewayCode: gatewayCodeForKey,
+      arrivalAirportCode: "JED",
+      outboundDate: validated.departureDate,
+      returnDate: validated.returnDate,
+      airlineIataCode: parentAirlineIata,
+      outboundFlightNumber: validated.outboundFlightNumber || null,
+      returnFlightNumber: validated.returnFlightNumber || null,
+      packageMode: packageModeForKey,
+      stopsCount: depStopsCount,
+      viaAirportCode: depViaAirportCode,
+    }) || null
+
   const todayPktIso = getTodayPktIsoDate()
   const isExpired = validated.departureDate < todayPktIso
   const effectiveForceClosed = Boolean(options?.forceClosed) || isExpired
@@ -1034,6 +1151,8 @@ async function upsertGroupDepartureInTx(
       packageId: validated.packageId,
       batchCode: validated.batchCode,
       departureCityId: validated.departureCityId,
+      arrivalAirportCode: "JED",
+      canonicalFlightKey: depCanonicalFlightKey,
       departureDate: validated.departureDate,
       returnDate: validated.returnDate,
       totalSeats: validated.totalSeats,
@@ -1050,6 +1169,11 @@ async function upsertGroupDepartureInTx(
       flightScheduleSummary: validated.flightScheduleSummary || null,
       routingNote: validated.routingNote || null,
       baggageAllowance: validated.baggageAllowance || null,
+      outboundBaggageKg: depOutboundBaggageKg,
+      isDirect: depIsDirect,
+      stopsCount: depStopsCount,
+      viaAirportCode: depViaAirportCode,
+      seatsPlus: depSeatsPlus,
     })
     .returning()
 
@@ -1675,6 +1799,8 @@ export async function cloneGroupDepartureBatch(rawInput: unknown) {
           dep: schema.groupDepartures,
           pkgSlug: schema.groupPackages.slug,
           pkgIsActive: schema.groupPackages.isActive,
+          pkgMode: schema.groupPackages.packageMode,
+          pkgAirlineId: schema.groupPackages.airlineId,
           sourceAirportCode: schema.departureCities.airportCode,
         })
         .from(schema.groupDepartures)
@@ -1694,6 +1820,16 @@ export async function cloneGroupDepartureBatch(rawInput: unknown) {
           "Source departure batch not found.",
           "NOT_FOUND"
         )
+      }
+
+      let sourceAirlineIata: string | null = null
+      if (sourceRow.pkgAirlineId) {
+        const [alRow] = await tx
+          .select({ iataCode: schema.airlines.iataCode })
+          .from(schema.airlines)
+          .where(eq(schema.airlines.id, sourceRow.pkgAirlineId))
+          .limit(1)
+        sourceAirlineIata = alRow?.iataCode ?? null
       }
 
       const cityRows = await tx
@@ -1756,12 +1892,28 @@ export async function cloneGroupDepartureBatch(rawInput: unknown) {
           usedBatchCodesUpper
         )
 
+        const clonedCanonicalKey =
+          buildNormalizedCanonicalFlightKey({
+            gatewayCode: targetCity.airportCode,
+            arrivalAirportCode: sourceRow.dep.arrivalAirportCode || "JED",
+            outboundDate: clonedDepartureDate,
+            returnDate: clonedReturnDate,
+            airlineIataCode: sourceAirlineIata,
+            outboundFlightNumber: sourceRow.dep.outboundFlightNumber,
+            returnFlightNumber: sourceRow.dep.returnFlightNumber,
+            packageMode: sourceRow.pkgMode,
+            stopsCount: sourceRow.dep.stopsCount,
+            viaAirportCode: sourceRow.dep.viaAirportCode,
+          }) || null
+
         const [inserted] = await tx
           .insert(schema.groupDepartures)
           .values({
             packageId: sourceRow.dep.packageId,
             batchCode,
             departureCityId: targetCity.id,
+            arrivalAirportCode: sourceRow.dep.arrivalAirportCode,
+            canonicalFlightKey: clonedCanonicalKey,
             departureDate: clonedDepartureDate,
             returnDate: clonedReturnDate,
             totalSeats: sourceRow.dep.totalSeats,
@@ -1774,7 +1926,13 @@ export async function cloneGroupDepartureBatch(rawInput: unknown) {
             sharingPriceOverridePkr: sourceRow.dep.sharingPriceOverridePkr,
             quintPriceOverridePkr: sourceRow.dep.quintPriceOverridePkr,
             outboundFlightNumber: sourceRow.dep.outboundFlightNumber,
+            outboundTime: sourceRow.dep.outboundTime,
+            outboundArrivalTime: sourceRow.dep.outboundArrivalTime,
+            outboundArrivesNextDay: sourceRow.dep.outboundArrivesNextDay,
             returnFlightNumber: sourceRow.dep.returnFlightNumber,
+            returnTime: sourceRow.dep.returnTime,
+            returnArrivalTime: sourceRow.dep.returnArrivalTime,
+            returnArrivesNextDay: sourceRow.dep.returnArrivesNextDay,
             flightScheduleSummary: adaptRoutingAirportCode(
               sourceRow.dep.flightScheduleSummary,
               sourceRow.sourceAirportCode,
@@ -1786,6 +1944,13 @@ export async function cloneGroupDepartureBatch(rawInput: unknown) {
               targetCity.airportCode
             ),
             baggageAllowance: sourceRow.dep.baggageAllowance,
+            outboundBaggageKg: sourceRow.dep.outboundBaggageKg,
+            returnBaggageKg: sourceRow.dep.returnBaggageKg,
+            isDirect: sourceRow.dep.isDirect,
+            stopsCount: sourceRow.dep.stopsCount,
+            viaAirportCode: sourceRow.dep.viaAirportCode,
+            segmentsJson: sourceRow.dep.segmentsJson,
+            seatsPlus: sourceRow.dep.seatsPlus,
           })
           .returning()
 
@@ -1990,9 +2155,40 @@ export async function upsertGroupTicket(rawInput: unknown) {
 
   try {
     const saved = await withTransaction(async (tx) => {
+      let ticketAirlineIata: string | null = null
+      if (validated.airlineId) {
+        const [alRow] = await tx
+          .select({ iataCode: schema.airlines.iataCode })
+          .from(schema.airlines)
+          .where(eq(schema.airlines.id, validated.airlineId))
+          .limit(1)
+        ticketAirlineIata = alRow?.iataCode ?? null
+      }
+      const resolvedTicketAirline = resolveCleanAirlineIdentity(
+        ticketAirlineIata,
+        validated.airlineNameSnapshot,
+        validated.outboundFlightNumber
+      )
+      const tktStopsCount = normalizeStopsCount(
+        validated.stopsCount,
+        validated.isDirect
+      )
+      const tktViaAirportCode = normalizeViaAirportCode(
+        validated.viaAirportCode,
+        tktStopsCount
+      )
+      const tktIsDirect =
+        validated.isDirect !== undefined
+          ? validated.isDirect && tktStopsCount === 0
+          : tktStopsCount === 0
+      const tktOutboundBaggageKg = parseBaggageWeightKg(
+        null,
+        validated.baggageAllowance
+      )
+
       if (validated.id) {
         const lockRes = await tx.execute(
-          sql`SELECT id, booked_seats, supplier_id, adult_price_pkr, child_price_pkr, infant_price_pkr, markup_mode, markup_value, has_custom_markup, lock_retail_prices FROM group_tickets WHERE id = ${validated.id} FOR UPDATE`
+          sql`SELECT id, booked_seats, supplier_id, adult_price_pkr, child_price_pkr, infant_price_pkr, markup_mode, markup_value, has_custom_markup, lock_retail_prices, allows_children, allows_infants, is_direct, stops_count, via_airport_code, seats_plus FROM group_tickets WHERE id = ${validated.id} FOR UPDATE`
         )
         const lockedRow = (
           lockRes as unknown as {
@@ -2007,6 +2203,12 @@ export async function upsertGroupTicket(rawInput: unknown) {
               markup_value?: number | null
               has_custom_markup?: boolean
               lock_retail_prices?: boolean
+              allows_children?: boolean
+              allows_infants?: boolean
+              is_direct?: boolean
+              stops_count?: number
+              via_airport_code?: string | null
+              seats_plus?: boolean
             }>
           }
         ).rows?.[0]
@@ -2113,11 +2315,59 @@ export async function upsertGroupTicket(rawInput: unknown) {
                 : "manual_admin"
             : null
 
+        const effTktStopsCount =
+          validated.stopsCount !== undefined || validated.isDirect !== undefined
+            ? tktStopsCount
+            : (lockedRow.stops_count ?? 0)
+        const effTktViaAirportCode =
+          validated.viaAirportCode !== undefined
+            ? normalizeViaAirportCode(
+                validated.viaAirportCode,
+                effTktStopsCount
+              )
+            : effTktStopsCount > 0
+              ? (lockedRow.via_airport_code ?? null)
+              : null
+        const effTktIsDirect =
+          validated.isDirect !== undefined || validated.stopsCount !== undefined
+            ? tktIsDirect
+            : (lockedRow.is_direct ?? effTktStopsCount === 0)
+        const effTktSeatsPlus =
+          validated.seatsPlus !== undefined
+            ? validated.seatsPlus
+            : (lockedRow.seats_plus ?? false)
+        const effAllowsChildren =
+          validated.allowsChildren !== undefined
+            ? validated.allowsChildren
+            : (lockedRow.allows_children ?? true)
+        const effAllowsInfants =
+          validated.allowsInfants !== undefined
+            ? validated.allowsInfants
+            : (lockedRow.allows_infants ?? true)
+        const tktCanonicalKey =
+          buildCanonicalTicketFlightKey({
+            originCode: validated.originCode,
+            destinationCode: validated.destinationCode,
+            outboundDate: validated.outboundDate,
+            returnDate: validated.isRoundTrip
+              ? validated.returnDate || null
+              : null,
+            isRoundTrip: validated.isRoundTrip,
+            airlineIataCode: resolvedTicketAirline.iataCode,
+            outboundFlightNumber: validated.outboundFlightNumber,
+            returnFlightNumber: validated.isRoundTrip
+              ? validated.returnFlightNumber || null
+              : null,
+            stopsCount: effTktStopsCount,
+            viaAirportCode: effTktViaAirportCode,
+          }) || null
+
         const [updated] = await tx
           .update(schema.groupTickets)
           .set({
             slug: resolvedSlug,
             ticketCode: validated.ticketCode,
+            canonicalTicketKey: tktCanonicalKey,
             category: validated.category,
             isRoundTrip: validated.isRoundTrip,
             departureCityId: validated.departureCityId || null,
@@ -2139,7 +2389,16 @@ export async function upsertGroupTicket(rawInput: unknown) {
               ? validated.returnTime || null
               : null,
             baggageAllowance: validated.baggageAllowance || null,
-            mealIncluded: validated.mealIncluded,
+            ...(tktOutboundBaggageKg !== null
+              ? { outboundBaggageKg: tktOutboundBaggageKg }
+              : {}),
+            mealIncluded: validated.mealIncluded ?? null,
+            allowsChildren: effAllowsChildren,
+            allowsInfants: effAllowsInfants,
+            isDirect: effTktIsDirect,
+            stopsCount: effTktStopsCount,
+            viaAirportCode: effTktViaAirportCode,
+            seatsPlus: effTktSeatsPlus,
             totalSeats: validated.totalSeats,
             bookedSeats: liveBooked,
             status: effectiveStatus,
@@ -2247,11 +2506,30 @@ export async function upsertGroupTicket(rawInput: unknown) {
               : "manual_admin"
           : null
 
+      const insertTktCanonicalKey =
+        buildCanonicalTicketFlightKey({
+          originCode: validated.originCode,
+          destinationCode: validated.destinationCode,
+          outboundDate: validated.outboundDate,
+          returnDate: validated.isRoundTrip
+            ? validated.returnDate || null
+            : null,
+          isRoundTrip: validated.isRoundTrip,
+          airlineIataCode: resolvedTicketAirline.iataCode,
+          outboundFlightNumber: validated.outboundFlightNumber,
+          returnFlightNumber: validated.isRoundTrip
+            ? validated.returnFlightNumber || null
+            : null,
+          stopsCount: tktStopsCount,
+          viaAirportCode: tktViaAirportCode,
+        }) || null
+
       const [inserted] = await tx
         .insert(schema.groupTickets)
         .values({
           slug: resolvedSlug,
           ticketCode: validated.ticketCode,
+          canonicalTicketKey: insertTktCanonicalKey,
           category: validated.category,
           isRoundTrip: validated.isRoundTrip,
           departureCityId: validated.departureCityId || null,
@@ -2273,7 +2551,14 @@ export async function upsertGroupTicket(rawInput: unknown) {
             ? validated.returnTime || null
             : null,
           baggageAllowance: validated.baggageAllowance || null,
-          mealIncluded: validated.mealIncluded,
+          outboundBaggageKg: tktOutboundBaggageKg,
+          mealIncluded: validated.mealIncluded ?? null,
+          allowsChildren: validated.allowsChildren ?? true,
+          allowsInfants: validated.allowsInfants ?? true,
+          isDirect: tktIsDirect,
+          stopsCount: tktStopsCount,
+          viaAirportCode: tktViaAirportCode,
+          seatsPlus: validated.seatsPlus ?? false,
           totalSeats: validated.totalSeats,
           bookedSeats: validated.bookedSeats,
           status: initialStatus,

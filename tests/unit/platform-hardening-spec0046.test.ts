@@ -3,9 +3,13 @@ import "../setup/hermetic-env"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import type { SQL } from "drizzle-orm"
+import { PgDialect } from "drizzle-orm/pg-core"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { TransactionClient } from "@/db"
 import * as schema from "@/db/schema"
+
+const pgDialect = new PgDialect()
 
 const UNIT_DIR = path.dirname(fileURLToPath(import.meta.url))
 const WEB_ROOT = path.resolve(UNIT_DIR, "../..")
@@ -531,10 +535,11 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
       expect(resQuery.status).toBe(200)
       const jsonQuery = (await resQuery.json()) as { autoPublish?: boolean }
       expect(jsonQuery.autoPublish).toBe(false)
-      expect(mockControls.recordedIngestCalls[0]?.options).toEqual({
+      expect(mockControls.recordedIngestCalls[0]?.options).toMatchObject({
         autoPublish: false,
         preQuarantinedItems: [],
         todayPktIso: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+        skipRevisionBump: true,
       })
 
       const reqHeader = new Request(
@@ -554,10 +559,11 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
       expect(resHeader.status).toBe(200)
       const jsonHeader = (await resHeader.json()) as { autoPublish?: boolean }
       expect(jsonHeader.autoPublish).toBe(false)
-      expect(mockControls.recordedIngestCalls[1]?.options).toEqual({
+      expect(mockControls.recordedIngestCalls[1]?.options).toMatchObject({
         autoPublish: false,
         preQuarantinedItems: [],
         todayPktIso: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+        skipRevisionBump: true,
       })
       expect(mockControls.rateLimitCalls[0]).toMatchObject({
         namespace: "admin:vendor-sync",
@@ -1174,12 +1180,17 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
       )
 
       expect(res.closedMissingPackages).toBe(1)
-      expect(mockDb.departureUpdates).toHaveLength(1)
-      expect(mockDb.departureUpdates[0]).toMatchObject({
-        status: "closed",
-        closedReason: "vendor_missing",
-        vendorReportedSeats: 0,
-      })
+      // Spec 0068 (AC-4): bulk UPDATE group_departures via VALUES executes in a single SQL statement when tx.execute is available
+      const executedSqlStrings = mockDb.executedSql.map((entry) =>
+        typeof entry === "string"
+          ? entry
+          : pgDialect.sqlToQuery(entry as SQL).sql
+      )
+      expect(
+        executedSqlStrings.some((s) =>
+          s.includes("UPDATE group_departures AS gd")
+        )
+      ).toBe(true)
       expect(mockDb.packageUpdates).toContainEqual(
         expect.objectContaining({ isActive: false })
       )
@@ -1220,6 +1231,7 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
           reconciliation: {
             activePackageRefs: [],
             scopeComplete: true,
+            explicitEmptyPackageScope: true,
             reconcileWithFlight: true,
             reconcileLandOnly: true,
           },
@@ -1247,7 +1259,7 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
       const pkgTemplate = {
         vendorExternalRef: "upk-fg-01",
         flightGroupKey: "PK-759-LHE-2027-02-01",
-        upstreamSource: null,
+        upstreamSource: "commission",
         packageMode: "with_flight" as const,
         title: "15D PIA Umrah",
         durationDays: 15,

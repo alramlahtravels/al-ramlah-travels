@@ -800,7 +800,9 @@ describe("Spec 0062 (AC-2, AC-3): Commission-Safe Pricing Cascade, Retail/Hotel 
       payload,
       { autoPublish: true }
     )
-    expect(summary.stagedTickets).toBe(1)
+    // Spec 0068 (AC-2): E-111 publishes resold tickets with visibilityMode='backup_standby' for automatic read-time failover
+    expect(summary.stagedTickets).toBe(0)
+    expect(summary.autoPublishedTickets).toBe(1)
 
     const existingRow = upsertedSyncItems.find(
       (r) => r.vendorExternalRef === "tfc-upsky-approved-1"
@@ -810,8 +812,8 @@ describe("Spec 0062 (AC-2, AC-3): Commission-Safe Pricing Cascade, Retail/Hotel 
     )
     expect(existingRow?.status).toBe("published")
     expect(existingRow?.publishedTicketId).toBe(publishedTicketId)
-    expect(newRow?.status).toBe("staged")
-    expect(newRow?.publishedTicketId).toBeNull()
+    expect(newRow?.status).toBe("published")
+    expect(newRow?.publishedTicketId).toEqual(expect.any(String))
   })
 
   // covers: AC-3

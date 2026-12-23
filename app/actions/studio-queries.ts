@@ -2,18 +2,22 @@
 
 import {
   and,
+  asc,
   desc,
   eq,
   exists,
   isNull,
+  ne,
   or,
   sql,
   type SQL,
 } from "drizzle-orm"
 import { z } from "zod"
 
+import { evaluateVendorSyncRunnerStaleness } from "@/components/admin/settings/config-health"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
+import type { VendorSyncRunWarningsJson } from "@/db/schema/jsonb-parsers"
 import type {
   GroupTicketCategory,
   PackageTier,
@@ -21,6 +25,7 @@ import type {
 } from "@/db/schema/packages"
 import type {
   MarkupMode,
+  SeatFulfillmentMode,
   VendorAdapter,
   VendorSyncKind,
 } from "@/db/schema/suppliers"
@@ -1033,7 +1038,7 @@ async function loadStudioTicketsPageInternal(
       returnDate: ticket.returnDate,
       returnTime: ticket.returnTime,
       baggageAllowance: ticket.baggageAllowance,
-      mealIncluded: ticket.mealIncluded,
+      mealIncluded: ticket.mealIncluded ?? false,
       totalSeats: ticket.totalSeats,
       bookedSeats: ticket.bookedSeats,
       status: ticket.status,
@@ -1414,20 +1419,50 @@ export interface VendorSyncRunSummaryDto {
   dropRatioPrev: number | null
   dropRatioCurr: number | null
   errorSummary: string | null
+  failureKind?: string | null
+  warningsJson?: VendorSyncRunWarningsJson | null
 }
+
+export type StudioSyncAlertKind =
+  | "cooldown"
+  | "drop_breaker"
+  | "failed"
+  | "auth_expired"
+  | "totp_required"
+  | "waf_cooldown"
+  | "discount_canary"
+  | "partial_chunk_failure"
+  | "runner_stale"
 
 export interface StudioSyncAlertDto {
   supplierId: string
   supplierName: string
-  kind: "cooldown" | "drop_breaker" | "failed"
+  kind: StudioSyncAlertKind
   message: string
   untilIso: string | null
+}
+
+export interface StudioSupplierSyncSummaryDto {
+  id: string
+  name: string
+  slug: string
+  codePrefix: string
+  vendorAdapter: VendorAdapter
+  isActive: boolean
+  autoUpdatePublishedOnSync: boolean
+  autoPublishNewItems: boolean
+  autoPublishPackages: boolean
+  autoPublishTickets: boolean
+  seatFulfillmentMode: SeatFulfillmentMode
+  requiresPortal2fa: boolean
+  bankSettlementReady: boolean
 }
 
 export interface StudioSyncControlPlaneDto {
   settings: VendorSyncSettingsDto
   recentRuns: VendorSyncRunSummaryDto[]
   activeAlerts: StudioSyncAlertDto[]
+  suppliers?: StudioSupplierSyncSummaryDto[]
 }
 
 export interface QuarantinedVendorSyncItemDto {
@@ -1469,63 +1504,160 @@ function toIsoOrNull(val: Date | string | null | undefined): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString()
 }
 
+function extractDiscountCanaryWarning(
+  warningsJson: VendorSyncRunWarningsJson | null | undefined,
+  failureKind: string | null | undefined
+): string | null {
+  if (Array.isArray(warningsJson)) {
+    const match = warningsJson.find(
+      (entry) =>
+        typeof entry === "string" &&
+        /discount[_\s-]*canary|discount.*drift/i.test(entry)
+    )
+    if (match) return match.trim()
+  } else if (
+    warningsJson &&
+    typeof warningsJson === "object" &&
+    !Array.isArray(warningsJson)
+  ) {
+    const obj = warningsJson as Record<string, unknown>
+    if (obj.discountCanaryDrifted === true) {
+      return typeof obj.note === "string" && obj.note.trim()
+        ? obj.note.trim()
+        : "Portal discount canary drift detected."
+    }
+    const nested = obj.discountCanary ?? obj.discount_canary
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+      const nObj = nested as Record<string, unknown>
+      if (nObj.drifted === true) {
+        return typeof nObj.note === "string" && nObj.note.trim()
+          ? nObj.note.trim()
+          : "Portal discount canary drift detected."
+      }
+    }
+    if (typeof nested === "string" && nested.trim()) {
+      return nested.trim()
+    }
+  }
+  if (failureKind === "discount_canary") {
+    return "Portal discount canary drift detected; verify supplier wholesale net deduction."
+  }
+  return null
+}
+
 /**
- * Loads global `vendor_sync_settings`, latest 25 `vendor_sync_runs`, and active
- * cooldown / drop-breaker / failure alerts per supplier (`requireSuperAdmin` enforced).
+ * Loads global `vendor_sync_settings`, latest 25 `vendor_sync_runs`, per-supplier
+ * latest run (`DISTINCT ON (supplier_id)`) for 9-kind alerts, and per-supplier
+ * sync policy summaries (`requireSuperAdmin` enforced; `Spec 0068` `AC-5`).
  */
 export async function loadStudioSyncControlPlaneInternal(): Promise<StudioSyncControlPlaneDto> {
   await requireSuperAdmin()
   const nowMs = Date.now()
 
-  const [settingsRows, runRows] = await Promise.all([
-    db
-      .select({
-        id: schema.vendorSyncSettings.id,
-        globalEnabled: schema.vendorSyncSettings.globalEnabled,
-        windowStartPkt: schema.vendorSyncSettings.windowStartPkt,
-        windowEndPkt: schema.vendorSyncSettings.windowEndPkt,
-        cadenceMinutes: schema.vendorSyncSettings.cadenceMinutes,
-        dropBreakerRatio: schema.vendorSyncSettings.dropBreakerRatio,
-        dropBreakerConfirmations:
-          schema.vendorSyncSettings.dropBreakerConfirmations,
-        updatedAt: schema.vendorSyncSettings.updatedAt,
-      })
-      .from(schema.vendorSyncSettings)
-      .where(eq(schema.vendorSyncSettings.id, "default"))
-      .limit(1),
-    db
-      .select({
-        id: schema.vendorSyncRuns.id,
-        runId: schema.vendorSyncRuns.runId,
-        supplierId: schema.vendorSyncRuns.supplierId,
-        supplierName: schema.suppliers.name,
-        supplierCodePrefix: schema.suppliers.codePrefix,
-        vendorAdapter: schema.suppliers.vendorAdapter,
-        triggerKind: schema.vendorSyncRuns.triggerKind,
-        phase: schema.vendorSyncRuns.phase,
-        status: schema.vendorSyncRuns.status,
-        startedAt: schema.vendorSyncRuns.startedAt,
-        finishedAt: schema.vendorSyncRuns.finishedAt,
-        httpStatus: schema.vendorSyncRuns.httpStatus,
-        cooldownUntil: schema.vendorSyncRuns.cooldownUntil,
-        itemsFetched: schema.vendorSyncRuns.itemsFetched,
-        itemsChanged: schema.vendorSyncRuns.itemsChanged,
-        itemsPublished: schema.vendorSyncRuns.itemsPublished,
-        itemsStaged: schema.vendorSyncRuns.itemsStaged,
-        itemsQuarantined: schema.vendorSyncRuns.itemsQuarantined,
-        itemsClosed: schema.vendorSyncRuns.itemsClosed,
-        dropRatioPrev: schema.vendorSyncRuns.dropRatioPrev,
-        dropRatioCurr: schema.vendorSyncRuns.dropRatioCurr,
-        errorSummary: schema.vendorSyncRuns.errorSummary,
-      })
-      .from(schema.vendorSyncRuns)
-      .innerJoin(
-        schema.suppliers,
-        eq(schema.vendorSyncRuns.supplierId, schema.suppliers.id)
-      )
-      .orderBy(desc(schema.vendorSyncRuns.startedAt))
-      .limit(25),
-  ])
+  const [settingsRows, runRows, latestPerSupplierRaw, supplierRows] =
+    await Promise.all([
+      db
+        .select({
+          id: schema.vendorSyncSettings.id,
+          globalEnabled: schema.vendorSyncSettings.globalEnabled,
+          windowStartPkt: schema.vendorSyncSettings.windowStartPkt,
+          windowEndPkt: schema.vendorSyncSettings.windowEndPkt,
+          cadenceMinutes: schema.vendorSyncSettings.cadenceMinutes,
+          dropBreakerRatio: schema.vendorSyncSettings.dropBreakerRatio,
+          dropBreakerConfirmations:
+            schema.vendorSyncSettings.dropBreakerConfirmations,
+          updatedAt: schema.vendorSyncSettings.updatedAt,
+        })
+        .from(schema.vendorSyncSettings)
+        .where(eq(schema.vendorSyncSettings.id, "default"))
+        .limit(1),
+      db
+        .select({
+          id: schema.vendorSyncRuns.id,
+          runId: schema.vendorSyncRuns.runId,
+          supplierId: schema.vendorSyncRuns.supplierId,
+          supplierName: schema.suppliers.name,
+          supplierCodePrefix: schema.suppliers.codePrefix,
+          vendorAdapter: schema.suppliers.vendorAdapter,
+          triggerKind: schema.vendorSyncRuns.triggerKind,
+          phase: schema.vendorSyncRuns.phase,
+          status: schema.vendorSyncRuns.status,
+          startedAt: schema.vendorSyncRuns.startedAt,
+          finishedAt: schema.vendorSyncRuns.finishedAt,
+          httpStatus: schema.vendorSyncRuns.httpStatus,
+          cooldownUntil: schema.vendorSyncRuns.cooldownUntil,
+          itemsFetched: schema.vendorSyncRuns.itemsFetched,
+          itemsChanged: schema.vendorSyncRuns.itemsChanged,
+          itemsPublished: schema.vendorSyncRuns.itemsPublished,
+          itemsStaged: schema.vendorSyncRuns.itemsStaged,
+          itemsQuarantined: schema.vendorSyncRuns.itemsQuarantined,
+          itemsClosed: schema.vendorSyncRuns.itemsClosed,
+          dropRatioPrev: schema.vendorSyncRuns.dropRatioPrev,
+          dropRatioCurr: schema.vendorSyncRuns.dropRatioCurr,
+          errorSummary: schema.vendorSyncRuns.errorSummary,
+          failureKind: schema.vendorSyncRuns.failureKind,
+          warningsJson: schema.vendorSyncRuns.warningsJson,
+        })
+        .from(schema.vendorSyncRuns)
+        .innerJoin(
+          schema.suppliers,
+          eq(schema.vendorSyncRuns.supplierId, schema.suppliers.id)
+        )
+        .orderBy(desc(schema.vendorSyncRuns.startedAt))
+        .limit(25),
+      db.execute(sql`
+        SELECT DISTINCT ON (r.supplier_id)
+          r.id,
+          r.run_id AS "runId",
+          r.supplier_id AS "supplierId",
+          s.name AS "supplierName",
+          s.code_prefix AS "supplierCodePrefix",
+          s.vendor_adapter AS "vendorAdapter",
+          r.trigger_kind AS "triggerKind",
+          r.phase,
+          r.status,
+          r.started_at AS "startedAt",
+          r.finished_at AS "finishedAt",
+          r.http_status AS "httpStatus",
+          r.cooldown_until AS "cooldownUntil",
+          r.items_fetched AS "itemsFetched",
+          r.items_changed AS "itemsChanged",
+          r.items_published AS "itemsPublished",
+          r.items_staged AS "itemsStaged",
+          r.items_quarantined AS "itemsQuarantined",
+          r.items_closed AS "itemsClosed",
+          r.drop_ratio_prev AS "dropRatioPrev",
+          r.drop_ratio_curr AS "dropRatioCurr",
+          r.error_summary AS "errorSummary",
+          r.failure_kind AS "failureKind",
+          r.warnings_json AS "warningsJson"
+        FROM vendor_sync_runs r
+        INNER JOIN suppliers s ON s.id = r.supplier_id
+        ORDER BY r.supplier_id, r.started_at DESC, r.id DESC
+      `),
+      db
+        .select({
+          id: schema.suppliers.id,
+          name: schema.suppliers.name,
+          slug: schema.suppliers.slug,
+          codePrefix: schema.suppliers.codePrefix,
+          vendorAdapter: schema.suppliers.vendorAdapter,
+          isActive: schema.suppliers.isActive,
+          autoUpdatePublishedOnSync: schema.suppliers.autoUpdatePublishedOnSync,
+          autoPublishNewItems: schema.suppliers.autoPublishNewItems,
+          autoPublishPackages: schema.suppliers.autoPublishPackages,
+          autoPublishTickets: schema.suppliers.autoPublishTickets,
+          seatFulfillmentMode: schema.suppliers.seatFulfillmentMode,
+          requiresPortal2fa: schema.suppliers.requiresPortal2fa,
+          bankSettlementReady: schema.suppliers.bankSettlementReady,
+        })
+        .from(schema.suppliers)
+        .where(ne(schema.suppliers.vendorAdapter, "manual"))
+        .orderBy(
+          asc(schema.suppliers.priorityRank),
+          asc(schema.suppliers.name)
+        ),
+    ])
 
   const row = settingsRows[0]
   const settings: VendorSyncSettingsDto = row
@@ -1575,12 +1707,76 @@ export async function loadStudioSyncControlPlaneInternal(): Promise<StudioSyncCo
     dropRatioCurr:
       typeof run.dropRatioCurr === "number" ? run.dropRatioCurr : null,
     errorSummary: run.errorSummary ?? null,
+    failureKind: run.failureKind ?? null,
+    warningsJson: run.warningsJson ?? null,
   }))
 
   const latestBySupplier = new Map<string, VendorSyncRunSummaryDto>()
-  for (const run of recentRuns) {
-    if (!latestBySupplier.has(run.supplierId)) {
-      latestBySupplier.set(run.supplierId, run)
+  const distinctRows = extractSqlRows<{
+    id: string
+    runId: string
+    supplierId: string
+    supplierName: string
+    supplierCodePrefix: string
+    vendorAdapter: VendorAdapter
+    triggerKind: string
+    phase: string
+    status: string
+    startedAt: Date | string | null
+    finishedAt: Date | string | null
+    httpStatus: number | null
+    cooldownUntil: Date | string | null
+    itemsFetched: unknown
+    itemsChanged: unknown
+    itemsPublished: unknown
+    itemsStaged: unknown
+    itemsQuarantined: unknown
+    itemsClosed: unknown
+    dropRatioPrev: number | null
+    dropRatioCurr: number | null
+    errorSummary: string | null
+    failureKind: string | null
+    warningsJson: VendorSyncRunWarningsJson | null
+  }>(latestPerSupplierRaw)
+
+  for (const r of distinctRows) {
+    if (!r.supplierId) continue
+    latestBySupplier.set(r.supplierId, {
+      id: r.id,
+      runId: r.runId,
+      supplierId: r.supplierId,
+      supplierName: r.supplierName,
+      supplierCodePrefix: r.supplierCodePrefix,
+      vendorAdapter: r.vendorAdapter,
+      triggerKind: r.triggerKind,
+      phase: r.phase,
+      status: r.status,
+      startedAt: toIsoOrNull(r.startedAt) ?? new Date(nowMs).toISOString(),
+      finishedAt: toIsoOrNull(r.finishedAt),
+      httpStatus: typeof r.httpStatus === "number" ? r.httpStatus : null,
+      cooldownUntil: toIsoOrNull(r.cooldownUntil),
+      itemsFetched: toInt(r.itemsFetched),
+      itemsChanged: toInt(r.itemsChanged),
+      itemsPublished: toInt(r.itemsPublished),
+      itemsStaged: toInt(r.itemsStaged),
+      itemsQuarantined: toInt(r.itemsQuarantined),
+      itemsClosed: toInt(r.itemsClosed),
+      dropRatioPrev:
+        typeof r.dropRatioPrev === "number" ? r.dropRatioPrev : null,
+      dropRatioCurr:
+        typeof r.dropRatioCurr === "number" ? r.dropRatioCurr : null,
+      errorSummary: r.errorSummary ?? null,
+      failureKind: r.failureKind ?? null,
+      warningsJson: r.warningsJson ?? null,
+    })
+  }
+
+  // Fallback if SQL DISTINCT ON returned empty (e.g. unit mock) while recentRuns has items
+  if (latestBySupplier.size === 0) {
+    for (const run of recentRuns) {
+      if (!latestBySupplier.has(run.supplierId)) {
+        latestBySupplier.set(run.supplierId, run)
+      }
     }
   }
 
@@ -1589,7 +1785,52 @@ export async function loadStudioSyncControlPlaneInternal(): Promise<StudioSyncCo
     const cooldownActive =
       run.cooldownUntil !== null &&
       new Date(run.cooldownUntil).getTime() > nowMs
-    if (run.status === "drop_breaker") {
+    const fk = run.failureKind ?? null
+
+    if (fk === "auth_expired" && run.status !== "succeeded") {
+      activeAlerts.push({
+        supplierId: run.supplierId,
+        supplierName: run.supplierName,
+        kind: "auth_expired",
+        message:
+          run.errorSummary ||
+          `Portal session expired for ${run.supplierName}; operator re-login required.`,
+        untilIso: run.cooldownUntil,
+      })
+    } else if (fk === "totp_required" && (cooldownActive || run.status !== "succeeded")) {
+      activeAlerts.push({
+        supplierId: run.supplierId,
+        supplierName: run.supplierName,
+        kind: "totp_required",
+        message:
+          run.errorSummary ||
+          `Portal 2FA / TOTP verification required for ${run.supplierName}.`,
+        untilIso: run.cooldownUntil,
+      })
+    } else if (fk === "waf_cooldown" && (cooldownActive || run.status === "cooldown" || run.status === "failed")) {
+      activeAlerts.push({
+        supplierId: run.supplierId,
+        supplierName: run.supplierName,
+        kind: "waf_cooldown",
+        message:
+          run.errorSummary ||
+          `${run.supplierName} is in WAF / anti-bot cooldown.`,
+        untilIso: run.cooldownUntil,
+      })
+    } else if (
+      fk === "partial_chunk_failure" &&
+      (run.status === "partial" || run.status === "failed")
+    ) {
+      activeAlerts.push({
+        supplierId: run.supplierId,
+        supplierName: run.supplierName,
+        kind: "partial_chunk_failure",
+        message:
+          run.errorSummary ||
+          `Partial chunk ingestion failure for ${run.supplierName}.`,
+        untilIso: run.cooldownUntil,
+      })
+    } else if (run.status === "drop_breaker" || fk === "drop_breaker") {
       activeAlerts.push({
         supplierId: run.supplierId,
         supplierName: run.supplierName,
@@ -1619,12 +1860,74 @@ export async function loadStudioSyncControlPlaneInternal(): Promise<StudioSyncCo
         untilIso: run.cooldownUntil,
       })
     }
+
+    // Discount canary drift alerts coexist alongside succeeded / partial / partial_chunk_failure
+    const canaryWarning = extractDiscountCanaryWarning(
+      run.warningsJson,
+      run.failureKind
+    )
+    if (canaryWarning) {
+      activeAlerts.push({
+        supplierId: run.supplierId,
+        supplierName: run.supplierName,
+        kind: "discount_canary",
+        message: canaryWarning,
+        untilIso: null,
+      })
+    }
   }
+
+  // Runner stale check strictly inside active PKT window (no 09:01 PKT false morning alarms)
+  let latestOverallRunIso: string | null = recentRuns[0]?.startedAt ?? null
+  for (const run of latestBySupplier.values()) {
+    if (
+      !latestOverallRunIso ||
+      Date.parse(run.startedAt) > Date.parse(latestOverallRunIso)
+    ) {
+      latestOverallRunIso = run.startedAt
+    }
+  }
+  const staleness = evaluateVendorSyncRunnerStaleness({
+    globalEnabled: settings.globalEnabled,
+    latestRunAtIso: latestOverallRunIso,
+    windowStartPkt: settings.windowStartPkt,
+    windowEndPkt: settings.windowEndPkt,
+    cadenceMinutes: settings.cadenceMinutes,
+    nowMs,
+  })
+  if (staleness.isStale) {
+    activeAlerts.push({
+      supplierId: "system-runner",
+      supplierName: "Drip Sync Runner",
+      kind: "runner_stale",
+      message:
+        staleness.reason ??
+        "No drip sync run recorded within 2× cadence during the active PKT window.",
+      untilIso: null,
+    })
+  }
+
+  const suppliers: StudioSupplierSyncSummaryDto[] = supplierRows.map((sup) => ({
+    id: sup.id,
+    name: sup.name,
+    slug: sup.slug,
+    codePrefix: sup.codePrefix,
+    vendorAdapter: sup.vendorAdapter,
+    isActive: Boolean(sup.isActive),
+    autoUpdatePublishedOnSync: Boolean(sup.autoUpdatePublishedOnSync),
+    autoPublishNewItems: Boolean(sup.autoPublishNewItems),
+    autoPublishPackages: Boolean(sup.autoPublishPackages),
+    autoPublishTickets: Boolean(sup.autoPublishTickets),
+    seatFulfillmentMode: sup.seatFulfillmentMode,
+    requiresPortal2fa: Boolean(sup.requiresPortal2fa),
+    bankSettlementReady: Boolean(sup.bankSettlementReady),
+  }))
 
   return {
     settings,
     recentRuns,
     activeAlerts,
+    suppliers,
   }
 }
 

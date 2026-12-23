@@ -82,6 +82,7 @@ export const citySequenceEnum = pgEnum("city_sequence", [
   "makkah_madinah_jeddah",
   "makkah_only",
   "madinah_only",
+  "madinah_makkah_madinah",
 ])
 
 export const flightRouteTypeEnum = pgEnum("flight_route_type", [

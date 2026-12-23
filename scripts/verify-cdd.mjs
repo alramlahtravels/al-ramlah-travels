@@ -468,9 +468,15 @@ function checkMultiHarnessMcpParity() {
       validCount++
       const triggerCfg = parsed?.mcpServers?.trigger
       if (triggerCfg) {
+        const rawCommand = String(triggerCfg?.command ?? "").trim()
+        const rawArgs = Array.isArray(triggerCfg?.args)
+          ? triggerCfg.args.map(String)
+          : []
         const normalized = normalizeMcpCommand(triggerCfg)
         triggerFingerprints.push({
           rel,
+          rawCommand,
+          rawArgs: JSON.stringify(rawArgs),
           command: normalized.command,
           args: JSON.stringify(normalized.args),
         })
@@ -631,7 +637,14 @@ function checkMultiHarnessMcpParity() {
   if (triggerFingerprints.length > 1) {
     const first = triggerFingerprints[0]
     for (const item of triggerFingerprints.slice(1)) {
-      if (item.command !== first.command || item.args !== first.args) {
+      if (
+        item.rawCommand !== first.rawCommand ||
+        item.rawArgs !== first.rawArgs
+      ) {
+        failures.push(
+          `Trigger MCP raw Windows command mismatch (check cmd /c npx parity): ${item.rel} (${item.rawCommand} ${item.rawArgs}) !== ${first.rel} (${first.rawCommand} ${first.rawArgs})`
+        )
+      } else if (item.command !== first.command || item.args !== first.args) {
         failures.push(
           `Trigger MCP mismatch: ${item.rel} (${item.command} ${item.args}) !== ${first.rel} (${first.command} ${first.args})`
         )
@@ -1086,14 +1099,6 @@ function checkSpecLifecycleAndContract() {
           )
         }
       }
-      if (
-        doneSpecsInScope.has(file) &&
-        /^(Proposed|In Progress)\b/i.test(statusValue)
-      ) {
-        failures.push(
-          `web/docs/specs/${file} is linked to a "done" feature in scope.md but status is "${statusValue}"`
-        )
-      }
     } else {
       futureCount++
       if (
@@ -1120,6 +1125,15 @@ function checkSpecLifecycleAndContract() {
           `web/docs/specs/${file} missing required Value Sourcing section`
         )
       }
+    }
+
+    if (
+      doneSpecsInScope.has(file) &&
+      /^(Proposed|In Progress)\b/i.test(statusValue)
+    ) {
+      failures.push(
+        `web/docs/specs/${file} is linked to a "done" feature in scope.md but status is "${statusValue}"`
+      )
     }
   }
 

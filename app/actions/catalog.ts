@@ -39,6 +39,7 @@ import {
   sanitizeGoogleMapsUrl,
   sanitizeSafeHotelPhotoUrl,
 } from "@/lib/domain/hotel-canonical"
+import { bumpInventoryRevisionTx } from "@/lib/domain/inventory-revision"
 import { extractPgErrorCode } from "@/lib/domain/pg-error-diagnostics"
 import { supportsSupplierCommission } from "@/lib/domain/vendor-registry"
 import {
@@ -70,11 +71,15 @@ import {
   saveManualSocialIntegrationAction,
   selectSocialAccountCandidateAction,
 } from "@/app/actions/social-scheduler"
+import { loadStudioSyncControlPlaneInternal } from "@/app/actions/studio-queries"
 import {
   evaluateSystemConfigHealth,
   type ConfigHealthSnapshot,
 } from "@/components/admin/settings/config-health"
-import { revalidatePublicSeoPaths } from "@/lib/seo/revalidate-public"
+import {
+  revalidateInventorySeoPaths,
+  revalidatePublicSeoPaths,
+} from "@/lib/seo/revalidate-public"
 
 // ==========================================
 // SHARED VALIDATION, PG ERROR UNWRAPPING & REVALIDATION HELPERS
@@ -3244,26 +3249,39 @@ export async function getSystemConfigHealthAction(): Promise<{
   data: ConfigHealthSnapshot
 }> {
   await requireSuperAdmin()
-  const [vendorRow] = await db
-    .select({ value: count() })
-    .from(suppliers)
-    .where(
-      and(eq(suppliers.isActive, true), ne(suppliers.vendorAdapter, "manual"))
-    )
-  const [socialRow] = await db
-    .select({ value: count() })
-    .from(socialIntegrations)
-    .where(eq(socialIntegrations.isActive, true))
-  const [settingsRow] = await db
-    .select({ ibanVerified: agencySettings.ibanVerified })
-    .from(agencySettings)
-    .where(eq(agencySettings.id, "default"))
-    .limit(1)
+  const [[vendorRow], [socialRow], [settingsRow], syncControlPlane] =
+    await Promise.all([
+      db
+        .select({ value: count() })
+        .from(suppliers)
+        .where(
+          and(
+            eq(suppliers.isActive, true),
+            ne(suppliers.vendorAdapter, "manual")
+          )
+        ),
+      db
+        .select({ value: count() })
+        .from(socialIntegrations)
+        .where(eq(socialIntegrations.isActive, true)),
+      db
+        .select({ ibanVerified: agencySettings.ibanVerified })
+        .from(agencySettings)
+        .where(eq(agencySettings.id, "default"))
+        .limit(1),
+      loadStudioSyncControlPlaneInternal(),
+    ])
 
   const snapshot = evaluateSystemConfigHealth(process.env, {
     activeVendorAdaptersCount: Number(vendorRow?.value ?? 0),
     activeSocialCount: Number(socialRow?.value ?? 0),
     ibanVerified: settingsRow?.ibanVerified ?? false,
+    vendorSyncGlobalEnabled: syncControlPlane.settings.globalEnabled,
+    vendorSyncAlertCount: syncControlPlane.activeAlerts.length,
+    vendorSyncLatestRunAt: syncControlPlane.recentRuns[0]?.startedAt ?? null,
+    vendorSyncWindowStartPkt: syncControlPlane.settings.windowStartPkt,
+    vendorSyncWindowEndPkt: syncControlPlane.settings.windowEndPkt,
+    vendorSyncCadenceMinutes: syncControlPlane.settings.cadenceMinutes,
   })
   return { success: true as const, data: snapshot }
 }
@@ -3366,6 +3384,11 @@ export async function upsertSupplier(rawInput: unknown) {
                 skippedCustomTicketsCount: 0,
               }
 
+        const isActiveChanged = beforeSupplier.isActive !== updated.isActive
+        if (isActiveChanged) {
+          await bumpInventoryRevisionTx(tx)
+        }
+
         await recordAuditLog(
           {
             actorId: adminSession.user.id,
@@ -3401,7 +3424,7 @@ export async function upsertSupplier(rawInput: unknown) {
           tx
         )
 
-        return { notFound: false as const, saved: updated }
+        return { notFound: false as const, saved: updated, isActiveChanged }
       }
 
       const [inserted] = await tx.insert(suppliers).values(payload).returning()
@@ -3427,7 +3450,7 @@ export async function upsertSupplier(rawInput: unknown) {
         },
         tx
       )
-      return { notFound: false as const, saved: inserted }
+      return { notFound: false as const, saved: inserted, isActiveChanged: false }
     })
 
     if (txOutcome.notFound) {
@@ -3435,6 +3458,13 @@ export async function upsertSupplier(rawInput: unknown) {
     }
 
     invalidateFlightMatrixCache()
+    if (txOutcome.isActiveChanged) {
+      revalidateInventorySeoPaths({
+        packagesMutated: true,
+        ticketsMutated: true,
+        hotelsMutated: false,
+      })
+    }
     safeRevalidatePaths(["/admin/catalog", "/admin/studio", "/admin/settings"])
     return {
       success: true as const,
@@ -3463,21 +3493,34 @@ async function softDeactivateSupplier(params: {
   ipAddress: string | null
   afterMeta?: Record<string, unknown>
 }) {
-  await db
-    .update(suppliers)
-    .set({ isActive: false, updatedAt: new Date() })
-    .where(eq(suppliers.id, params.supplierId))
+  await withTransaction(async (tx) => {
+    await tx
+      .update(suppliers)
+      .set({ isActive: false, updatedAt: new Date() })
+      .where(eq(suppliers.id, params.supplierId))
 
-  await recordAuditLog({
-    actorId: params.actorId,
-    actorRole: params.actorRole,
-    action: "supplier.deactivated",
-    entityType: "supplier",
-    entityId: params.supplierId,
-    after: { isActive: false, ...(params.afterMeta ?? {}) },
-    ipAddress: params.ipAddress,
+    await bumpInventoryRevisionTx(tx)
+
+    await recordAuditLog(
+      {
+        actorId: params.actorId,
+        actorRole: params.actorRole,
+        action: "supplier.deactivated",
+        entityType: "supplier",
+        entityId: params.supplierId,
+        after: { isActive: false, ...(params.afterMeta ?? {}) },
+        ipAddress: params.ipAddress,
+      },
+      tx
+    )
   })
 
+  invalidateFlightMatrixCache()
+  revalidateInventorySeoPaths({
+    packagesMutated: true,
+    ticketsMutated: true,
+    hotelsMutated: false,
+  })
   safeRevalidatePaths(["/admin/catalog", "/admin/studio", "/admin/settings"])
   return {
     success: false as const,

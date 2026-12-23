@@ -28,9 +28,17 @@ import {
   user as userTable,
   verification as verificationTable,
 } from "@/db/schema/auth"
-import { groupDepartures, groupTickets } from "@/db/schema/packages"
+import {
+  groupDepartures,
+  groupPackages,
+  groupTickets,
+} from "@/db/schema/packages"
 import { agencySettings } from "@/db/schema/settings"
-import { vendorSyncItems } from "@/db/schema/suppliers"
+import {
+  vendorCatalogRates,
+  vendorSyncItems,
+  vendorSyncRuns,
+} from "@/db/schema/suppliers"
 import { getCompanyInfo } from "@/lib/company-info"
 import { BRAND_GOOGLE_REVIEW_URL } from "@/lib/constants/brand"
 import { addDays, getPktTodayIso } from "@/lib/domain/date-chaining"
@@ -834,6 +842,8 @@ export interface PiiRetentionPurgeSummary {
   expiredRateLimitBucketsDeleted: number
   staleRateLimitRowsDeleted: number
   staleVendorSyncItemsDeleted: number
+  removedUpstreamPayloadsPruned: number
+  staleVendorSyncRunsDeleted: number
   r2DeleteErrors: string[]
 }
 
@@ -1621,11 +1631,14 @@ export async function runPiiAndMediaRetentionPurge(
   }
 
   // ---------------------------------------------------------------------------
-  // 4. Prune expired rate-limit stores & stale unreferenced `vendor_sync_items`
+  // 4. Prune expired rate-limit stores, 30d vendor_sync_items payloads/quarantined rows,
+  //    and 90d vendor_sync_runs while keeping active `staged` & `backup_standby` untouched (`Spec 0068` AC-4)
   // ---------------------------------------------------------------------------
   let expiredRateLimitBucketsDeleted = 0
   let staleRateLimitRowsDeleted = 0
   let staleVendorSyncItemsDeleted = 0
+  let removedUpstreamPayloadsPruned = 0
+  let staleVendorSyncRunsDeleted = 0
 
   if (!scopedOnly) {
     const deletedBuckets = await db
@@ -1647,32 +1660,42 @@ export async function runPiiAndMediaRetentionPurge(
       })
     }
 
-    const vendorSyncCutoff = new Date(now.getTime() - 14 * DAY_MS)
+    const vendorSync30dCutoff = new Date(now.getTime() - 30 * DAY_MS)
+    const prunedRemovedPayloads = await db
+      .update(vendorSyncItems)
+      .set({ payloadJson: null, updatedAt: now })
+      .where(
+        and(
+          eq(vendorSyncItems.status, "removed_upstream"),
+          lt(vendorSyncItems.lastSyncedAt, vendorSync30dCutoff),
+          isNotNull(vendorSyncItems.payloadJson)
+        )
+      )
+      .returning({ id: vendorSyncItems.id })
+    removedUpstreamPayloadsPruned = prunedRemovedPayloads.length
+
+    // Delete ONLY unlinked `quarantined` rows older than 30 days; never delete active `staged`
+    // or published/standby rows.
     const deletedSyncItems = await db
       .delete(vendorSyncItems)
       .where(
         and(
-          lt(vendorSyncItems.lastSyncedAt, vendorSyncCutoff),
-          ne(vendorSyncItems.status, "dismissed"),
-          or(
-            eq(vendorSyncItems.status, "staged"),
-            and(
-              inArray(vendorSyncItems.status, [
-                "removed_upstream",
-                "quarantined",
-              ]),
-              inArray(vendorSyncItems.itemKind, [
-                "umrah_package",
-                "group_ticket",
-              ]),
-              isNull(vendorSyncItems.publishedPackageId),
-              isNull(vendorSyncItems.publishedTicketId)
-            )
-          )
+          eq(vendorSyncItems.status, "quarantined"),
+          lt(vendorSyncItems.lastSyncedAt, vendorSync30dCutoff),
+          isNull(vendorSyncItems.publishedPackageId),
+          isNull(vendorSyncItems.publishedDepartureId),
+          isNull(vendorSyncItems.publishedTicketId)
         )
       )
       .returning({ id: vendorSyncItems.id })
     staleVendorSyncItemsDeleted = deletedSyncItems.length
+
+    const vendorSyncRuns90dCutoff = new Date(now.getTime() - 90 * DAY_MS)
+    const deletedSyncRuns = await db
+      .delete(vendorSyncRuns)
+      .where(lt(vendorSyncRuns.startedAt, vendorSyncRuns90dCutoff))
+      .returning({ id: vendorSyncRuns.id })
+    staleVendorSyncRunsDeleted = deletedSyncRuns.length
   }
 
   return {
@@ -1685,6 +1708,8 @@ export async function runPiiAndMediaRetentionPurge(
     expiredRateLimitBucketsDeleted,
     staleRateLimitRowsDeleted,
     staleVendorSyncItemsDeleted,
+    removedUpstreamPayloadsPruned,
+    staleVendorSyncRunsDeleted,
     r2DeleteErrors,
   }
 }
@@ -1695,14 +1720,19 @@ export interface NightlyExpiredInventorySweepSummary {
   todayPkt: string
   closedDepartures: number
   closedTickets: number
+  deactivatedPackages: number
+  expiredCatalogRates: number
   bumpedRevision: number | null
 }
 
 /**
- * Nightly PKT expired-inventory closure sweep (`Spec 0063` AC-5).
- * Marks past-dated `group_departures` (`open`/`filling_fast`) and active `group_tickets`
- * as `closed` with `closedReason = 'expired'` (and `isActive = false` for tickets),
- * atomically bumping `agency_settings.inventory_revision` whenever any row closes.
+ * Nightly PKT expired-inventory closure sweep (`Spec 0063` AC-5 + `Spec 0068` AC-4).
+ * 1. Marks past-dated `group_departures` (`open`/`filling_fast`/`sold_out`) as `closed` (`expired`).
+ * 2. Marks past-dated active `group_tickets` as `closed` + `isActive = false` (`expired`).
+ * 3. Deactivates childless active `group_packages` STRICTLY where `package_mode = 'with_flight'`
+ *    (preserving `land_only` packages) and zero future non-closed departures remain.
+ * 4. Soft-expires `vendor_catalog_rates` (`is_active = false` where `valid_until < todayPkt`).
+ * 5. Atomically bumps `agency_settings.inventory_revision` whenever any row mutates.
  */
 export async function runNightlyExpiredInventorySweep(
   database: Database = db,
@@ -1721,7 +1751,7 @@ export async function runNightlyExpiredInventorySweep(
       .where(
         and(
           lt(groupDepartures.departureDate, todayPkt),
-          inArray(groupDepartures.status, ["open", "filling_fast"])
+          inArray(groupDepartures.status, ["open", "filling_fast", "sold_out"])
         )
       )
       .returning({ id: groupDepartures.id })
@@ -1742,11 +1772,55 @@ export async function runNightlyExpiredInventorySweep(
       )
       .returning({ id: groupTickets.id })
 
+    const deactivatedPackageRows = await tx
+      .update(groupPackages)
+      .set({
+        isActive: false,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(groupPackages.isActive, true),
+          eq(groupPackages.packageMode, "with_flight"),
+          sql`NOT EXISTS (
+            SELECT 1
+            FROM group_departures gd
+            WHERE gd.package_id = ${groupPackages.id}
+              AND gd.departure_date >= ${todayPkt}
+              AND gd.status <> 'closed'
+          )`
+        )
+      )
+      .returning({ id: groupPackages.id })
+
+    const expiredCatalogRateRows = await tx
+      .update(vendorCatalogRates)
+      .set({
+        isActive: false,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(vendorCatalogRates.isActive, true),
+          isNotNull(vendorCatalogRates.validUntil),
+          lt(vendorCatalogRates.validUntil, todayPkt)
+        )
+      )
+      .returning({ id: vendorCatalogRates.id })
+
     const closedDepartures = closedDepartureRows.length
     const closedTickets = closedTicketRows.length
+    const deactivatedPackages = deactivatedPackageRows.length
+    const expiredCatalogRates = expiredCatalogRateRows.length
     let bumpedRevision: number | null = null
 
-    if (closedDepartures + closedTickets > 0) {
+    if (
+      closedDepartures +
+        closedTickets +
+        deactivatedPackages +
+        expiredCatalogRates >
+      0
+    ) {
       bumpedRevision = await bumpInventoryRevisionTx(tx)
     }
 
@@ -1754,13 +1828,140 @@ export async function runNightlyExpiredInventorySweep(
       todayPkt,
       closedDepartures,
       closedTickets,
+      deactivatedPackages,
+      expiredCatalogRates,
       bumpedRevision,
     }
   })
 }
 
+export function resolveProductionRevalidateOrigin(
+  rawUrl: string | null | undefined
+): string | null {
+  const trimmed = (rawUrl ?? "").trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== "https:") return null
+    const host = parsed.hostname.toLowerCase()
+    if (
+      !host ||
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "0.0.0.0" ||
+      host === "::1" ||
+      host === "[::1]" ||
+      host.endsWith(".local") ||
+      host.endsWith(".vercel.app")
+    ) {
+      return null
+    }
+    return parsed.origin
+  } catch {
+    return null
+  }
+}
+
+export interface TriggerProductionRevalidateParams {
+  packagesMutated: boolean
+  ticketsMutated: boolean
+  hotelsMutated: boolean
+  reason?: string
+  appUrl?: string | null
+  token?: string | null
+  fetchFn?: typeof fetch
+}
+
+export interface TriggerProductionRevalidateResult {
+  ok: boolean
+  skipped: boolean
+  status?: number
+  reason?: string
+}
+
 /**
- * Scheduled Cron #4: Nightly PII & Media Retention Purge + Expired-Inventory Sweep (`T-074`, `OD-06`, `OD-07`, `Spec 0063` AC-5).
+ * Triggers `POST /api/admin/vendor-sync/revalidate` strictly against a verified production
+ * `https://` origin using `VENDOR_SYNC_TOKEN` (`Spec 0068` AC-4).
+ * Invoked ONLY from the production cron wrapper (never inside `runNightlyExpiredInventorySweep`
+ * or `.env.audit` tests) and never throws to avoid masking DB sweep results.
+ */
+export async function triggerProductionInventoryRevalidate(
+  params: TriggerProductionRevalidateParams
+): Promise<TriggerProductionRevalidateResult> {
+  if (
+    !params.packagesMutated &&
+    !params.ticketsMutated &&
+    !params.hotelsMutated
+  ) {
+    return { ok: true, skipped: true, reason: "no_mutations" }
+  }
+
+  const origin = resolveProductionRevalidateOrigin(
+    params.appUrl ?? process.env.APP_URL ?? process.env.NEXT_PUBLIC_APP_URL
+  )
+  const token = (params.token ?? process.env.VENDOR_SYNC_TOKEN ?? "").trim()
+
+  if (!origin) {
+    logger.warn(
+      "Skipping nightly inventory revalidation: non-production or missing APP_URL",
+      { reason: params.reason ?? "nightly_expiry_sweep" }
+    )
+    return { ok: false, skipped: true, reason: "non_production_app_url" }
+  }
+  if (token.length < 24) {
+    logger.warn(
+      "Skipping nightly inventory revalidation: VENDOR_SYNC_TOKEN unset or shorter than 24 chars",
+      { reason: params.reason ?? "nightly_expiry_sweep" }
+    )
+    return { ok: false, skipped: true, reason: "missing_vendor_sync_token" }
+  }
+
+  const doFetch = params.fetchFn ?? fetch
+  try {
+    const response = await doFetch(`${origin}/api/admin/vendor-sync/revalidate`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        packagesMutated: params.packagesMutated,
+        ticketsMutated: params.ticketsMutated,
+        hotelsMutated: params.hotelsMutated,
+        reason: params.reason ?? "nightly_expiry_sweep",
+      }),
+      signal: AbortSignal.timeout(15_000),
+    })
+
+    if (!response.ok) {
+      logger.warn("Nightly inventory revalidation returned non-OK status", {
+        status: response.status,
+        origin,
+      })
+      return {
+        ok: false,
+        skipped: false,
+        status: response.status,
+        reason: `http_${response.status}`,
+      }
+    }
+
+    return { ok: true, skipped: false, status: response.status }
+  } catch (err: unknown) {
+    logger.warn("Non-fatal nightly inventory revalidation error", {
+      origin,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return {
+      ok: false,
+      skipped: false,
+      reason: err instanceof Error ? err.message : "fetch_failed",
+    }
+  }
+}
+
+/**
+ * Scheduled Cron #4: Nightly PII & Media Retention Purge + Expired-Inventory Sweep (`T-074`, `OD-06`, `OD-07`, `Spec 0063` AC-5, `Spec 0068` AC-4).
  * Runs once nightly at `03:30 PKT` (`Asia/Karachi`, `PRODUCTION` only, `concurrencyLimit: 1`).
  */
 export const piiAndMediaRetentionPurgeSchedule = schedules.task({
@@ -1783,6 +1984,8 @@ export const piiAndMediaRetentionPurgeSchedule = schedules.task({
         expiredRateLimitBucketsDeleted: summary.expiredRateLimitBucketsDeleted,
         staleRateLimitRowsDeleted: summary.staleRateLimitRowsDeleted,
         staleVendorSyncItemsDeleted: summary.staleVendorSyncItemsDeleted,
+        removedUpstreamPayloadsPruned: summary.removedUpstreamPayloadsPruned,
+        staleVendorSyncRunsDeleted: summary.staleVendorSyncRunsDeleted,
       })
 
       const expirySweep = await runNightlyExpiredInventorySweep(db, new Date())
@@ -1790,10 +1993,21 @@ export const piiAndMediaRetentionPurgeSchedule = schedules.task({
         todayPkt: expirySweep.todayPkt,
         closedDepartures: expirySweep.closedDepartures,
         closedTickets: expirySweep.closedTickets,
+        deactivatedPackages: expirySweep.deactivatedPackages,
+        expiredCatalogRates: expirySweep.expiredCatalogRates,
         bumpedRevision: expirySweep.bumpedRevision,
       })
 
-      return { ...summary, expirySweep }
+      const revalidateResult = await triggerProductionInventoryRevalidate({
+        packagesMutated:
+          expirySweep.closedDepartures > 0 ||
+          expirySweep.deactivatedPackages > 0,
+        ticketsMutated: expirySweep.closedTickets > 0,
+        hotelsMutated: expirySweep.expiredCatalogRates > 0,
+        reason: "nightly_expiry_sweep",
+      })
+
+      return { ...summary, expirySweep, revalidateResult }
     } catch (error) {
       return rethrowAsTaskError(
         error,

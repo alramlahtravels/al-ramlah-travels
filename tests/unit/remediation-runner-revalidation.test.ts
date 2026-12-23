@@ -61,6 +61,11 @@ vi.mock("@/lib/audit-log", () => ({
   recordAuditLog: vi.fn(async () => undefined),
 }))
 
+vi.mock("@/lib/domain/inventory-revision", () => ({
+  bumpInventoryRevisionTx: vi.fn(async () => 42),
+  getCurrentInventoryRevision: vi.fn(async () => 42),
+}))
+
 vi.mock("@/lib/auth-guard", () => ({
   getAuthenticatedAdminOrNull: vi.fn(async () => null),
 }))
@@ -78,6 +83,7 @@ vi.mock("@/lib/domain/vendor-sync", () => ({
   ingestVendorSyncPayloadTx: vi.fn(async () => ({ ...mockState.ingestSummary })),
 }))
 
+import { POST as revalidatePostRoute } from "@/app/api/admin/vendor-sync/revalidate/route"
 import { POST as vendorSyncPostRoute } from "@/app/api/admin/vendor-sync/route"
 import { PUBLIC_CACHE_TAGS } from "@/lib/seo/cache-tags"
 import {
@@ -467,7 +473,7 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
         {
           fetchUpskySummary: async () => {
             calledVendors.push("upsky")
-            clockMs += 31 * 60 * 1000
+            clockMs += 35 * 60 * 1000
             return {
               schemaVersion: "al-ramlah-vendor-sync/v2",
               vendor: "upsky",
@@ -509,7 +515,9 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
       )
 
       expect(res.ok).toBe(true)
-      expect(jitterObserved[0]).toBeGreaterThan(7 * 60 * 1000)
+      // Spec 0068 AC-4: scheduled startup jitter is capped at 3m (180_000ms) with 34m post-jitter deadline
+      expect(jitterObserved[0]).toBeGreaterThan(2.5 * 60 * 1000)
+      expect(jitterObserved[0]).toBeLessThanOrEqual(3 * 60 * 1000)
       expect(calledVendors).toEqual(["upsky"])
 
       // Sanity check: when jitter (7m) + vendor 1 (29m) = 36m (< 38m), vendor 2 DOES start
@@ -538,7 +546,7 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
               },
               fetchTfcSummary: async () => {
                 called2.push("tfc")
-                clock2 += 5 * 60 * 1000 // Total 41m >= 38m -> saer deferred
+                clock2 += 6 * 60 * 1000
                 return {
                   schemaVersion: "al-ramlah-vendor-sync/v2",
                   vendor: "tfctours",
@@ -549,6 +557,7 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
               },
               fetchSaerSummary: async () => {
                 called2.push("saer")
+                clock2 += 6 * 60 * 1000 // Total post-jitter 35m >= 34m -> remaining vendors deferred
                 return {
                   schemaVersion: "al-ramlah-vendor-sync/v2",
                   vendor: "saer",
@@ -562,7 +571,7 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
             homeDir2
           ),
           nowFn: () => clock2,
-          randomFn: () => 0.875, // 7m startup jitter (420,000ms)
+          randomFn: () => 0.875, // ~2.6m startup jitter (157,500ms)
           sleepFn: async (ms) => {
             clock2 += ms
           },
@@ -572,7 +581,7 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
         }
       )
       expect(res2.ok).toBe(true)
-      expect(called2).toEqual(["upsky", "tfc"])
+      expect(called2).toEqual(["upsky", "saer"])
     })
   })
 
@@ -872,7 +881,7 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
             }
           )
 
-        // Spec 0063 AC-2: 2->0 trips the band drop-ratio breaker on scan 1 (1/2) and confirms empty recon on scan 2 (2/2)
+        // Spec 0068 AC-4: automatic 0-item package wipe is refused on normal runs; explicit --force-reconcile overrides safely
         await runSaerEmpty(nowMs)
         expect(posted).toHaveLength(1)
         const scan1Recon = posted[0]?.reconciliation as Record<string, unknown>
@@ -880,11 +889,51 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
         expect(scan1Recon.activeTicketRefs).toEqual(["saer-tkt-live"])
 
         await runSaerEmpty(nowMs + 45 * 60_000)
+        // Normal run without --force-reconcile refuses 0-item package wipe and skips unchanged ticket POST
+        expect(posted).toHaveLength(1)
+
+        await executeVendorSyncCommand(
+          parseVendorSyncCliArgs([
+            "run",
+            "--manual",
+            "--vendor=saer",
+            "--force-reconcile",
+          ]),
+          {
+            homeDir,
+            paths,
+            transport: createFakeTransport(
+              {
+                fetchSaerSummary: async (): Promise<SaerExportPayload> => ({
+                  schemaVersion: "al-ramlah-vendor-sync/v2",
+                  vendor: "saer",
+                  exportedAtIso: new Date(nowMs + 90 * 60_000).toISOString(),
+                  packages: [],
+                  tickets: [makeTicket("saer-tkt-live", "umrah", "saer")],
+                  ticketsComplete: true,
+                }),
+              },
+              homeDir
+            ),
+            fetchImpl: async (_u, init) => {
+              posted.push(
+                JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
+              )
+              return new Response(JSON.stringify({ ok: true }), { status: 200 })
+            },
+            sleepFn: async () => undefined,
+            nowFn: () => nowMs + 90 * 60_000,
+            syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
+            syncTokenOverride: TEST_SYNC_TOKEN,
+            logOutput: () => undefined,
+          }
+        )
         expect(posted).toHaveLength(2)
         expect(posted[1]?.reconciliation).toMatchObject({
           activePackageRefs: [],
           activeTicketRefs: ["saer-tkt-live"],
           scopeComplete: true,
+          explicitEmptyPackageScope: true,
           reconcileWithFlight: true,
           reconcileTickets: true,
         })
@@ -958,39 +1007,39 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
         expect(reconIncomplete.activeTicketRefs).toBeUndefined()
         expect(reconIncomplete.scopeComplete).toBeUndefined()
 
-        // Complete 0-ticket scan #1 trips ticket drop-ratio breaker (1/2); scan #2 confirms activeTicketRefs: [], scopeComplete: true
+        // Spec 0068 AC-4: automatic 0-ticket wipe is refused on normal runs; explicit --force-reconcile overrides safely
         ticketsComplete = true
-        const runSaerTicketComplete = async (tsMs: number) =>
-          executeVendorSyncCommand(
-            parseVendorSyncCliArgs(["run", "--manual", "--vendor=saer"]),
-            {
-              homeDir,
-              paths,
-              transport,
-              fetchImpl: async (_u, init) => {
-                posted.push(
-                  JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
-                )
-                return new Response(JSON.stringify({ ok: true }), { status: 200 })
-              },
-              sleepFn: async () => undefined,
-              nowFn: () => tsMs,
-              syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
-              syncTokenOverride: TEST_SYNC_TOKEN,
-              logOutput: () => undefined,
-            }
-          )
-
-        await runSaerTicketComplete(nowMs + 45 * 60_000)
-        expect(
-          loadOrInitState(paths).state.vendors.saer.consecutiveDropConfirmations
-            .tickets?.consecutiveLowRatioRuns
-        ).toBe(1)
-        await runSaerTicketComplete(nowMs + 90 * 60_000)
+        const postedBefore = posted.length
+        await executeVendorSyncCommand(
+          parseVendorSyncCliArgs([
+            "run",
+            "--manual",
+            "--vendor=saer",
+            "--force-reconcile",
+          ]),
+          {
+            homeDir,
+            paths,
+            transport,
+            fetchImpl: async (_u, init) => {
+              posted.push(
+                JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
+              )
+              return new Response(JSON.stringify({ ok: true }), { status: 200 })
+            },
+            sleepFn: async () => undefined,
+            nowFn: () => nowMs + 45 * 60_000,
+            syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
+            syncTokenOverride: TEST_SYNC_TOKEN,
+            logOutput: () => undefined,
+          }
+        )
+        expect(posted.length).toBeGreaterThan(postedBefore)
         expect(posted[posted.length - 1]?.reconciliation).toMatchObject({
           activePackageRefs: ["saer:flight:FLT-SOLO"],
           activeTicketRefs: [],
           scopeComplete: true,
+          explicitEmptyTicketScope: true,
           reconcileTickets: true,
         })
       }
@@ -1045,12 +1094,47 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
             .activePackageRefs
         ).toBeUndefined()
 
-        await runUpskyEmpty(nowMs + 45 * 60_000)
+        await executeVendorSyncCommand(
+          parseVendorSyncCliArgs([
+            "run",
+            "--manual",
+            "--vendor=upsky",
+            "--force-reconcile",
+          ]),
+          {
+            homeDir,
+            paths,
+            transport: createFakeTransport(
+              {
+                fetchUpskySummary: async () => ({
+                  schemaVersion: "al-ramlah-vendor-sync/v2",
+                  vendor: "upsky",
+                  exportedAtIso: new Date(nowMs + 45 * 60_000).toISOString(),
+                  packages: [],
+                  tickets: [makeTicket("upk-tkt-1", "umrah", "upsky")],
+                }),
+              },
+              homeDir
+            ),
+            fetchImpl: async (_u, init) => {
+              posted.push(
+                JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
+              )
+              return new Response(JSON.stringify({ ok: true }), { status: 200 })
+            },
+            sleepFn: async () => undefined,
+            nowFn: () => nowMs + 45 * 60_000,
+            syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
+            syncTokenOverride: TEST_SYNC_TOKEN,
+            logOutput: () => undefined,
+          }
+        )
         expect(posted).toHaveLength(2)
         expect(posted[1]?.reconciliation).toMatchObject({
           activePackageRefs: [],
           activeTicketRefs: ["upk-tkt-1"],
           scopeComplete: true,
+          explicitEmptyPackageScope: true,
         })
       }
 
@@ -1110,12 +1194,53 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
             .activeTicketRefs
         ).toBeUndefined()
 
-        await runTfcEmpty(nowMs + 45 * 60_000)
+        await executeVendorSyncCommand(
+          parseVendorSyncCliArgs([
+            "run",
+            "--manual",
+            "--vendor=tfc",
+            "--force-reconcile",
+          ]),
+          {
+            homeDir,
+            paths,
+            transport: createFakeTransport(
+              {
+                fetchTfcSummary: async () => ({
+                  schemaVersion: "al-ramlah-vendor-sync/v2",
+                  vendor: "tfctours",
+                  exportedAtIso: new Date(nowMs + 45 * 60_000).toISOString(),
+                  packages: [
+                    {
+                      ...makeSaerPackage("TFC-1", "2026-12-25"),
+                      vendorExternalRef: "tfc:pkg:1",
+                      flightGroupKey: "tfc:pkg:1",
+                    },
+                  ],
+                  tickets: [],
+                }),
+              },
+              homeDir
+            ),
+            fetchImpl: async (_u, init) => {
+              posted.push(
+                JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
+              )
+              return new Response(JSON.stringify({ ok: true }), { status: 200 })
+            },
+            sleepFn: async () => undefined,
+            nowFn: () => nowMs + 45 * 60_000,
+            syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
+            syncTokenOverride: TEST_SYNC_TOKEN,
+            logOutput: () => undefined,
+          }
+        )
         expect(posted).toHaveLength(2)
         expect(posted[1]?.reconciliation).toMatchObject({
           activePackageRefs: ["tfc:pkg:1"],
           activeTicketRefs: [],
           scopeComplete: true,
+          explicitEmptyTicketScope: true,
         })
       }
     })
@@ -1135,6 +1260,7 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
         packageScanHealthy: true,
         ticketScanHealthy: true,
         packageScopeComplete: true,
+        explicitEmptyPackageScope: true,
         ticketScopeComplete: false,
         activePackageRefs: [],
         activeTicketRefs: ["upk-live-tkt"],
@@ -1149,12 +1275,14 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
 
     it("sends x-force-revalidate: 1 on final multi-chunk POSTs and forceRevalidate empty recovery POSTs, and omits it on single-chunk normal POSTs", async () => {
       const captured: Array<{
+        url: string
         headers: Record<string, string>
         body: Record<string, unknown>
       }> = []
 
-      const mockFetch: typeof fetch = async (_url, init) => {
+      const mockFetch: typeof fetch = async (url, init) => {
         captured.push({
+          url: String(url),
           headers: (init?.headers ?? {}) as Record<string, string>,
           body: JSON.parse(String(init?.body ?? "{}")) as Record<
             string,
@@ -1207,10 +1335,12 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
       })
       expect(recoveryRes.postsSent).toBe(1)
       expect(recoveryRes.needsRevalidation).toBe(false)
-      expect(captured[0]?.headers["x-skip-revalidate"]).toBeUndefined()
-      expect(captured[0]?.headers["x-force-revalidate"]).toBe("1")
-      expect(captured[0]?.body.packages).toEqual([])
-      expect(captured[0]?.body.tickets).toEqual([])
+      // Spec 0068 AC-4: 0-change forceRevalidate recovery calls dedicated POST /api/admin/vendor-sync/revalidate
+      expect(captured[0]?.url).toContain("/api/admin/vendor-sync/revalidate")
+      expect(captured[0]?.body).toMatchObject({
+        packagesMutated: true,
+        ticketsMutated: true,
+      })
 
       // C. Normal single-chunk POST without forceRevalidate
       captured.length = 0
@@ -1244,13 +1374,18 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
         fetchImpl: async (input, init) => {
           const req = new Request(String(input), init)
           capturedRequests.push(req.clone())
+          if (req.url.includes("/api/admin/vendor-sync/revalidate")) {
+            return revalidatePostRoute(req)
+          }
           return vendorSyncPostRoute(req)
         },
       })
 
       expect(ok).toBe(true)
       expect(capturedRequests).toHaveLength(1)
-      expect(capturedRequests[0]?.headers.get("x-force-revalidate")).toBe("1")
+      expect(capturedRequests[0]?.url).toContain(
+        "/api/admin/vendor-sync/revalidate"
+      )
       expect(capturedRequests[0]?.headers.get("x-skip-revalidate")).toBeNull()
 
       const invalidatedTags = new Set(

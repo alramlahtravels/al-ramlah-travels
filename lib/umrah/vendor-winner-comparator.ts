@@ -7,6 +7,11 @@
  * and Client Components (booking drawer, detail showcase) share identical rules.
  */
 
+import {
+  buildStopToken,
+  normalizeCanonicalFlightCodeToken,
+} from "@/lib/domain/vendor-registry"
+
 export type RoomTierKey = "sharing" | "quint" | "quad" | "triple" | "double"
 export type SupplierTierRankKey = "direct" | "consolidator" | "reseller"
 export type VisibilityModeKey = "live" | "backup_standby"
@@ -77,8 +82,23 @@ export interface NormalizedCanonicalFlightKeyInput {
   readonly outboundFlightNumber: string | null | undefined
   readonly returnFlightNumber?: string | null
   readonly packageMode?: "with_flight" | "land_only"
+  readonly stopsCount?: number | null
+  readonly viaAirportCode?: string | null
   /** Accepted for caller ergonomics and intentionally excluded from the key (`EC-072`). */
   readonly durationDays?: number | null
+}
+
+export interface NormalizedCanonicalTicketKeyInput {
+  readonly originCode: string
+  readonly destinationCode: string
+  readonly outboundDate: string | null | undefined
+  readonly returnDate?: string | null
+  readonly isRoundTrip?: boolean | null
+  readonly airlineIataCode?: string | null
+  readonly outboundFlightNumber: string | null | undefined
+  readonly returnFlightNumber?: string | null
+  readonly stopsCount?: number | null
+  readonly viaAirportCode?: string | null
 }
 
 export const ROOM_TIER_KEYS: readonly RoomTierKey[] = [
@@ -119,20 +139,15 @@ function toPositiveFinite(val: number | null | undefined): number | null {
   return val
 }
 
-function normalizeFlightCodeToken(raw: string | null | undefined): string {
-  const compact = (raw ?? "")
-    .trim()
-    .toUpperCase()
-    .replace(/[\s\-:/._]+/g, "")
-  if (!compact) return ""
-  return compact.replace(
-    /^([A-Z]{2}|[A-Z][0-9]|[0-9][A-Z])0+(\d.*)$/,
-    "$1$2"
-  )
+function normalizeFlightCodeToken(
+  raw: string | null | undefined,
+  airlineIataCode?: string | null
+): string {
+  return normalizeCanonicalFlightCodeToken(raw, airlineIataCode)
 }
 
 function inferAirlinePrefixFromFlight(normFlight: string): string {
-  const match = /^([A-Z]{2}|[A-Z][0-9]|[0-9][A-Z])\d/.exec(normFlight)
+  const match = /^([A-Z]{2,3}|[A-Z][0-9]|[0-9][A-Z])\d/.exec(normFlight)
   return match?.[1] ?? ""
 }
 
@@ -152,7 +167,7 @@ function normalizeRoomTierKey(roomType: string): RoomTierKey {
 
 export function getSupplierTierRank(tier: string | null | undefined): number {
   const cleaned = (tier ?? "").trim().toLowerCase()
-  if (cleaned === "direct") return 1
+  if (!cleaned || cleaned === "direct") return 1
   if (cleaned === "consolidator") return 2
   if (cleaned === "reseller") return 3
   return 2
@@ -167,18 +182,50 @@ export function isVendorCandidateOpen(
 }
 
 /**
- * Strict Direct-Beats-Reseller + Lowest-Net Per-Tier Winner Comparator (`Spec 0066`, `AC-1`).
+ * Enforces `backup_standby` suppression when at least one open `live` member exists
+ * in the same canonical flight or ticket cluster, while allowing automatic read-time
+ * failover whenever all `live` members sell out or their direct supplier is inactive.
+ */
+export function filterActiveStandbyMembers<
+  T extends {
+    readonly visibilityMode?: VisibilityModeKey | null
+    readonly seatsRemaining: number
+    readonly departureStatus?:
+      | "open"
+      | "filling_fast"
+      | "sold_out"
+      | "land_only"
+      | "closed"
+  },
+>(members: readonly T[]): T[] {
+  const hasOpenLive = members.some(
+    (m) =>
+      (m.visibilityMode ?? "live") !== "backup_standby" &&
+      m.departureStatus !== "sold_out" &&
+      m.departureStatus !== "closed" &&
+      (m.departureStatus === "land_only" || m.seatsRemaining > 0)
+  )
+  if (!hasOpenLive) return [...members]
+  const liveMembers = members.filter(
+    (m) => (m.visibilityMode ?? "live") !== "backup_standby"
+  )
+  return liveMembers.length > 0 ? liveMembers : [...members]
+}
+
+/**
+ * Strict Direct-Beats-Reseller + Lowest-Net Per-Tier Winner Comparator (`Spec 0066`, `Spec 0068`, `AC-2`).
  *
  * Order:
  * 1. Open (`seatsRemaining > 0` or `land_only`, not `sold_out`) before sold-out.
- * 2. `live` before `backup_standby`, then `supplierTier` rank (`direct=1 < consolidator=2 < reseller=3`).
- * 3. `priorityRank` ASC (lower number = higher preference).
+ * 2. `live` before `backup_standby`.
+ * 3. `supplierTier` rank (`direct=1 [incl. null] < consolidator=2 < reseller=3`).
  * 4. Lowest verified positive internal `netByTier[tier]` ASC (only when BOTH are positive).
  * 5. Lowest positive `retailByTier[tier]` ASC.
- * 6. Higher `seatsRemaining` DESC.
- * 7. `isCurated === true` before `false`.
- * 8. Shorter Haram `distanceMeters` (`?? 999_999`) ASC.
- * 9. Stable `sourcePackageId.localeCompare`.
+ * 6. `priorityRank` ASC (tie-breaker only).
+ * 7. Higher `seatsRemaining` DESC.
+ * 8. `isCurated === true` before `false`.
+ * 9. Shorter Haram `distanceMeters` (`?? 999_999`) ASC.
+ * 10. Stable `sourcePackageId.localeCompare`.
  */
 export function compareVendorCandidatesForTier(
   a: VendorCandidateOffer,
@@ -197,8 +244,6 @@ export function compareVendorCandidatesForTier(
   const bTierRank = getSupplierTierRank(b.supplierTier)
   if (aTierRank !== bTierRank) return aTierRank - bTierRank
 
-  if (a.priorityRank !== b.priorityRank) return a.priorityRank - b.priorityRank
-
   const aNet = toPositiveFinite(a.netByTier[tier])
   const bNet = toPositiveFinite(b.netByTier[tier])
   if (aNet !== null && bNet !== null && aNet !== bNet) {
@@ -208,6 +253,8 @@ export function compareVendorCandidatesForTier(
   const aRetail = toPositiveFinite(a.retailByTier[tier]) ?? Number.MAX_SAFE_INTEGER
   const bRetail = toPositiveFinite(b.retailByTier[tier]) ?? Number.MAX_SAFE_INTEGER
   if (aRetail !== bRetail) return aRetail - bRetail
+
+  if (a.priorityRank !== b.priorityRank) return a.priorityRank - b.priorityRank
 
   if (a.seatsRemaining !== b.seatsRemaining) {
     return b.seatsRemaining - a.seatsRemaining
@@ -223,12 +270,13 @@ export function compareVendorCandidatesForTier(
 }
 
 /**
- * Builds the normalized canonical flight deduplication key (`EC-072`):
- * `${gateway}:${arrival}:${outboundDate}:${returnDate || "OW"}:${airline}:${normOutbound}:${normReturn || "ANY"}:${packageMode}`
+ * Builds the 9-field normalized canonical flight deduplication key (`Spec 0068`, `AC-2`, `EC-072`):
+ * `${gateway}:${arrival}:${outboundDate}:${returnDate || "OW"}:${airline}:${normOutbound}:${normReturn || "ANY"}:${packageMode}:${stopToken}`
  *
- * Drops `durationDays` (resolving 20d vs 21d splits), normalizes flight numbers
- * (`"SV 735"` / `"SV-0735"` -> `"SV735"`), defaults arrival to `"JED"`, and
- * encodes missing return flight numbers as `"ANY"`.
+ * Byte-for-byte aligned with Migration `0016` SQL backfill: drops `durationDays`,
+ * normalizes single & multi-leg flight numbers (`"739"` + `"SV"` -> `"SV739"`,
+ * `"FZ 392 / FZ 0827"` -> `"FZ392+FZ827"`), defaults arrival to `"JED"`, encodes
+ * missing return flight numbers as `"ANY"`, and appends colon-free `stopToken` (`0S` / `1S-DXB`).
  */
 export function buildNormalizedCanonicalFlightKey(
   input: NormalizedCanonicalFlightKeyInput
@@ -238,20 +286,65 @@ export function buildNormalizedCanonicalFlightKey(
 
   const gateway = input.gatewayCode.trim().toUpperCase()
   const outboundDate = (input.outboundDate ?? "").trim()
-  const normOutbound = normalizeFlightCodeToken(input.outboundFlightNumber)
+  const rawAirline = (input.airlineIataCode ?? "").trim().toUpperCase()
+  const normOutbound = normalizeFlightCodeToken(
+    input.outboundFlightNumber,
+    rawAirline
+  )
   if (!gateway || gateway === "KSA" || !outboundDate || !normOutbound) {
     return ""
   }
 
   const arrival = (input.arrivalAirportCode ?? "").trim().toUpperCase() || "JED"
   const returnDate = (input.returnDate ?? "").trim() || "OW"
-  const airline =
-    (input.airlineIataCode ?? "").trim().toUpperCase() ||
-    inferAirlinePrefixFromFlight(normOutbound) ||
-    "XX"
-  const normReturn = normalizeFlightCodeToken(input.returnFlightNumber) || "ANY"
+  const inferredCarrier = inferAirlinePrefixFromFlight(normOutbound)
+  const airline = rawAirline || inferredCarrier || "XX"
+  const returnCarrierHint = rawAirline || inferredCarrier
+  const normReturn =
+    normalizeFlightCodeToken(input.returnFlightNumber, returnCarrierHint) ||
+    "ANY"
+  const stopToken = buildStopToken(input.stopsCount, input.viaAirportCode)
 
-  return `${gateway}:${arrival}:${outboundDate}:${returnDate}:${airline}:${normOutbound}:${normReturn}:${packageMode}`
+  return `${gateway}:${arrival}:${outboundDate}:${returnDate}:${airline}:${normOutbound}:${normReturn}:${packageMode}:${stopToken}`
+}
+
+/**
+ * Builds the 8-field normalized canonical ticket deduplication key (`Spec 0068`, `AC-2`):
+ * `${origin}:${dest}:${outboundDate}:${returnDateOrOW}:${airline}:${normOutbound}:${normReturnOrOWOrANY}:${stopToken}`
+ *
+ * Byte-for-byte aligned with Migration `0016` SQL backfill.
+ */
+export function buildCanonicalTicketFlightKey(
+  input: NormalizedCanonicalTicketKeyInput
+): string {
+  const origin = input.originCode.trim().toUpperCase()
+  const dest = input.destinationCode.trim().toUpperCase()
+  const outboundDate = (input.outboundDate ?? "").trim()
+  const rawAirline = (input.airlineIataCode ?? "").trim().toUpperCase()
+  const normOutbound = normalizeFlightCodeToken(
+    input.outboundFlightNumber,
+    rawAirline
+  )
+  if (!origin || !dest || !outboundDate || !normOutbound) {
+    return ""
+  }
+
+  const rawReturnDate = (input.returnDate ?? "").trim()
+  const explicitOneWay = input.isRoundTrip === false
+  const effectiveRoundTrip =
+    !explicitOneWay && (input.isRoundTrip === true || rawReturnDate.length > 0)
+  const returnDateStr = effectiveRoundTrip ? rawReturnDate || "OW" : "OW"
+
+  const inferredCarrier = inferAirlinePrefixFromFlight(normOutbound)
+  const airline = rawAirline || inferredCarrier || "XX"
+  const returnCarrierHint = rawAirline || inferredCarrier
+  const normReturn = effectiveRoundTrip
+    ? normalizeFlightCodeToken(input.returnFlightNumber, returnCarrierHint)
+    : ""
+  const returnFlightField = !effectiveRoundTrip ? "OW" : normReturn || "ANY"
+  const stopToken = buildStopToken(input.stopsCount, input.viaAirportCode)
+
+  return `${origin}:${dest}:${outboundDate}:${returnDateStr}:${airline}:${normOutbound}:${returnFlightField}:${stopToken}`
 }
 
 interface ParsedCanonicalFlightKey {
@@ -264,31 +357,102 @@ function parseNormalizedCanonicalFlightKey(
 ): ParsedCanonicalFlightKey | null {
   if (!key) return null
   const parts = key.split(":")
+  if (parts.length === 9) {
+    const [
+      gateway,
+      arrival,
+      outboundDate,
+      returnDate,
+      airline,
+      normOutbound,
+      normReturn,
+      packageMode,
+      stopToken,
+    ] = parts
+    if (
+      !gateway ||
+      !arrival ||
+      !outboundDate ||
+      !returnDate ||
+      !airline ||
+      !normOutbound ||
+      !normReturn ||
+      !packageMode ||
+      !stopToken
+    ) {
+      return null
+    }
+    return {
+      stem: `${gateway}:${arrival}:${outboundDate}:${returnDate}:${airline}:${normOutbound}:${packageMode}:${stopToken}`,
+      normReturn,
+    }
+  }
+  if (
+    parts.length === 8 &&
+    (parts[7] === "with_flight" || parts[7] === "land_only")
+  ) {
+    const [
+      gateway,
+      arrival,
+      outboundDate,
+      returnDate,
+      airline,
+      normOutbound,
+      normReturn,
+      packageMode,
+    ] = parts
+    if (
+      !gateway ||
+      !arrival ||
+      !outboundDate ||
+      !returnDate ||
+      !airline ||
+      !normOutbound ||
+      !normReturn ||
+      !packageMode
+    ) {
+      return null
+    }
+    return {
+      stem: `${gateway}:${arrival}:${outboundDate}:${returnDate}:${airline}:${normOutbound}:${packageMode}:0S`,
+      normReturn,
+    }
+  }
+  return null
+}
+
+function parseCanonicalTicketFlightKey(
+  key: string | null | undefined
+): ParsedCanonicalFlightKey | null {
+  if (!key) return null
+  const parts = key.split(":")
   if (parts.length !== 8) return null
   const [
-    gateway,
-    arrival,
+    origin,
+    dest,
     outboundDate,
     returnDate,
     airline,
     normOutbound,
     normReturn,
-    packageMode,
+    stopToken,
   ] = parts
   if (
-    !gateway ||
-    !arrival ||
+    !origin ||
+    !dest ||
     !outboundDate ||
     !returnDate ||
     !airline ||
     !normOutbound ||
     !normReturn ||
-    !packageMode
+    !stopToken ||
+    stopToken === "with_flight" ||
+    stopToken === "land_only"
   ) {
     return null
   }
   return {
-    stem: `${gateway}:${arrival}:${outboundDate}:${returnDate}:${airline}:${normOutbound}:${packageMode}`,
+    stem: `${origin}:${dest}:${outboundDate}:${returnDate}:${airline}:${normOutbound}:${stopToken}`,
     normReturn,
   }
 }
@@ -296,7 +460,7 @@ function parseNormalizedCanonicalFlightKey(
 /**
  * Checks whether two normalized canonical flight keys refer to the same physical
  * flight cluster, allowing `"ANY"` return-flight keys to match concrete return
- * flight keys sharing `(gateway, arrival, outboundDate, returnDate, airline, normOutbound, packageMode)`.
+ * flight keys sharing `(gateway, arrival, outboundDate, returnDate, airline, normOutbound, packageMode, stopToken)`.
  */
 export function canonicalFlightKeysCompatible(
   keyA: string | null | undefined,
@@ -316,8 +480,33 @@ export function canonicalFlightKeysCompatible(
 }
 
 /**
+ * Checks whether two 8-field canonical ticket keys refer to the same physical
+ * flight cluster, allowing `"ANY"` return-flight keys to match concrete round-trip
+ * return keys sharing `(origin, dest, outboundDate, returnDate, airline, normOutbound, stopToken)`.
+ */
+export function canonicalTicketKeysCompatible(
+  keyA: string | null | undefined,
+  keyB: string | null | undefined
+): boolean {
+  if (!keyA || !keyB) return false
+  if (keyA === keyB) return true
+  const parsedA = parseCanonicalTicketFlightKey(keyA)
+  const parsedB = parseCanonicalTicketFlightKey(keyB)
+  if (!parsedA || !parsedB) return false
+  if (parsedA.stem !== parsedB.stem) return false
+  if (parsedA.normReturn === "OW" || parsedB.normReturn === "OW") {
+    return parsedA.normReturn === parsedB.normReturn
+  }
+  return (
+    parsedA.normReturn === "ANY" ||
+    parsedB.normReturn === "ANY" ||
+    parsedA.normReturn === parsedB.normReturn
+  )
+}
+
+/**
  * Builds a cluster mapping that folds any `"ANY"` return-flight key into the
- * single matching concrete-return cluster on the same 7-field stem. Ambiguous
+ * single matching concrete-return cluster on the same 8-field stem. Ambiguous
  * stems with 2+ distinct concrete return flight numbers stay separate.
  */
 export function buildCanonicalFlightClusterMap(
@@ -342,6 +531,52 @@ export function buildCanonicalFlightClusterMap(
   const clusterMap = new Map<string, string>()
   for (const key of uniqueKeys) {
     const parsed = parseNormalizedCanonicalFlightKey(key)
+    if (parsed && parsed.normReturn === "ANY") {
+      const concreteMatches = concreteByStem.get(parsed.stem)
+      if (concreteMatches && concreteMatches.size === 1) {
+        const onlyMatch = concreteMatches.values().next().value
+        if (onlyMatch) {
+          clusterMap.set(key, onlyMatch)
+          continue
+        }
+      }
+    }
+    clusterMap.set(key, key)
+  }
+
+  return clusterMap
+}
+
+/**
+ * Builds a cluster mapping for 8-field `canonical_ticket_key` values, folding
+ * any `"ANY"` return-flight ticket key into the single matching concrete-return
+ * ticket cluster on the same 7-field stem. One-way (`"OW"`) keys never fold into
+ * round-trip clusters, and ambiguous stems with 2+ concrete return flights stay separate.
+ */
+export function buildCanonicalTicketClusterMap(
+  keys: readonly (string | null | undefined)[]
+): Map<string, string> {
+  const concreteByStem = new Map<string, Set<string>>()
+  const uniqueKeys = new Set<string>()
+
+  for (const rawKey of keys) {
+    if (!rawKey) continue
+    uniqueKeys.add(rawKey)
+    const parsed = parseCanonicalTicketFlightKey(rawKey)
+    if (!parsed || parsed.normReturn === "ANY" || parsed.normReturn === "OW") {
+      continue
+    }
+    const existing = concreteByStem.get(parsed.stem)
+    if (existing) {
+      existing.add(rawKey)
+    } else {
+      concreteByStem.set(parsed.stem, new Set([rawKey]))
+    }
+  }
+
+  const clusterMap = new Map<string, string>()
+  for (const key of uniqueKeys) {
+    const parsed = parseCanonicalTicketFlightKey(key)
     if (parsed && parsed.normReturn === "ANY") {
       const concreteMatches = concreteByStem.get(parsed.stem)
       if (concreteMatches && concreteMatches.size === 1) {

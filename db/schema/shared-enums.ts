@@ -32,3 +32,12 @@ export const inventoryVisibilityModeEnum = pgEnum("inventory_visibility_mode", [
 
 export type InventoryVisibilityMode =
   (typeof inventoryVisibilityModeEnum.enumValues)[number]
+
+export const seatFulfillmentModeEnum = pgEnum("seat_fulfillment_mode", [
+  "held_allotment",
+  "prepaid_unheld",
+  "on_request",
+])
+
+export type SeatFulfillmentMode =
+  (typeof seatFulfillmentModeEnum.enumValues)[number]

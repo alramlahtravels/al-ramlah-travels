@@ -1139,7 +1139,7 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
     const summary = await ingestVendorSyncPayloadTx(
       fakeTx as unknown as TransactionClient,
       parsed.data,
-      { autoPublish: true }
+      { autoPublish: true, todayPktIso: "2026-12-20" }
     )
     expect(summary.vendor).toBe("jinnah")
     expect(summary.autoPublishedPackages).toBe(1)
@@ -1622,8 +1622,8 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
     expect(summary.autoUpdatedTickets).toBe(0)
     expect(summary.syncedHotels).toBe(481)
 
-    // Constant O(1) prefetch only (zero N+1 loop over 252 items & 480+ option hotels)
-    expect(selectCount).toBe(12)
+    // Constant O(1) prefetch only (zero N+1 loop over 252 items & 480+ option hotels; Spec 0068 adds supplier-scoped aliases & catalog rate checks)
+    expect(selectCount).toBe(14)
 
     // 252 total vendor_sync_items upserted in 2 chunks (200 + 52)
     expect(syncUpsertBatches).toHaveLength(2)
@@ -2376,11 +2376,19 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
       { normalizeExistingPrefixes: false }
     )
 
-    // Only the native ecrm package is published; both resold upsky items stay staged!
-    expect(res.publishedPackages).toBe(1)
-    expect(res.publishedTickets).toBe(0)
-    expect(insertedPkgs).toHaveLength(1)
-    expect(insertedPkgs[0]?.vendorExternalRef).toBe("tfc:flight:ecrm-native-1")
-    expect(insertedTkts).toHaveLength(0)
+    // Spec 0068 (AC-2): native ecrm publishes as 'live'; resold upsky items publish as 'backup_standby' for automatic read-time failover
+    expect(res.publishedPackages).toBe(2)
+    expect(res.publishedTickets).toBe(1)
+    expect(insertedPkgs).toHaveLength(2)
+    expect(
+      insertedPkgs.find((p) => p.vendorExternalRef === "tfc:flight:ecrm-native-1")
+        ?.visibilityMode
+    ).toBe("live")
+    expect(
+      insertedPkgs.find((p) => p.vendorExternalRef !== "tfc:flight:ecrm-native-1")
+        ?.visibilityMode
+    ).toBe("backup_standby")
+    expect(insertedTkts).toHaveLength(1)
+    expect(insertedTkts[0]?.visibilityMode).toBe("backup_standby")
   })
 })

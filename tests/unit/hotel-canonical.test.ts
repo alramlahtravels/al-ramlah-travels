@@ -103,7 +103,7 @@ describe("Spec 0046: Canonical Hotel Normalizer, Geo & Compaction", () => {
       "Kiswa Towers (Shuttle Service)",
     ]) {
       const res = canonicalizeHotelName("makkah", raw)
-      expect(res.canonicalKey).toBe("kiswah")
+      expect(res.canonicalKey).toBe("kiswah-tower")
       expect(res.isPlaceholder).toBe(false)
     }
     expect(
@@ -389,7 +389,7 @@ describe("Spec 0046: Canonical Hotel Normalizer, Geo & Compaction", () => {
         {
           id: "h-kiswah",
           city: "makkah",
-          canonicalKey: "kiswah",
+          canonicalKey: "kiswah-tower",
           name: "Al Kiswah Towers Hotel",
         },
       ],
@@ -444,7 +444,6 @@ describe("Spec 0046: Canonical Hotel Normalizer, Geo & Compaction", () => {
       "ANY HOTEL IN MARKAZIA",
       "Standard Hotel",
       "Economy Hotel",
-      "Makkah Hotel",
       "Madinah Hotel",
       "Any 3 Star Hotel",
       "Shuttle Hotel",
@@ -476,13 +475,18 @@ describe("Spec 0046: Canonical Hotel Normalizer, Geo & Compaction", () => {
       ).toBeNull()
     }
 
+    // Spec 0068 AC-3: "Makkah Hotel" is a real 5-star Haram-facing hotel (not a placeholder)
+    const makkahHotel = canonicalizeHotelName("makkah", "Makkah Hotel")
+    expect(makkahHotel.isPlaceholder).toBe(false)
+    expect(makkahHotel.canonicalKey).toBe("makkah-hotel")
+
     const placeholderFirst = canonicalizeHotelName(
       "makkah",
       "TBA / Al Kiswah Towers"
     )
     expect(placeholderFirst.isPlaceholder).toBe(false)
     expect(placeholderFirst.primaryCandidateName).toBe("Al Kiswah Towers")
-    expect(placeholderFirst.canonicalKey).toBe("kiswah")
+    expect(placeholderFirst.canonicalKey).toBe("kiswah-tower")
   })
 
   it("scrubs all 4 vendor brand names while preserving Fly Jinnah and Jinnah International Airport", () => {

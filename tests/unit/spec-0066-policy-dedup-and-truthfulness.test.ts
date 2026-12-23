@@ -1287,7 +1287,9 @@ describe("Spec 0066: Policy-Compliant Multi-Vendor Dedup, Per-Tier Winners & Pub
         returnFlightNumber: "SV 0736",
         durationDays: 21,
       })
-      expect(key20d).toBe("LHE:JED:2027-02-10:2027-03-02:SV:SV735:SV736:with_flight")
+      expect(key20d).toBe(
+        "LHE:JED:2027-02-10:2027-03-02:SV:SV735:SV736:with_flight:0S"
+      )
       expect(key20d).toBe(key21d)
 
       const keyAnyReturn = buildNormalizedCanonicalFlightKey({
@@ -1300,7 +1302,7 @@ describe("Spec 0066: Policy-Compliant Multi-Vendor Dedup, Per-Tier Winners & Pub
         returnFlightNumber: null,
       })
       expect(keyAnyReturn).toBe(
-        "LHE:JED:2027-02-10:2027-03-02:SV:SV735:ANY:with_flight"
+        "LHE:JED:2027-02-10:2027-03-02:SV:SV735:ANY:with_flight:0S"
       )
 
       const uniqueCluster = buildCanonicalFlightClusterMap([keyAnyReturn, key20d])

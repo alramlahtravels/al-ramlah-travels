@@ -9,6 +9,7 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  smallint,
   text,
   timestamp,
   uniqueIndex,
@@ -17,7 +18,11 @@ import {
 } from "drizzle-orm/pg-core"
 import { applications } from "./applications"
 import { airlines, departureCities, hotels, mealPlanTypeEnum } from "./catalog"
-import type { RoomOccupancyRules, StayLeg } from "./jsonb-parsers"
+import type {
+  FlightSegmentsJson,
+  RoomOccupancyRules,
+  StayLeg,
+} from "./jsonb-parsers"
 import {
   inventoryVisibilityModeEnum,
   markupModeEnum,
@@ -296,6 +301,11 @@ export const groupDepartures = pgTable(
     baggageAllowance: text("baggage_allowance"),
     outboundBaggageKg: integer("outbound_baggage_kg"),
     returnBaggageKg: integer("return_baggage_kg"),
+    isDirect: boolean("is_direct").notNull().default(true),
+    stopsCount: smallint("stops_count").notNull().default(0),
+    viaAirportCode: varchar("via_airport_code", { length: 8 }),
+    segmentsJson: jsonb("segments_json").$type<FlightSegmentsJson | null>(),
+    seatsPlus: boolean("seats_plus").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -329,6 +339,10 @@ export const groupDepartures = pgTable(
       "chk_group_departures_overrides_non_negative",
       sql`(${table.sharingPriceOverridePkr} IS NULL OR ${table.sharingPriceOverridePkr} >= 0) AND (${table.quintPriceOverridePkr} IS NULL OR ${table.quintPriceOverridePkr} >= 0) AND (${table.quadPriceOverridePkr} IS NULL OR ${table.quadPriceOverridePkr} >= 0) AND (${table.triplePriceOverridePkr} IS NULL OR ${table.triplePriceOverridePkr} >= 0) AND (${table.doublePriceOverridePkr} IS NULL OR ${table.doublePriceOverridePkr} >= 0)`
     ),
+    check(
+      "chk_group_departures_stops_bounds",
+      sql`${table.stopsCount} >= 0 AND ${table.stopsCount} <= 3`
+    ),
   ]
 )
 
@@ -356,14 +370,14 @@ export const groupTickets = pgTable(
     }),
     airlineNameSnapshot: text("airline_name_snapshot").notNull(),
     outboundFlightNumber: varchar("outbound_flight_number", {
-      length: 32,
+      length: 64,
     }).notNull(),
     outboundDate: date("outbound_date").notNull(),
     outboundTime: varchar("outbound_time", { length: 16 }),
     outboundArrivesNextDay: boolean("outbound_arrives_next_day")
       .notNull()
       .default(false),
-    returnFlightNumber: varchar("return_flight_number", { length: 32 }),
+    returnFlightNumber: varchar("return_flight_number", { length: 64 }),
     returnDate: date("return_date"),
     returnTime: varchar("return_time", { length: 16 }),
     returnArrivesNextDay: boolean("return_arrives_next_day")
@@ -372,7 +386,14 @@ export const groupTickets = pgTable(
     baggageAllowance: text("baggage_allowance"),
     outboundBaggageKg: integer("outbound_baggage_kg"),
     returnBaggageKg: integer("return_baggage_kg"),
-    mealIncluded: boolean("meal_included").notNull().default(false),
+    mealIncluded: boolean("meal_included"),
+    allowsChildren: boolean("allows_children").notNull().default(true),
+    allowsInfants: boolean("allows_infants").notNull().default(true),
+    isDirect: boolean("is_direct").notNull().default(true),
+    stopsCount: smallint("stops_count").notNull().default(0),
+    viaAirportCode: varchar("via_airport_code", { length: 8 }),
+    segmentsJson: jsonb("segments_json").$type<FlightSegmentsJson | null>(),
+    seatsPlus: boolean("seats_plus").notNull().default(false),
     totalSeats: integer("total_seats").notNull(),
     bookedSeats: integer("booked_seats").notNull().default(0),
     vendorReportedSeats: integer("vendor_reported_seats"),
@@ -431,6 +452,10 @@ export const groupTickets = pgTable(
       table.isActive,
       table.status
     ),
+    index("idx_group_tickets_supplier_upstream").on(
+      table.supplierId,
+      table.upstreamSource
+    ),
     uniqueIndex("uq_group_tickets_supplier_ref")
       .on(table.supplierId, table.vendorExternalRef)
       .where(
@@ -447,6 +472,10 @@ export const groupTickets = pgTable(
     check(
       "chk_group_tickets_baggage_non_negative",
       sql`(${table.outboundBaggageKg} IS NULL OR ${table.outboundBaggageKg} >= 0) AND (${table.returnBaggageKg} IS NULL OR ${table.returnBaggageKg} >= 0)`
+    ),
+    check(
+      "chk_group_tickets_stops_bounds",
+      sql`${table.stopsCount} >= 0 AND ${table.stopsCount} <= 3`
     ),
   ]
 )

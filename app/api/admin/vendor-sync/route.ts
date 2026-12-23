@@ -28,20 +28,37 @@ export const maxDuration = 60
 
 const MAX_VENDOR_SYNC_BODY_BYTES = Math.floor(3.5 * 1024 * 1024) // 3.5 MB (under Vercel 4.5 MB limit)
 
-function resolveAutoPublishFlag(request: Request): boolean {
+function parseOptionalBooleanFlag(raw: string | null): boolean | undefined {
+  if (raw === null) return undefined
+  const normalized = raw.trim().toLowerCase()
+  if (normalized === "true" || normalized === "1") return true
+  if (normalized === "false" || normalized === "0") return false
+  return undefined
+}
+
+function resolveAutoPublishOverrides(request: Request): {
+  legacyAutoPublish: boolean | undefined
+  autoPublishPackages: boolean | undefined
+  autoPublishTickets: boolean | undefined
+} {
   const urlFlag = new URL(request.url, "http://localhost").searchParams.get(
     "autoPublish"
   )
-  const headerFlag = request.headers.get("x-auto-publish")
-  const isDisabled = (raw: string | null): boolean => {
-    if (!raw) return false
-    const normalized = raw.trim().toLowerCase()
-    return normalized === "false" || normalized === "0"
+  const legacyHeaderFlag = request.headers.get("x-auto-publish")
+  const legacyAutoPublish =
+    parseOptionalBooleanFlag(urlFlag) ??
+    parseOptionalBooleanFlag(legacyHeaderFlag)
+  const autoPublishPackages = parseOptionalBooleanFlag(
+    request.headers.get("x-auto-publish-packages")
+  )
+  const autoPublishTickets = parseOptionalBooleanFlag(
+    request.headers.get("x-auto-publish-tickets")
+  )
+  return {
+    legacyAutoPublish,
+    autoPublishPackages,
+    autoPublishTickets,
   }
-  if (isDisabled(urlFlag) || isDisabled(headerFlag)) {
-    return false
-  }
-  return true
 }
 
 function constantTimeTokenMatch(provided: string, expected: string): boolean {
@@ -78,7 +95,9 @@ export async function POST(request: Request) {
     constantTimeTokenMatch(bearerToken, configuredToken)
 
   const clientIp = extractClientIp(request.headers)
-  const autoPublish = resolveAutoPublishFlag(request)
+  const autoPublishOverrides = resolveAutoPublishOverrides(request)
+  const skipRevalidate = request.headers.get("x-skip-revalidate") === "1"
+  const forceRevalidate = request.headers.get("x-force-revalidate") === "1"
 
   if (!bearerValid) {
     let adminSession: Awaited<ReturnType<typeof getAuthenticatedAdminOrNull>> =
@@ -306,7 +325,15 @@ export async function POST(request: Request) {
     schemaVersion: parsedEnvelope.data.schemaVersion,
     vendor: parsedEnvelope.data.vendor,
     exportedAtIso: parsedEnvelope.data.exportedAtIso,
+    authHealth: parsedEnvelope.data.authHealth,
+    pricingModel: parsedEnvelope.data.pricingModel,
+    fulfillmentPolicy: parsedEnvelope.data.fulfillmentPolicy,
+    discountCanary: parsedEnvelope.data.discountCanary,
     portalMeta: parsedEnvelope.data.portalMeta,
+    churnedExternalIds: parsedEnvelope.data.churnedExternalIds,
+    failedIds: parsedEnvelope.data.failedIds,
+    quarantineWarnings: parsedEnvelope.data.quarantineWarnings,
+    quarantinedItems: parsedEnvelope.data.quarantinedItems,
     packages: validPackages,
     tickets: validTickets,
     calculatorCatalog: parsedEnvelope.data.calculatorCatalog,
@@ -319,11 +346,25 @@ export async function POST(request: Request) {
         tx,
         sanitizedPayload,
         {
-          autoPublish,
+          autoPublish: autoPublishOverrides.legacyAutoPublish,
+          autoPublishPackages: autoPublishOverrides.autoPublishPackages,
+          autoPublishTickets: autoPublishOverrides.autoPublishTickets,
           preQuarantinedItems,
           todayPktIso,
+          skipRevisionBump: skipRevalidate,
         }
       )
+
+      const resolvedPkgAuto =
+        ingestionSummary.autoPublishPackages ??
+        autoPublishOverrides.autoPublishPackages ??
+        autoPublishOverrides.legacyAutoPublish ??
+        true
+      const resolvedTktAuto =
+        ingestionSummary.autoPublishTickets ??
+        autoPublishOverrides.autoPublishTickets ??
+        autoPublishOverrides.legacyAutoPublish ??
+        true
 
       await recordAuditLog(
         {
@@ -332,7 +373,12 @@ export async function POST(request: Request) {
           action: "vendor_sync.api_ingested",
           entityType: "vendor_sync",
           entityId: ingestionSummary.supplierId,
-          after: { ...ingestionSummary, autoPublish },
+          after: {
+            ...ingestionSummary,
+            autoPublish: resolvedPkgAuto && resolvedTktAuto,
+            autoPublishPackages: resolvedPkgAuto,
+            autoPublishTickets: resolvedTktAuto,
+          },
           ipAddress: clientIp,
         },
         tx
@@ -341,8 +387,6 @@ export async function POST(request: Request) {
       return ingestionSummary
     })
 
-    const skipRevalidate = request.headers.get("x-skip-revalidate") === "1"
-    const forceRevalidate = request.headers.get("x-force-revalidate") === "1"
     if (!skipRevalidate) {
       try {
         revalidatePath("/admin/studio")
@@ -355,18 +399,42 @@ export async function POST(request: Request) {
           forceRevalidate ||
           summary.autoPublishedPackages > 0 ||
           summary.autoUpdatedPackages > 0 ||
-          (summary.closedMissingPackages ?? 0) > 0,
+          (summary.closedMissingPackages ?? 0) > 0 ||
+          (summary.closedMissingDepartures ?? 0) > 0,
         ticketsMutated:
           forceRevalidate ||
           summary.autoPublishedTickets > 0 ||
           summary.autoUpdatedTickets > 0 ||
           (summary.closedMissingTickets ?? 0) > 0,
-        hotelsMutated: forceRevalidate || summary.syncedHotels > 0,
+        hotelsMutated:
+          forceRevalidate ||
+          summary.syncedHotels > 0 ||
+          (summary.syncedCatalogRates ?? 0) > 0,
       })
     }
 
+    const resolvedAutoPublishPackages =
+      summary.autoPublishPackages ??
+      autoPublishOverrides.autoPublishPackages ??
+      autoPublishOverrides.legacyAutoPublish ??
+      true
+    const resolvedAutoPublishTickets =
+      summary.autoPublishTickets ??
+      autoPublishOverrides.autoPublishTickets ??
+      autoPublishOverrides.legacyAutoPublish ??
+      true
+    const resolvedAutoPublish =
+      resolvedAutoPublishPackages && resolvedAutoPublishTickets
+
     return NextResponse.json(
-      { success: true, ...summary, autoPublish },
+      {
+        success: true,
+        ...summary,
+        quarantinedRefs: summary.quarantinedRefs,
+        autoPublish: resolvedAutoPublish,
+        autoPublishPackages: resolvedAutoPublishPackages,
+        autoPublishTickets: resolvedAutoPublishTickets,
+      },
       { status: 200, headers: { "Cache-Control": "no-store" } }
     )
   } catch (err: unknown) {

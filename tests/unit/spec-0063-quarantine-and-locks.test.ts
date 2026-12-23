@@ -730,18 +730,21 @@ describe("Spec 0063 (AC-3): maxDuration=60, Per-Row Quarantine, Advisory Locks, 
           activeTicketRefs: [],
           scopeComplete: true,
           reconcileTickets: true,
+          explicitEmptyTicketScope: true,
         },
       },
       { autoPublish: true }
     )
 
     expect(summary.closedMissingTickets).toBe(1)
-    expect(mockDbState.ticketUpdates).toHaveLength(1)
-    expect(mockDbState.ticketUpdates[0]).toMatchObject({
-      status: "closed",
-      isActive: false,
-      closedReason: "vendor_missing",
-    })
+    // Spec 0068 AC-4: bulk UPDATE group_tickets via VALUES executes via tx.execute when supported
+    const bulkTicketClose = mockDbState.executedQueries.find((q) =>
+      q.sql.includes("UPDATE group_tickets AS gt")
+    )
+    expect(bulkTicketClose).toBeDefined()
+    expect(bulkTicketClose?.params).toEqual(
+      expect.arrayContaining(["gt-missing-1", "closed", "vendor_missing", false])
+    )
     expect(mockDbState.agencySettingsUpdates).toBe(1)
   })
 

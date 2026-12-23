@@ -1408,6 +1408,8 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
       activePackageRefs: [],
       activeTicketRefs: [],
       scopeComplete: true,
+      explicitEmptyPackageScope: true,
+      explicitEmptyTicketScope: true,
     })
 
     // 3. fitPackageToChunkBudget caps options cleanly when oversized
@@ -1731,11 +1733,9 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
     )
 
     const seedSrc = fs.readFileSync(path.join(WEB_ROOT, "db/seed.ts"), "utf8")
-    const jinnahSeedSlice = seedSrc.slice(
-      seedSrc.indexOf('slug: "jinnah"'),
-      seedSrc.indexOf('slug: "jinnah"') + 400
-    )
-    expect(jinnahSeedSlice).toContain("umrahMarkupValue: 0")
+    // Spec 0068 AC-1: db/seed.ts derives all 7 vendor defaults directly from VENDOR_REGISTRY
+    expect(seedSrc).toContain("VENDOR_REGISTRY")
+    expect(seedSrc).toContain("defaultUmrahMarkupPkr")
 
     // 2. E-132 / E-133 schema fields validate cleanly
     const tfcPayloadRaw = {
@@ -1909,7 +1909,7 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
       return { summary, insertedPackages, updatedPackages, upsertedSyncItems }
     }
 
-    // 3. E-111: Active upsky_mcp forces TFC upstreamSource="upsky" to staged ONLY while native TFC auto-publishes with giftedInclusions
+    // 3. E-111 (Spec 0068 AC-2): Active upsky_mcp marks TFC upstreamSource="upsky" as visibilityMode="backup_standby" while native TFC publishes as "live" with giftedInclusions
     const tfcWithActiveUpsky = await runIngestWithMockTx({
       payload: parsedTfc.data,
       supplierRows: [
@@ -1917,16 +1917,19 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
         makeMockSupplier("sup-upk", "upsky_mcp", 20_000),
       ],
     })
-    expect(tfcWithActiveUpsky.summary.autoPublishedPackages).toBe(1)
-    expect(tfcWithActiveUpsky.summary.stagedPackages).toBe(1)
-    expect(tfcWithActiveUpsky.summary.autoPublishedTickets).toBe(1)
-    expect(tfcWithActiveUpsky.summary.stagedTickets).toBe(1)
-    expect(
-      tfcWithActiveUpsky.insertedPackages.map((p) => p.vendorExternalRef)
-    ).toEqual(["tfc:native:1"])
-    expect(tfcWithActiveUpsky.insertedPackages[0]?.giftedInclusions).toEqual([
-      "5L Zamzam Included",
-    ])
+    expect(tfcWithActiveUpsky.summary.autoPublishedPackages).toBe(2)
+    expect(tfcWithActiveUpsky.summary.stagedPackages).toBe(0)
+    expect(tfcWithActiveUpsky.summary.autoPublishedTickets).toBe(2)
+    expect(tfcWithActiveUpsky.summary.stagedTickets).toBe(0)
+    const nativeTfcPkg = tfcWithActiveUpsky.insertedPackages.find(
+      (p) => p.vendorExternalRef === "tfc:native:1"
+    )
+    const standbyTfcPkg = tfcWithActiveUpsky.insertedPackages.find(
+      (p) => p.vendorExternalRef === "tfc:upsky:1"
+    )
+    expect(nativeTfcPkg?.visibilityMode).toBe("live")
+    expect(standbyTfcPkg?.visibilityMode).toBe("backup_standby")
+    expect(nativeTfcPkg?.giftedInclusions).toEqual(["5L Zamzam Included"])
 
     // Without active upsky_mcp, BOTH TFC packages auto-publish
     const tfcWithoutUpsky = await runIngestWithMockTx({

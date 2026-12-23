@@ -13,6 +13,7 @@ import {
   BRAND_TAGLINE,
   BRAND_WORKING_HOURS,
 } from "../constants/brand"
+import { stayLegSchema } from "@/db/schema/jsonb-parsers"
 import { isValidIsoCalendarDate } from "../domain/date-chaining"
 import { isAllowedGoogleMapsUrl } from "../domain/hotel-canonical"
 import { parsePhoneE164 } from "../phone"
@@ -407,10 +408,10 @@ export const groupPackageSchema = z.object({
   quadPricePkr: z.number().int().min(0).max(500_000_000),
   triplePricePkr: z.number().int().min(0).max(500_000_000),
   doublePricePkr: z.number().int().min(0).max(500_000_000),
-  sharingPricePkr: z.number().int().min(0).max(500_000_000).default(258299),
+  sharingPricePkr: z.number().int().min(0).max(500_000_000).default(0),
   quintPricePkr: z.number().int().min(0).max(500_000_000).default(0),
   childWithoutBedPricePkr: z.number().int().min(0).max(500_000_000).default(0),
-  infantPricePkr: z.number().int().min(0).max(500_000_000).default(65000),
+  infantPricePkr: z.number().int().min(0).max(500_000_000).default(0),
   supplierId: z.string().uuid().optional().nullable(),
   vendorExternalRef: z.string().trim().max(160).optional().nullable(),
   netSharingPkr: z.number().int().min(0).max(500_000_000).optional().nullable(),
@@ -440,14 +441,26 @@ export const groupPackageSchema = z.object({
         makkahHotelName: z.string().trim().min(1).max(160),
         makkahDistance: z.string().trim().min(1).max(120),
         makkahShuttle: z.boolean().optional(),
+        makkahOrSimilar: z.boolean().optional(),
+        makkahNights: z.number().int().min(0).max(90).optional(),
         madinahHotelName: z.string().trim().min(1).max(160),
         madinahDistance: z.string().trim().min(1).max(120),
         madinahShuttle: z.boolean().optional(),
+        madinahOrSimilar: z.boolean().optional(),
+        madinahNights: z.number().int().min(0).max(90).optional(),
+        stays: z.array(stayLegSchema).max(10).optional(),
         sharingPricePkr: z.number().int().min(0).max(500_000_000),
         quintPricePkr: z.number().int().min(0).max(500_000_000).optional(),
         quadPricePkr: z.number().int().min(0).max(500_000_000),
         triplePricePkr: z.number().int().min(0).max(500_000_000),
         doublePricePkr: z.number().int().min(0).max(500_000_000),
+        childWithoutBedPricePkr: z
+          .number()
+          .int()
+          .min(0)
+          .max(500_000_000)
+          .optional(),
+        infantPricePkr: z.number().int().min(0).max(500_000_000).optional(),
         vendorExternalRef: z.string().trim().max(160).optional(),
         netSharingPkr: z
           .number()
@@ -478,6 +491,20 @@ export const groupPackageSchema = z.object({
           .optional()
           .nullable(),
         netDoublePkr: z
+          .number()
+          .int()
+          .min(0)
+          .max(500_000_000)
+          .optional()
+          .nullable(),
+        netChildWithoutBedPkr: z
+          .number()
+          .int()
+          .min(0)
+          .max(500_000_000)
+          .optional()
+          .nullable(),
+        netInfantPkr: z
           .number()
           .int()
           .min(0)
@@ -542,17 +569,15 @@ const groupDepartureBaseFields = {
     .max(500_000_000)
     .optional()
     .nullable(),
-  outboundFlightNumber: z.string().trim().max(32).optional().nullable(),
-  returnFlightNumber: z.string().trim().max(32).optional().nullable(),
+  outboundFlightNumber: z.string().trim().max(64).optional().nullable(),
+  returnFlightNumber: z.string().trim().max(64).optional().nullable(),
   flightScheduleSummary: z.string().trim().max(500).optional().nullable(),
   routingNote: z.string().trim().max(500).optional().nullable(),
-  baggageAllowance: z
-    .string()
-    .trim()
-    .max(160)
-    .default("23-KG Outbound / 46-KG Return")
-    .optional()
-    .nullable(),
+  baggageAllowance: z.string().trim().max(160).optional().nullable(),
+  isDirect: z.boolean().optional(),
+  stopsCount: z.number().int().min(0).max(3).optional(),
+  viaAirportCode: z.string().trim().max(8).toUpperCase().optional().nullable(),
+  seatsPlus: z.boolean().optional(),
 }
 
 function validateDepartureDatesAndSeats(
@@ -629,8 +654,18 @@ export const supplierSchema = z.object({
       "tfc_mcp",
       "jinnah_mcp",
       "rahimia_mcp",
+      "skypass_mcp",
+      "kpt_mcp",
     ])
     .default("manual"),
+  seatFulfillmentMode: z
+    .enum(["held_allotment", "prepaid_unheld", "on_request"])
+    .optional(),
+  bankSettlementReady: z.boolean().optional(),
+  holdPolicySummary: z.string().trim().max(500).optional().nullable(),
+  requiresPortal2fa: z.boolean().optional(),
+  autoPublishPackages: z.boolean().optional(),
+  autoPublishTickets: z.boolean().optional(),
   umrahMarkupMode: z.enum(["fixed_pkr", "percent"]).default("fixed_pkr"),
   umrahMarkupValue: z.number().int().min(0).max(50_000_000).default(20_000),
   ticketMarkupMode: z.enum(["fixed_pkr", "percent"]).default("fixed_pkr"),
@@ -698,20 +733,26 @@ export const groupTicketSchema = z
     sector: z.string().trim().min(3).max(64),
     airlineId: z.string().uuid().optional().nullable(),
     airlineNameSnapshot: z.string().trim().min(1).max(120),
-    outboundFlightNumber: z.string().trim().min(1).max(32).toUpperCase(),
+    outboundFlightNumber: z.string().trim().min(1).max(64).toUpperCase(),
     outboundDate: isoCalendarDateSchema,
     outboundTime: z.string().trim().max(16).optional().nullable(),
     returnFlightNumber: z
       .string()
       .trim()
-      .max(32)
+      .max(64)
       .toUpperCase()
       .optional()
       .nullable(),
     returnDate: isoCalendarDateSchema.optional().nullable(),
     returnTime: z.string().trim().max(16).optional().nullable(),
     baggageAllowance: z.string().trim().max(160).optional().nullable(),
-    mealIncluded: z.boolean().default(false),
+    mealIncluded: z.boolean().nullable().optional().default(null),
+    allowsChildren: z.boolean().optional(),
+    allowsInfants: z.boolean().optional(),
+    isDirect: z.boolean().optional(),
+    stopsCount: z.number().int().min(0).max(3).optional(),
+    viaAirportCode: z.string().trim().max(8).toUpperCase().optional().nullable(),
+    seatsPlus: z.boolean().optional(),
     totalSeats: z.number().int().min(1).max(2000),
     bookedSeats: z.number().int().min(0).max(2000).default(0),
     status: z

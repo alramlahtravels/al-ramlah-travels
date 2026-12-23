@@ -255,6 +255,8 @@ export async function POST(request: Request) {
         dropRatioPrev: parsed.data.dropRatioPrev ?? null,
         dropRatioCurr: parsed.data.dropRatioCurr ?? null,
         errorSummary: sanitizeErrorSummary(parsed.data.errorSummary),
+        failureKind: parsed.data.failureKind ?? null,
+        warningsJson: parsed.data.warningsJson ?? null,
         metricsJson: parsed.data.metricsJson ?? {},
       })
       .returning({ id: schema.vendorSyncRuns.id })

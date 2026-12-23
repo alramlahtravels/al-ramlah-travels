@@ -8,8 +8,10 @@
       }
     },
     "trigger": {
-      "command": "npx",
+      "command": "cmd",
       "args": [
+        "/c",
+        "npx",
         "-y",
         "trigger.dev@4.8.3",
         "mcp",

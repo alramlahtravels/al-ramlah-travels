@@ -1,5 +1,7 @@
 import { z } from "zod"
 import {
+  CANONICAL_RUNNER_VENDOR_KEYS,
+  VENDOR_BY_RUNNER_KEY,
   normalizeRunnerVendorKey as normalizeCanonicalRunnerVendorKey,
 } from "../domain/vendor-registry"
 import {
@@ -7,22 +9,65 @@ import {
   alRamlahVendorSyncHotelOptionV2Schema,
   alRamlahVendorSyncPackageV2Schema,
   alRamlahVendorSyncTicketV2Schema,
+  vendorFailureKindSchema as validationVendorFailureKindSchema,
+  type AlRamlahVendorSyncAuthHealthV2_1,
   type AlRamlahVendorSyncCalculatorCatalogV2,
+  type AlRamlahVendorSyncDiscountCanaryV2_1,
+  type AlRamlahVendorSyncFulfillmentPolicyV2_1,
   type AlRamlahVendorSyncHotelOptionV2,
   type AlRamlahVendorSyncPackageV2,
   type AlRamlahVendorSyncPayloadV2,
+  type AlRamlahVendorSyncQuarantinedItemV2_1,
   type AlRamlahVendorSyncTicketV2,
+  type VendorFailureKind as ValidationVendorFailureKind,
+  type VendorSyncRunWarningsJson,
+  type VendorSyncSchemaVersion,
 } from "../validations/vendor-sync"
 
 export const RUNNER_VENDOR_KEYS = [
   "upsky",
+  "rahimia",
+  "skypass",
+  "kpt",
+  "jinnah",
   "saer",
   "tfc",
-  "jinnah",
-  "rahimia",
 ] as const
 export type RunnerVendorKey = (typeof RUNNER_VENDOR_KEYS)[number]
 export type PayloadVendorKey = AlRamlahVendorSyncPayloadV2["vendor"]
+
+export const RUNNER_FAILURE_KINDS = [
+  "auth_expired",
+  "totp_required",
+  "waf_cooldown",
+  "transient_reload",
+  "rpc_timeout",
+  "partial_chunk_failure",
+  "discount_canary",
+] as const
+export type VendorFailureKind = (typeof RUNNER_FAILURE_KINDS)[number]
+export const runnerFailureKindSchema = z.enum(RUNNER_FAILURE_KINDS)
+
+export type SchedulerMode = "win32" | "systemd" | "manual"
+
+export interface RunnerScheduleStatus {
+  mode: SchedulerMode
+  supported: boolean
+  installed: boolean
+  taskName: string
+  status: string
+  nextRunTime: string | null
+  lastRunTime: string | null
+  taskToRun: string | null
+  unitDir?: string
+  note?: string
+  rawOutput?: string
+}
+
+// Compile-time check that RUNNER_VENDOR_KEYS stays 1:1 with CANONICAL_RUNNER_VENDOR_KEYS
+const _assertCanonicalRunnerKeys: readonly RunnerVendorKey[] =
+  CANONICAL_RUNNER_VENDOR_KEYS
+void _assertCanonicalRunnerKeys
 
 export const UPSKY_TICKET_ROTATION_CATEGORIES = [
   "umrah",
@@ -118,6 +163,9 @@ export type ConsecutiveDropConfirmation = z.infer<
 export const vendorStateEntrySchema = z.object({
   cooldownUntilIso: z.string().nullable().default(null),
   cooldownReason: z.string().nullable().default(null),
+  deferredUntilIso: z.string().nullable().default(null),
+  lastRunAtIso: z.string().nullable().default(null),
+  lastFailureKind: validationVendorFailureKindSchema.nullable().default(null),
   lastSummaryAtIso: z.string().nullable().default(null),
   lastDeepAtIso: z.string().nullable().default(null),
   needsRevalidation: z.boolean().default(false),
@@ -207,20 +255,25 @@ function defaultVendorStateEntry(): VendorStateEntry {
 
 export const vendorSyncStateSchema = z.object({
   schemaVersion: z.literal(1).default(1),
+  roundRobinCursor: z.number().int().min(0).default(0),
   vendors: z
     .object({
       upsky: vendorStateEntrySchema.default(defaultVendorStateEntry),
+      rahimia: vendorStateEntrySchema.default(defaultVendorStateEntry),
+      skypass: vendorStateEntrySchema.default(defaultVendorStateEntry),
+      kpt: vendorStateEntrySchema.default(defaultVendorStateEntry),
+      jinnah: vendorStateEntrySchema.default(defaultVendorStateEntry),
       saer: vendorStateEntrySchema.default(defaultVendorStateEntry),
       tfc: vendorStateEntrySchema.default(defaultVendorStateEntry),
-      jinnah: vendorStateEntrySchema.default(defaultVendorStateEntry),
-      rahimia: vendorStateEntrySchema.default(defaultVendorStateEntry),
     })
     .default(() => ({
       upsky: defaultVendorStateEntry(),
+      rahimia: defaultVendorStateEntry(),
+      skypass: defaultVendorStateEntry(),
+      kpt: defaultVendorStateEntry(),
+      jinnah: defaultVendorStateEntry(),
       saer: defaultVendorStateEntry(),
       tfc: defaultVendorStateEntry(),
-      jinnah: defaultVendorStateEntry(),
-      rahimia: defaultVendorStateEntry(),
     })),
   saerQueue: saerQueueStateSchema.default(() => ({ flights: {} })),
   upskyCursor: upskyCursorStateSchema.default(() => ({
@@ -284,9 +337,12 @@ export type JinnahPackagesCache = z.infer<typeof jinnahPackagesCacheSchema>
 
 export const syncLockPayloadSchema = z.object({
   pid: z.number().int().positive(),
+  hostname: z.string().min(1).optional(),
   acquiredAtMs: z.number().finite().positive().optional(),
   acquiredAtIso: z.string().optional(),
   createdAtIso: z.string().optional(),
+  heartbeatAtMs: z.number().finite().positive().optional(),
+  heartbeatAtIso: z.string().optional(),
   command: z.string().default("run"),
   lockId: z.string().optional(),
 })
@@ -312,7 +368,7 @@ export const vendorSyncCliArgsSchema = z.object({
 export type VendorSyncCliArgs = z.infer<typeof vendorSyncCliArgsSchema>
 
 export function toPayloadVendorKey(vendor: RunnerVendorKey): PayloadVendorKey {
-  return vendor === "tfc" ? "tfctours" : vendor
+  return VENDOR_BY_RUNNER_KEY[vendor].key
 }
 
 export const runnerVendorToPayloadVendor = toPayloadVendorKey
@@ -323,25 +379,20 @@ export function normalizeRunnerVendorKey(
   const canonical = normalizeCanonicalRunnerVendorKey(raw)
   if (canonical) return canonical
   const cleaned = (raw ?? "").trim().toLowerCase()
-  if (cleaned === "upsky" || cleaned === "upsky_mcp") return "upsky"
-  if (cleaned === "saer" || cleaned === "saer_mcp") return "saer"
-  if (cleaned === "tfc" || cleaned === "tfctours" || cleaned === "tfc_mcp") {
-    return "tfc"
-  }
   if (
-    cleaned === "jinnah" ||
     cleaned === "jinnah-travels" ||
-    cleaned === "jinnah_mcp" ||
-    cleaned === "jinnahtravel"
+    cleaned === "jinnahtravel" ||
+    cleaned === "jinnahtravels"
   ) {
     return "jinnah"
   }
-  if (
-    cleaned === "rahimia" ||
-    cleaned === "rahimia_mcp" ||
-    cleaned === "rahimia-mcp" ||
-    cleaned === "rhm"
-  ) {
+  if (cleaned === "kpt-travels" || cleaned === "kpt-mcp") {
+    return "kpt"
+  }
+  if (cleaned === "skypass-travels" || cleaned === "skypass-mcp") {
+    return "skypass"
+  }
+  if (cleaned === "rahimia-mcp" || cleaned === "rhm") {
     return "rahimia"
   }
   return null
@@ -388,10 +439,13 @@ export interface VendorDeltaIngestionResult {
   removedPackageRefs: number
   removedTicketRefs: number
   quarantinedCount?: number
+  quarantinedRefs?: string[]
   dropRatioPrev?: number | null
   dropRatioCurr?: number | null
   reconciliationAttached: boolean
   autoPublish: boolean
+  autoPublishPackages?: boolean
+  autoPublishTickets?: boolean
   dryRun: boolean
   needsRevalidation: boolean
   dropBreakerTripped: string[]
@@ -414,12 +468,7 @@ export type LiveVendorSyncSettings = z.infer<
   typeof liveVendorSyncSettingsSchema
 >
 
-export type VendorSyncRunVendor =
-  | "upsky"
-  | "saer"
-  | "tfc"
-  | "jinnah"
-  | "rahimia"
+export type VendorSyncRunVendor = RunnerVendorKey
 export type VendorSyncRunTriggerKind =
   | "scheduled"
   | "manual"
@@ -453,15 +502,24 @@ export interface VendorSyncRunTelemetryPayload {
   dropRatioPrev?: number | null
   dropRatioCurr?: number | null
   errorSummary?: string | null
+  failureKind?: ValidationVendorFailureKind | null
+  warningsJson?: VendorSyncRunWarningsJson | null
   metricsJson?: Record<string, unknown>
 }
 
 export type {
+  AlRamlahVendorSyncAuthHealthV2_1,
   AlRamlahVendorSyncCalculatorCatalogV2,
+  AlRamlahVendorSyncDiscountCanaryV2_1,
+  AlRamlahVendorSyncFulfillmentPolicyV2_1,
   AlRamlahVendorSyncHotelOptionV2,
   AlRamlahVendorSyncPackageV2,
   AlRamlahVendorSyncPayloadV2,
+  AlRamlahVendorSyncQuarantinedItemV2_1,
   AlRamlahVendorSyncTicketV2,
+  ValidationVendorFailureKind,
+  VendorSyncRunWarningsJson,
+  VendorSyncSchemaVersion,
 }
 
 export {

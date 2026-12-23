@@ -20,7 +20,7 @@ import {
   type VendorSyncState,
 } from "./types"
 
-const DEFAULT_LOCK_STALE_MS = 2 * 60 * 60 * 1000 // 2 hours
+export const DEFAULT_LOCK_STALE_MS = 15 * 60 * 1000 // 15 minutes of silent heartbeat
 const MAX_LOG_BYTES = 5 * 1024 * 1024 // 5 MB
 const MAX_LOG_FILES = 3
 
@@ -561,6 +561,7 @@ export function isProcessAlive(pid: number): boolean {
 export interface SyncLockHandle {
   lockFile: string
   payload: SyncLockPayload
+  renew: (nowMs?: number) => boolean
   release: () => void
 }
 
@@ -573,6 +574,37 @@ export function releaseAllActiveSyncLocks(): void {
     } catch {
       // Ignore cleanup errors during signal shutdown
     }
+  }
+}
+
+export function renewSyncLockHeartbeat(
+  lockFile: string,
+  lockId: string,
+  nowMs: number = Date.now()
+): boolean {
+  try {
+    if (!fs.existsSync(lockFile)) return false
+    const raw = fs.readFileSync(lockFile, "utf8")
+    const current = syncLockPayloadSchema.safeParse(JSON.parse(raw))
+    if (!current.success || current.data.lockId !== lockId) {
+      return false
+    }
+    const heartbeatAtIso = new Date(nowMs).toISOString()
+    const updated: SyncLockPayload = {
+      ...current.data,
+      heartbeatAtMs: nowMs,
+      heartbeatAtIso,
+    }
+    writeJsonAtomic(lockFile, updated)
+    try {
+      const nowDate = new Date(nowMs)
+      fs.utimesSync(lockFile, nowDate, nowDate)
+    } catch {
+      // Best-effort mtime touch; JSON heartbeatAtMs is authoritative
+    }
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -606,8 +638,10 @@ type LockSnapshot = {
   parseSucceeded: boolean
   lockId: string | undefined
   pid: number
+  hostname: string | undefined
   acquiredAtMs: number
   acquiredAtIso: string
+  heartbeatAtMs: number
 }
 
 function parseLockSnapshot(raw: string, mtimeMs: number): LockSnapshot {
@@ -617,8 +651,10 @@ function parseLockSnapshot(raw: string, mtimeMs: number): LockSnapshot {
       parseSucceeded: false,
       lockId: undefined,
       pid: 0,
+      hostname: undefined,
       acquiredAtMs: 0,
       acquiredAtIso: new Date(mtimeMs).toISOString(),
+      heartbeatAtMs: 0,
     }
   }
   try {
@@ -629,8 +665,10 @@ function parseLockSnapshot(raw: string, mtimeMs: number): LockSnapshot {
         parseSucceeded: false,
         lockId: undefined,
         pid: 0,
+        hostname: undefined,
         acquiredAtMs: 0,
         acquiredAtIso: new Date(mtimeMs).toISOString(),
+        heartbeatAtMs: 0,
       }
     }
     const acquiredAtIso =
@@ -643,20 +681,32 @@ function parseLockSnapshot(raw: string, mtimeMs: number): LockSnapshot {
     const acquiredAtMs =
       parsedLock.data.acquiredAtMs ??
       (Number.isFinite(parsedIsoMs) ? parsedIsoMs : mtimeMs)
+    const parsedHeartbeatIsoMs = parsedLock.data.heartbeatAtIso
+      ? Date.parse(parsedLock.data.heartbeatAtIso)
+      : NaN
+    const heartbeatAtMs =
+      parsedLock.data.heartbeatAtMs ??
+      (Number.isFinite(parsedHeartbeatIsoMs)
+        ? parsedHeartbeatIsoMs
+        : acquiredAtMs)
     return {
       parseSucceeded: true,
       lockId: parsedLock.data.lockId,
       pid: parsedLock.data.pid,
+      hostname: parsedLock.data.hostname,
       acquiredAtMs,
       acquiredAtIso,
+      heartbeatAtMs,
     }
   } catch {
     return {
       parseSucceeded: false,
       lockId: undefined,
       pid: 0,
+      hostname: undefined,
       acquiredAtMs: 0,
       acquiredAtIso: new Date(mtimeMs).toISOString(),
+      heartbeatAtMs: 0,
     }
   }
 }
@@ -666,18 +716,36 @@ function isSnapshotStale(
   mtimeMs: number,
   nowMs: number,
   staleTtlMs: number,
-  checkPidAlive: (pid: number) => boolean
+  checkPidAlive: (pid: number) => boolean,
+  currentHostname: string = os.hostname()
 ): boolean {
   if (!snapshot.parseSucceeded) {
     const wallAgeMs = Math.max(0, Date.now() - mtimeMs)
     return wallAgeMs >= IN_FLIGHT_LOCK_GRACE_MS
   }
-  const ageMs =
-    snapshot.acquiredAtMs > 0
-      ? Math.max(0, nowMs - snapshot.acquiredAtMs)
+  const lastHeartbeatMs =
+    snapshot.heartbeatAtMs > 0
+      ? snapshot.heartbeatAtMs
+      : snapshot.acquiredAtMs
+  const heartbeatAgeMs =
+    lastHeartbeatMs > 0
+      ? Math.max(0, nowMs - lastHeartbeatMs)
       : staleTtlMs + 1
+
+  if (heartbeatAgeMs >= staleTtlMs) {
+    return true
+  }
+
+  // Different host or container PID 1: rely strictly on heartbeat freshness
+  if (
+    (snapshot.hostname && snapshot.hostname !== currentHostname) ||
+    snapshot.pid === 1
+  ) {
+    return false
+  }
+
   const alive = snapshot.pid > 0 && checkPidAlive(snapshot.pid)
-  return !alive || ageMs >= staleTtlMs
+  return !alive
 }
 
 function snapshotsMatch(a: LockSnapshot, b: LockSnapshot): boolean {
@@ -686,7 +754,9 @@ function snapshotsMatch(a: LockSnapshot, b: LockSnapshot): boolean {
     b.parseSucceeded &&
     b.lockId === a.lockId &&
     b.pid === a.pid &&
-    b.acquiredAtMs === a.acquiredAtMs
+    b.hostname === a.hostname &&
+    b.acquiredAtMs === a.acquiredAtMs &&
+    b.heartbeatAtMs === a.heartbeatAtMs
   )
 }
 
@@ -725,6 +795,15 @@ function createSyncLockHandle(
   payload: SyncLockPayload
 ): SyncLockHandle {
   let released = false
+  const renew = (nowMs: number = Date.now()): boolean => {
+    if (released) return false
+    const ok = renewSyncLockHeartbeat(lockFile, lockId, nowMs)
+    if (ok) {
+      payload.heartbeatAtMs = nowMs
+      payload.heartbeatAtIso = new Date(nowMs).toISOString()
+    }
+    return ok
+  }
   const release = (): void => {
     if (released) return
     released = true
@@ -735,6 +814,7 @@ function createSyncLockHandle(
   return {
     lockFile,
     payload,
+    renew,
     release,
   }
 }
@@ -770,9 +850,12 @@ function tryAcquireReclaimGuard(
   const reclaimPayload: SyncLockPayload = {
     lockId: ownerLockId,
     pid: process.pid,
+    hostname: os.hostname(),
     createdAtIso: new Date(nowMs).toISOString(),
     acquiredAtMs: nowMs,
     acquiredAtIso: new Date(nowMs).toISOString(),
+    heartbeatAtMs: nowMs,
+    heartbeatAtIso: new Date(nowMs).toISOString(),
     command: "reclaim",
   }
 
@@ -838,21 +921,26 @@ export function acquireSyncLock(
     command?: string
     nowMs?: number
     staleTtlMs?: number
+    hostname?: string
     isPidAlive?: (pid: number) => boolean
   }
 ): SyncLockHandle {
   ensureStateDirs(paths)
   const nowMs = options?.nowMs ?? Date.now()
   const staleTtlMs = options?.staleTtlMs ?? DEFAULT_LOCK_STALE_MS
+  const currentHostname = options?.hostname?.trim() || os.hostname()
   const checkPidAlive = options?.isPidAlive ?? isProcessAlive
   const lockId = crypto.randomUUID()
   const createdAtIso = new Date(nowMs).toISOString()
   const payload: SyncLockPayload = {
     lockId,
     pid: process.pid,
+    hostname: currentHostname,
     createdAtIso,
     acquiredAtMs: nowMs,
     acquiredAtIso: createdAtIso,
+    heartbeatAtMs: nowMs,
+    heartbeatAtIso: createdAtIso,
     command: options?.command ?? "run",
   }
 
@@ -900,7 +988,16 @@ export function acquireSyncLock(
     }
 
     const existing = parseLockSnapshot(raw, stat.mtimeMs)
-    if (!isSnapshotStale(existing, stat.mtimeMs, nowMs, staleTtlMs, checkPidAlive)) {
+    if (
+      !isSnapshotStale(
+        existing,
+        stat.mtimeMs,
+        nowMs,
+        staleTtlMs,
+        checkPidAlive,
+        currentHostname
+      )
+    ) {
       throw new SyncLockHeldError(existing.pid, existing.acquiredAtIso)
     }
 
@@ -944,7 +1041,16 @@ export function acquireSyncLock(
       }
 
       const fresh = parseLockSnapshot(freshRaw, freshStat.mtimeMs)
-      if (!isSnapshotStale(fresh, freshStat.mtimeMs, nowMs, staleTtlMs, checkPidAlive)) {
+      if (
+        !isSnapshotStale(
+          fresh,
+          freshStat.mtimeMs,
+          nowMs,
+          staleTtlMs,
+          checkPidAlive,
+          currentHostname
+        )
+      ) {
         throw new SyncLockHeldError(fresh.pid, fresh.acquiredAtIso)
       }
       if (!snapshotsMatch(existing, fresh)) {
@@ -989,7 +1095,8 @@ export function acquireSyncLock(
         renamedStat.mtimeMs,
         nowMs,
         staleTtlMs,
-        checkPidAlive
+        checkPidAlive,
+        currentHostname
       )
       const stillMatchesStale =
         snapshotsMatch(existing, renamed) && renamedIsStale
@@ -1045,17 +1152,22 @@ export function scrubRunnerSecrets(
   extraSecrets: readonly (string | null | undefined)[] = []
 ): string {
   let out = scrubStringPii(input)
+    .replace(/\b(Bearer|Basic)\s+[^\s"',}&|]+/gi, "$1 [REDACTED]")
     .replace(
-      /(x-(?:upsky|saer|tfc|jinnah|rahimia)-token["':=\s]+)([^\s"',}]+)/gi,
+      /(\bx-[a-z0-9-]+-token["']?(?:\s*[:=]\s*|\s+)["']?)(?!(?:Bearer|Basic)\s+\[REDACTED\])([^\s"',}&|]+)/gi,
       "$1[REDACTED_MCP_TOKEN]"
     )
-    .replace(/(LoginVerify\.aspx\?)[^\s"',}]+/gi, "$1[REDACTED_CREDENTIALS]")
+    .replace(/(LoginVerify\.aspx\?)[^\s"',}|]+/gi, "$1[REDACTED_CREDENTIALS]")
     .replace(
-      /((?:\.ASPXAUTH|ASP\.NET_SessionId)=)[^\s;"',}]+/gi,
+      /((?:\.ASPXAUTH|ASP\.NET_SessionId|PHPSESSID|JSESSIONID)=)[^\s;"',}|]+/gi,
       "$1[REDACTED]"
     )
     .replace(
-      /((?:password|passwd|secret|token)["':=\s]+)([^\s"',}]+)/gi,
+      /(\b(?:authorization|set-cookie|cookie)["']?[ \t]*[:=][ \t]*["']?)(?![ \t]*(?:(?:Bearer|Basic)\s+\[REDACTED\]|(?:\.ASPXAUTH|ASP\.NET_SessionId|PHPSESSID|JSESSIONID)=))([^\r\n"',}|]+)/gi,
+      "$1[REDACTED]"
+    )
+    .replace(
+      /(\b(?:access[_-]?token|refresh[_-]?token|api[_-]?key|password|passwd|secret|token)["']?\s*[:=]\s*["']?)(?!(?:Bearer|Basic)\s+\[REDACTED\])([^\s"',}&|]+)/gi,
       "$1[REDACTED]"
     )
 

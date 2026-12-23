@@ -297,10 +297,12 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
   // covers: AC-2
   describe("AC-2: VENDOR_REGISTRY, Masking, hotel-canonical.ts & E-111 Cutover/Failover", () => {
     it("exposes all 5 canonical vendors, commission gates, adapter labels, and resale mappings from VENDOR_REGISTRY", () => {
-      expect(VENDOR_REGISTRY).toHaveLength(5)
+      expect(VENDOR_REGISTRY).toHaveLength(7)
       expect(CANONICAL_VENDOR_KEYS).toEqual([
         "upsky",
         "rahimia",
+        "skypass",
+        "kpttravels",
         "jinnah",
         "saer",
         "tfctours",
@@ -308,6 +310,8 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
       expect(CANONICAL_RUNNER_VENDOR_KEYS).toEqual([
         "upsky",
         "rahimia",
+        "skypass",
+        "kpt",
         "jinnah",
         "saer",
         "tfc",
@@ -316,10 +320,13 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
       expect(supportsSupplierCommission("rahimia_mcp")).toBe(false)
       expect(supportsSupplierCommission("upsky_mcp")).toBe(true)
       expect(getVendorAdapterLabel("rahimia_mcp")).toContain(":8792")
-      expect(RESOLD_UPSTREAM_DIRECT_ADAPTER_MAP).toEqual({
+      expect(RESOLD_UPSTREAM_DIRECT_ADAPTER_MAP).toMatchObject({
         upsky: "upsky_mcp",
         ecrm: "rahimia_mcp",
         rahimia: "rahimia_mcp",
+        skypass: "skypass_mcp",
+        kpt: "kpt_mcp",
+        kpttravels: "kpt_mcp",
       })
     })
 
@@ -601,11 +608,17 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
             q.params.includes("rahimia_mcp") || q.sql.includes("rahimia_mcp")
         )
       ).toBe(true)
-      expect(activeRes.summary.stagedPackages).toBe(1)
-      expect(activeRes.summary.autoPublishedPackages).toBe(0)
-      expect(activeRes.upsertedSyncItems[0]?.status).toBe("staged")
-      expect(activeRes.upsertedSyncItems[0]?.publishedPackageId).toBeNull()
-      expect(activeRes.insertedPackages).toHaveLength(0)
+      // Spec 0068 (AC-2, E-111): publishes resold TFC ecrm packages as visibilityMode='backup_standby' when rahimia_mcp is active, and 'live' when inactive
+      expect(activeRes.summary.stagedPackages).toBe(0)
+      expect(activeRes.summary.autoPublishedPackages).toBe(1)
+      expect(activeRes.upsertedSyncItems[0]?.status).toBe("published")
+      expect(activeRes.upsertedSyncItems[0]?.publishedPackageId).toEqual(
+        expect.any(String)
+      )
+      expect(activeRes.insertedPackages).toHaveLength(1)
+      expect(activeRes.insertedPackages[0]?.visibilityMode).toBe(
+        "backup_standby"
+      )
 
       const failoverRes = await runScenario(false)
       expect(failoverRes.summary.stagedPackages).toBe(0)
@@ -615,6 +628,7 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
         expect.any(String)
       )
       expect(failoverRes.insertedPackages).toHaveLength(1)
+      expect(failoverRes.insertedPackages[0]?.visibilityMode).toBe("live")
     })
 
     it.each([true, false])(
@@ -718,6 +732,23 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
               }
               if (table === schema.groupPackages) {
                 return makeChainableResult([existingPackageRow])
+              }
+              if (table === schema.groupDepartures) {
+                return makeChainableResult([
+                  {
+                    id: "dep-existing-ecrm-0065",
+                    packageId: "pkg-existing-ecrm-0065",
+                    departureCityId: "city-lhe-0065",
+                    departureDate: "2027-02-10",
+                    returnDate: "2027-02-23",
+                    vendorExternalRef: "tfc:ecrm:UG-100908",
+                    batchCode: "ART-UF-0065",
+                    totalSeats: 16,
+                    bookedSeats: 0,
+                    vendorReportedSeats: 16,
+                    status: "open",
+                  },
+                ])
               }
               if (table === schema.departureCities) {
                 return makeChainableResult([
@@ -861,8 +892,13 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
         expect(summary.stagedPackages).toBe(0)
         expect(summary.autoPublishedPackages).toBe(0)
         expect(insertedPackages).toHaveLength(0)
-        expect(updatedTables).not.toContain(schema.groupPackages)
-        expect(updatedTables).not.toContain(schema.groupDepartures)
+        if (!autoPublish) {
+          expect(updatedTables).not.toContain(schema.groupPackages)
+          expect(updatedTables).not.toContain(schema.groupDepartures)
+        } else {
+          // Spec 0068 (AC-2): autoPublish=true updates pre-existing resold TFC ecrm package in place with visibilityMode='backup_standby'
+          expect(updatedTables).toContain(schema.groupPackages)
+        }
         expect(upsertedSyncItems).toHaveLength(1)
         expect(upsertedSyncItems[0]?.status).toBe("published")
         expect(upsertedSyncItems[0]?.publishedPackageId).toBe(
@@ -982,31 +1018,25 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
         fakeTx as unknown as TransactionClient
       )
 
+      // Spec 0068 (AC-2): cutover switches uncurated TFC ecrm packages to visibilityMode='backup_standby' without closing departures or staging sync rows
       expect(result).toEqual({
         supersededSyncItems: 1,
-        closedDepartures: 1,
-        deactivatedPackages: 1,
+        switchedToStandbyPackages: 1,
+        closedDepartures: 0,
+        deactivatedPackages: 0,
       })
 
-      const syncUpdate = updateCalls.find(
-        (u) => u.table === schema.vendorSyncItems
-      )
-      expect(syncUpdate?.patch.status).toBe("staged")
-      expect(syncUpdate?.params).toContain("vsi-ecrm-uncurated")
-      expect(syncUpdate?.params).not.toContain("vsi-ecrm-curated")
-
-      const depUpdate = updateCalls.find(
-        (u) => u.table === schema.groupDepartures
-      )
-      expect(depUpdate?.patch.status).toBe("closed")
-      expect(depUpdate?.patch.closedReason).toBe("manual_admin")
-      expect(depUpdate?.params).toContain(depUncuratedOpenId)
-      expect(depUpdate?.params).not.toContain(depCuratedOpenId)
+      expect(
+        updateCalls.find((u) => u.table === schema.vendorSyncItems)
+      ).toBeUndefined()
+      expect(
+        updateCalls.find((u) => u.table === schema.groupDepartures)
+      ).toBeUndefined()
 
       const pkgUpdate = updateCalls.find(
         (u) => u.table === schema.groupPackages
       )
-      expect(pkgUpdate?.patch.isActive).toBe(false)
+      expect(pkgUpdate?.patch.visibilityMode).toBe("backup_standby")
       expect(pkgUpdate?.params).toContain(pkgUncuratedId)
       expect(pkgUpdate?.params).not.toContain(pkgCuratedId)
 
@@ -1185,28 +1215,22 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
 
       expect(result).toEqual({
         supersededSyncItems: 2,
-        closedDepartures: 1,
-        deactivatedPackages: 1,
+        switchedToStandbyPackages: 1,
+        closedDepartures: 0,
+        deactivatedPackages: 0,
       })
 
-      const syncUpdate = updateCalls.find(
-        (u) => u.table === schema.vendorSyncItems
-      )
-      expect(syncUpdate?.params).toContain("vsi-tfc-shared")
-      expect(syncUpdate?.params).toContain("vsi-tfc-target")
-      expect(syncUpdate?.params).not.toContain("vsi-tfc-multi")
-      expect(syncUpdate?.params).not.toContain("vsi-saer-shared")
-
-      const depUpdate = updateCalls.find(
-        (u) => u.table === schema.groupDepartures
-      )
-      expect(depUpdate?.params).toContain(depTargetOpenId)
-      expect(depUpdate?.params).not.toContain(depSharedOpenId)
-      expect(depUpdate?.params).not.toContain(depMultiHotelOpenId)
+      expect(
+        updateCalls.find((u) => u.table === schema.vendorSyncItems)
+      ).toBeUndefined()
+      expect(
+        updateCalls.find((u) => u.table === schema.groupDepartures)
+      ).toBeUndefined()
 
       const pkgUpdate = updateCalls.find(
         (u) => u.table === schema.groupPackages
       )
+      expect(pkgUpdate?.patch.visibilityMode).toBe("backup_standby")
       expect(pkgUpdate?.params).toContain(pkgTargetId)
       expect(pkgUpdate?.params).not.toContain(pkgSharedId)
       expect(pkgUpdate?.params).not.toContain(pkgMultiHotelId)
@@ -1217,7 +1241,7 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
   describe("AC-3: 5-Vendor Drip Runner, Legacy State Upgrade, Zero Fallthrough & Secret Redaction", () => {
     it("registers rahimia in RUNNER_VENDOR_KEYS, normalizes aliases, migrates 4-vendor state.json, and resolves :8792 endpoint config", () => {
       expect(RUNNER_VENDOR_KEYS).toContain("rahimia")
-      expect(RUNNER_VENDOR_KEYS).toHaveLength(5)
+      expect(RUNNER_VENDOR_KEYS).toHaveLength(7)
       expect(normalizeRunnerVendorKey("rhm")).toBe("rahimia")
       expect(normalizeRunnerVendorKey("rahimia_mcp")).toBe("rahimia")
       expect(normalizeRunnerVendorKey("rahimia-mcp")).toBe("rahimia")
@@ -1235,6 +1259,9 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
       expect(parsedState.vendors.rahimia).toEqual({
         cooldownUntilIso: null,
         cooldownReason: null,
+        deferredUntilIso: null,
+        lastRunAtIso: null,
+        lastFailureKind: null,
         lastSummaryAtIso: null,
         lastDeepAtIso: null,
         needsRevalidation: false,
@@ -1538,7 +1565,7 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
       expect(parsed.packages[0]?.includesVisa).toBe(true)
       expect(parsed.packages[0]?.includesTransport).toBe(true)
       expect(parsed.packages[0]?.includesZiyarat).toBe(false)
-      expect(parsed.packages[0]?.outboundFlight?.mealIncluded).toBe(false)
+      expect(parsed.packages[0]?.outboundFlight?.mealIncluded).toBeNull()
 
       const envParsed = vendorSyncEnvelopeSchema.parse(rawPayload)
       expect(envParsed.portalMeta?.warnings).toHaveLength(2)

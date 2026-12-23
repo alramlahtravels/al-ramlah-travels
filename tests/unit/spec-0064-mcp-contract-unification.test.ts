@@ -760,9 +760,9 @@ describe("Spec 0064 — 4-MCP Data-Integrity & Contract Unification", () => {
       })
       expect(validParsed.success).toBe(true)
       if (validParsed.success) {
-        expect(validParsed.data.packages[0]?.outboundFlight?.mealIncluded).toBe(
-          false
-        )
+        expect(
+          validParsed.data.packages[0]?.outboundFlight?.mealIncluded
+        ).toBeNull()
         expect(
           validParsed.data.calculatorCatalog?.hotels?.[0]?.images
         ).toHaveLength(2)

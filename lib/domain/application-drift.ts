@@ -38,7 +38,7 @@ export interface LiveBackupVendorOffer {
   supplierId: string
   supplierName: string
   vendorKey: string
-  supplierTier: "direct" | "reseller"
+  supplierTier: "direct" | "consolidator" | "reseller"
   kind: "group_package" | "group_ticket"
   packageId: string | null
   departureId: string | null
@@ -293,8 +293,11 @@ export interface EvaluateApplicationVendorDriftInput {
 
 function normalizeOfferTier(
   tier: string | null | undefined
-): "direct" | "reseller" {
-  return tier === "direct" ? "direct" : "reseller"
+): "direct" | "consolidator" | "reseller" {
+  const cleaned = (tier ?? "").trim().toLowerCase()
+  if (cleaned === "direct") return "direct"
+  if (cleaned === "consolidator") return "consolidator"
+  return "reseller"
 }
 
 function formatPkr(amount: number): string {
@@ -313,9 +316,11 @@ function computeSeverity(
 function sortBackupOffers(
   offers: ReadonlyArray<LiveBackupVendorOffer>
 ): LiveBackupVendorOffer[] {
+  const rankTier = (tier: LiveBackupVendorOffer["supplierTier"]): number =>
+    tier === "direct" ? 1 : tier === "consolidator" ? 2 : 3
   return [...offers].sort((a, b) => {
-    const aTier = a.supplierTier === "direct" ? 0 : 1
-    const bTier = b.supplierTier === "direct" ? 0 : 1
+    const aTier = rankTier(a.supplierTier)
+    const bTier = rankTier(b.supplierTier)
     if (aTier !== bTier) return aTier - bTier
 
     const aCost =
@@ -1144,6 +1149,7 @@ export async function evaluateApplicationVendorDrift(
                     name: schema.suppliers.name,
                     slug: schema.suppliers.slug,
                     supplierTier: schema.suppliers.supplierTier,
+                    isActive: schema.suppliers.isActive,
                   })
                   .from(schema.suppliers)
                   .where(inArray(schema.suppliers.id, supIds))
@@ -1160,7 +1166,7 @@ export async function evaluateApplicationVendorDrift(
           const compPkg = pkgById.get(dep.packageId)
           if (!compPkg || !compPkg.supplierId) continue
           const compSup = supById.get(compPkg.supplierId)
-          if (!compSup) continue
+          if (!compSup || compSup.isActive === false) continue
           const unitNet = pickPackageNetByRoom(compPkg, roomType)
           const unitRetail = pickPackageRetailByRoom(compPkg, dep, roomType)
           liveOffers.push({
@@ -1368,6 +1374,7 @@ export async function evaluateApplicationVendorDrift(
                   name: schema.suppliers.name,
                   slug: schema.suppliers.slug,
                   supplierTier: schema.suppliers.supplierTier,
+                  isActive: schema.suppliers.isActive,
                 })
                 .from(schema.suppliers)
                 .where(inArray(schema.suppliers.id, supIds))
@@ -1382,7 +1389,7 @@ export async function evaluateApplicationVendorDrift(
       for (const ct of competingTickets) {
         if (!ct.supplierId) continue
         const compSup = supById.get(ct.supplierId)
-        if (!compSup) continue
+        if (!compSup || compSup.isActive === false) continue
         liveOffers.push({
           supplierId: compSup.id,
           supplierName: compSup.name,

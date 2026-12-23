@@ -124,6 +124,10 @@ function extractStayLegsFromOptionPayload(
       }
     }
   }
+  if (Array.isArray(payloadRecord.stays)) {
+    const parsed = parseStayLegsJsonb(payloadRecord.stays)
+    if (parsed.length > 0) return parsed
+  }
   if (Array.isArray(payloadRecord.stayLegs)) {
     return parseStayLegsJsonb(payloadRecord.stayLegs)
   }
@@ -1018,10 +1022,13 @@ export async function captureGroupPackageSnapshotTx(
                   id: schema.suppliers.id,
                   slug: schema.suppliers.slug,
                   supplierTier: schema.suppliers.supplierTier,
+                  isActive: schema.suppliers.isActive,
                 })
                 .from(schema.suppliers)
                 .where(inArray(schema.suppliers.id, competingSupplierIds))
-            ).filter((s) => s && typeof s.slug === "string")
+            ).filter(
+              (s) => s && typeof s.slug === "string" && s.isActive !== false
+            )
           : []
 
       const pkgById = new Map(competingPkgs.map((p) => [p.id, p]))
@@ -1183,10 +1190,12 @@ export async function captureGroupPackageSnapshotTx(
       : null
 
   const seatsRemainingAtInquiry =
-    typeof departureRow?.totalSeats === "number" &&
-    typeof departureRow?.bookedSeats === "number"
-      ? Math.max(0, departureRow.totalSeats - departureRow.bookedSeats)
-      : null
+    departureRow?.status === "sold_out" || departureRow?.status === "closed"
+      ? 0
+      : typeof departureRow?.totalSeats === "number" &&
+          typeof departureRow?.bookedSeats === "number"
+        ? Math.max(0, departureRow.totalSeats - departureRow.bookedSeats)
+        : null
 
   const flight: InquirySnapshotFlight = {
     canonicalFlightKey,
@@ -1439,10 +1448,11 @@ export async function captureGroupTicketSnapshotTx(
             id: schema.suppliers.id,
             slug: schema.suppliers.slug,
             supplierTier: schema.suppliers.supplierTier,
+            isActive: schema.suppliers.isActive,
           })
           .from(schema.suppliers)
           .where(inArray(schema.suppliers.id, compSupIds))
-      ).filter((s) => s && typeof s.slug === "string")
+      ).filter((s) => s && typeof s.slug === "string" && s.isActive !== false)
       const supById = new Map(compSups.map((s) => [s.id, s]))
 
       for (const ct of competingTickets) {
@@ -1536,10 +1546,10 @@ export async function captureGroupTicketSnapshotTx(
       typeof ticket.returnBaggageKg === "number" ? ticket.returnBaggageKg : null,
     mealIncluded:
       typeof ticket.mealIncluded === "boolean" ? ticket.mealIncluded : null,
-    seatsRemainingAtInquiry: Math.max(
-      0,
-      ticket.totalSeats - ticket.bookedSeats
-    ),
+    seatsRemainingAtInquiry:
+      ticket.status === "sold_out" || ticket.status === "closed"
+        ? 0
+        : Math.max(0, ticket.totalSeats - ticket.bookedSeats),
   }
 
   const snapshot = buildGroupTicketInquirySnapshot({

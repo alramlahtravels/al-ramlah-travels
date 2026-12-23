@@ -100,6 +100,7 @@ import { toast } from "@/components/ui/toast"
 import type { VendorAdapter } from "@/db/schema/suppliers"
 import {
   VENDOR_BY_ADAPTER,
+  VENDOR_REGISTRY,
   supportsSupplierCommission,
 } from "@/lib/domain/vendor-registry"
 import type { AlRamlahVendorSyncHotelOptionV2 } from "@/lib/validations/vendor-sync"
@@ -146,6 +147,8 @@ export interface SupplierStudioSummary {
   upskyCommissionDeductionPkr?: number
   autoUpdatePublishedOnSync: boolean
   autoPublishNewItems?: boolean
+  autoPublishPackages?: boolean
+  autoPublishTickets?: boolean
   isActive?: boolean
   liveFlightsCount: number
   totalFlightsCount: number
@@ -199,6 +202,55 @@ const ALERT_KIND_LABELS: Record<StudioSyncAlertDto["kind"], string> = {
   cooldown: "Cooldown",
   drop_breaker: "Drop Breaker",
   failed: "Failed Run",
+  auth_expired: "Auth Expired",
+  totp_required: "2FA / TOTP Required",
+  waf_cooldown: "WAF Cooldown",
+  discount_canary: "Discount Canary Drift",
+  partial_chunk_failure: "Partial Chunk Failure",
+  runner_stale: "Runner Stale",
+}
+
+const ALERT_KIND_BADGE_STYLES: Record<StudioSyncAlertDto["kind"], string> = {
+  cooldown:
+    "border-status-warning-border bg-status-warning-bg text-status-warning",
+  drop_breaker:
+    "border-status-danger-border bg-status-danger-bg text-status-danger",
+  failed: "border-status-danger-border bg-status-danger-bg text-status-danger",
+  auth_expired:
+    "border-status-danger-border bg-status-danger-bg text-status-danger",
+  totp_required:
+    "border-status-warning-border bg-status-warning-bg text-status-warning",
+  waf_cooldown:
+    "border-status-warning-border bg-status-warning-bg text-status-warning",
+  discount_canary:
+    "border-status-warning-border bg-status-warning-bg text-status-warning",
+  partial_chunk_failure:
+    "border-status-warning-border bg-status-warning-bg text-status-warning",
+  runner_stale:
+    "border-status-danger-border bg-status-danger-bg text-status-danger",
+}
+
+function formatFailureKindLabel(failureKind: string): string {
+  switch (failureKind) {
+    case "auth_expired":
+      return "Auth Expired"
+    case "totp_required":
+      return "2FA Required"
+    case "waf_cooldown":
+      return "WAF Cooldown"
+    case "transient_reload":
+      return "Transient Reload"
+    case "rpc_timeout":
+      return "RPC Timeout"
+    case "partial_chunk_failure":
+      return "Partial Chunk"
+    case "discount_canary":
+      return "Canary Drift"
+    case "drop_breaker":
+      return "Drop Breaker"
+    default:
+      return failureKind
+  }
 }
 
 function formatRunStatusLabel(status: string): string {
@@ -493,7 +545,10 @@ function GlobalSyncControlPlaneCard({
               >
                 <Badge
                   variant="outline"
-                  className="border-status-danger-border bg-card font-mono text-[10px] font-bold text-status-danger"
+                  className={cn(
+                    "font-mono text-[10px] font-bold",
+                    ALERT_KIND_BADGE_STYLES[alert.kind]
+                  )}
                 >
                   {ALERT_KIND_LABELS[alert.kind]}
                 </Badge>
@@ -721,16 +776,26 @@ function GlobalSyncControlPlaneCard({
                       {run.phase}
                     </TableCell>
                     <TableCell className="px-3 py-2 whitespace-nowrap">
-                      <Badge
-                        variant="outline"
-                        className={cn(
-                          "text-[10px] font-semibold",
-                          RUN_STATUS_STYLES[run.status] ??
-                            "border-border bg-secondary text-muted-foreground"
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "text-[10px] font-semibold",
+                            RUN_STATUS_STYLES[run.status] ??
+                              "border-border bg-secondary text-muted-foreground"
+                          )}
+                        >
+                          {formatRunStatusLabel(run.status)}
+                        </Badge>
+                        {run.failureKind && (
+                          <Badge
+                            variant="outline"
+                            className="border-status-warning-border bg-status-warning-bg font-mono text-[10px] font-semibold text-status-warning"
+                          >
+                            {formatFailureKindLabel(run.failureKind)}
+                          </Badge>
                         )}
-                      >
-                        {formatRunStatusLabel(run.status)}
-                      </Badge>
+                      </div>
                     </TableCell>
                     <TableCell className="px-3 py-2 text-right font-mono tabular-nums text-foreground">
                       {run.itemsFetched.toLocaleString("en-PK")}
@@ -1546,6 +1611,8 @@ const ADAPTER_BADGE_LABELS: Record<
   tfc_mcp: VENDOR_BY_ADAPTER.tfc_mcp.shortLabel,
   jinnah_mcp: VENDOR_BY_ADAPTER.jinnah_mcp.shortLabel,
   rahimia_mcp: VENDOR_BY_ADAPTER.rahimia_mcp.shortLabel,
+  skypass_mcp: VENDOR_BY_ADAPTER.skypass_mcp.shortLabel,
+  kpt_mcp: VENDOR_BY_ADAPTER.kpt_mcp.shortLabel,
   manual: "Manual Feed",
 }
 
@@ -1574,7 +1641,9 @@ function formatUpstreamSourceBadge(
 ): string | null {
   const clean = (upstreamSource ?? "").trim()
   if (!clean) return null
-  if (/upsky/i.test(clean) && vendorAdapter !== "upsky_mcp") {
+  if (
+    (/upsky|portal_6a47f347/i.test(clean) && vendorAdapter !== "upsky_mcp")
+  ) {
     return "Resold via UpSky"
   }
   if (/saer/i.test(clean) && vendorAdapter !== "saer_mcp") {
@@ -1588,6 +1657,15 @@ function formatUpstreamSourceBadge(
   }
   if (/^ecrm$|rahimia/i.test(clean) && vendorAdapter !== "rahimia_mcp") {
     return "Resold via Rahimia (eCRM)"
+  }
+  if (
+    /skypass|portal_6a47f3cf/i.test(clean) &&
+    vendorAdapter !== "skypass_mcp"
+  ) {
+    return "Resold via SkyPass"
+  }
+  if (/^kpt$|kpttravels/i.test(clean) && vendorAdapter !== "kpt_mcp") {
+    return "Resold via KPT Travels"
   }
   return `Source: ${clean}`
 }
@@ -1752,6 +1830,8 @@ function SupplierMarkupCard({
       isActive: boolean
       autoUpdatePublishedOnSync: boolean
       autoPublishNewItems: boolean
+      autoPublishPackages: boolean
+      autoPublishTickets: boolean
     }
   ) => void
 }) {
@@ -1777,11 +1857,26 @@ function SupplierMarkupCard({
   const [isActive, setIsActive] = React.useState(supplier.isActive !== false)
   const [autoUpdatePublishedOnSync, setAutoUpdatePublishedOnSync] =
     React.useState(supplier.autoUpdatePublishedOnSync !== false)
-  const [autoPublishNewItems, setAutoPublishNewItems] = React.useState(
-    supplier.autoPublishNewItems !== false
+  const initialAutoPublishPackages =
+    typeof supplier.autoPublishPackages === "boolean"
+      ? supplier.autoPublishPackages
+      : supplier.autoPublishNewItems !== false
+  const initialAutoPublishTickets =
+    typeof supplier.autoPublishTickets === "boolean"
+      ? supplier.autoPublishTickets
+      : supplier.autoPublishNewItems !== false
+  const [autoPublishPackages, setAutoPublishPackages] = React.useState(
+    initialAutoPublishPackages
+  )
+  const [autoPublishTickets, setAutoPublishTickets] = React.useState(
+    initialAutoPublishTickets
   )
   const [busyFlag, setBusyFlag] = React.useState<
-    null | "isActive" | "autoUpdatePublishedOnSync" | "autoPublishNewItems"
+    | null
+    | "isActive"
+    | "autoUpdatePublishedOnSync"
+    | "autoPublishPackages"
+    | "autoPublishTickets"
   >(null)
 
   const [prevSupplier, setPrevSupplier] = React.useState(supplier)
@@ -1794,21 +1889,28 @@ function SupplierMarkupCard({
     setCommissionDeductionPkr(resolvedInitialCommission)
     setIsActive(supplier.isActive !== false)
     setAutoUpdatePublishedOnSync(supplier.autoUpdatePublishedOnSync !== false)
-    setAutoPublishNewItems(supplier.autoPublishNewItems !== false)
+    setAutoPublishPackages(initialAutoPublishPackages)
+    setAutoPublishTickets(initialAutoPublishTickets)
   }
 
   async function handleToggleFlag(
-    flag: "isActive" | "autoUpdatePublishedOnSync" | "autoPublishNewItems",
+    flag:
+      | "isActive"
+      | "autoUpdatePublishedOnSync"
+      | "autoPublishPackages"
+      | "autoPublishTickets",
     nextValue: boolean
   ) {
     const prevActive = isActive
     const prevAutoUpdate = autoUpdatePublishedOnSync
-    const prevAutoPublish = autoPublishNewItems
+    const prevAutoPubPkg = autoPublishPackages
+    const prevAutoPubTkt = autoPublishTickets
 
     if (flag === "isActive") setIsActive(nextValue)
     if (flag === "autoUpdatePublishedOnSync")
       setAutoUpdatePublishedOnSync(nextValue)
-    if (flag === "autoPublishNewItems") setAutoPublishNewItems(nextValue)
+    if (flag === "autoPublishPackages") setAutoPublishPackages(nextValue)
+    if (flag === "autoPublishTickets") setAutoPublishTickets(nextValue)
 
     setBusyFlag(flag)
     try {
@@ -1818,14 +1920,18 @@ function SupplierMarkupCard({
         ...(flag === "autoUpdatePublishedOnSync"
           ? { autoUpdatePublishedOnSync: nextValue }
           : {}),
-        ...(flag === "autoPublishNewItems"
-          ? { autoPublishNewItems: nextValue }
+        ...(flag === "autoPublishPackages"
+          ? { autoPublishPackages: nextValue }
+          : {}),
+        ...(flag === "autoPublishTickets"
+          ? { autoPublishTickets: nextValue }
           : {}),
       })
       if (!res.success) {
         setIsActive(prevActive)
         setAutoUpdatePublishedOnSync(prevAutoUpdate)
-        setAutoPublishNewItems(prevAutoPublish)
+        setAutoPublishPackages(prevAutoPubPkg)
+        setAutoPublishTickets(prevAutoPubTkt)
         toast.add({
           title: "Flag update failed",
           description: res.error,
@@ -1833,34 +1939,62 @@ function SupplierMarkupCard({
         })
         return
       }
-      setIsActive(res.supplier.isActive)
-      setAutoUpdatePublishedOnSync(res.supplier.autoUpdatePublishedOnSync)
-      setAutoPublishNewItems(res.supplier.autoPublishNewItems)
+      const returnedSupplier = res.supplier as {
+        id: string
+        isActive: boolean
+        autoUpdatePublishedOnSync: boolean
+        autoPublishNewItems: boolean
+        autoPublishPackages?: boolean
+        autoPublishTickets?: boolean
+      }
+      const nextPkg =
+        typeof returnedSupplier.autoPublishPackages === "boolean"
+          ? returnedSupplier.autoPublishPackages
+          : flag === "autoPublishPackages"
+            ? nextValue
+            : prevAutoPubPkg
+      const nextTkt =
+        typeof returnedSupplier.autoPublishTickets === "boolean"
+          ? returnedSupplier.autoPublishTickets
+          : flag === "autoPublishTickets"
+            ? nextValue
+            : prevAutoPubTkt
+      setIsActive(returnedSupplier.isActive)
+      setAutoUpdatePublishedOnSync(returnedSupplier.autoUpdatePublishedOnSync)
+      setAutoPublishPackages(nextPkg)
+      setAutoPublishTickets(nextTkt)
       onFlagToggled(supplier.id, {
-        isActive: res.supplier.isActive,
-        autoUpdatePublishedOnSync: res.supplier.autoUpdatePublishedOnSync,
-        autoPublishNewItems: res.supplier.autoPublishNewItems,
+        isActive: returnedSupplier.isActive,
+        autoUpdatePublishedOnSync: returnedSupplier.autoUpdatePublishedOnSync,
+        autoPublishNewItems: returnedSupplier.autoPublishNewItems,
+        autoPublishPackages: nextPkg,
+        autoPublishTickets: nextTkt,
       })
       toast.add({
         title: `${supplier.name} updated`,
         description:
           flag === "isActive"
-            ? res.supplier.isActive
+            ? returnedSupplier.isActive
               ? "Supplier resumed for scheduled sync."
               : "Supplier paused from scheduled sync."
             : flag === "autoUpdatePublishedOnSync"
-              ? res.supplier.autoUpdatePublishedOnSync
+              ? returnedSupplier.autoUpdatePublishedOnSync
                 ? "Existing published packages/tickets will auto-update on sync."
                 : "Existing published packages/tickets will NOT auto-update on sync."
-              : res.supplier.autoPublishNewItems
-                ? "Newly discovered items will auto-publish live."
-                : "Newly discovered items will land in the Staged Review Queue.",
+              : flag === "autoPublishPackages"
+                ? nextPkg
+                  ? "New Umrah packages will auto-publish live."
+                  : "New Umrah packages will land in the Staged Review Queue."
+                : nextTkt
+                  ? "New group tickets will auto-publish live."
+                  : "New group tickets will land in the Staged Review Queue.",
         type: "success",
       })
     } catch (err: unknown) {
       setIsActive(prevActive)
       setAutoUpdatePublishedOnSync(prevAutoUpdate)
-      setAutoPublishNewItems(prevAutoPublish)
+      setAutoPublishPackages(prevAutoPubPkg)
+      setAutoPublishTickets(prevAutoPubTkt)
       toast.add({
         title: "Flag update failed",
         description:
@@ -1994,29 +2128,58 @@ function SupplierMarkupCard({
             />
           </div>
 
-          <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
-            <div className="min-w-0">
-              <Label
-                htmlFor={`sup-autopublish-${supplier.id}`}
-                className="cursor-pointer text-[11px] font-semibold text-foreground"
-              >
-                Auto-Publish New Items
-              </Label>
-              <span className="block text-[10px] text-muted-foreground">
-                {autoPublishNewItems
-                  ? "New items publish live directly"
-                  : "New items held in Staged Queue"}
-              </span>
+          <div className="flex flex-col gap-2 border-t border-border/60 pt-2">
+            <span className="text-[11px] font-semibold text-foreground">
+              Auto-Publish New Items
+            </span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <Label
+                  htmlFor={`sup-autopublish-packages-${supplier.id}`}
+                  className="cursor-pointer text-[11px] font-medium text-foreground"
+                >
+                  Packages
+                </Label>
+                <span className="block text-[10px] text-muted-foreground">
+                  {autoPublishPackages
+                    ? "New packages publish live"
+                    : "Held in Staged Queue"}
+                </span>
+              </div>
+              <Switch
+                id={`sup-autopublish-packages-${supplier.id}`}
+                size="sm"
+                checked={autoPublishPackages}
+                disabled={busyFlag !== null}
+                onCheckedChange={(checked) =>
+                  void handleToggleFlag("autoPublishPackages", Boolean(checked))
+                }
+              />
             </div>
-            <Switch
-              id={`sup-autopublish-${supplier.id}`}
-              size="sm"
-              checked={autoPublishNewItems}
-              disabled={busyFlag !== null}
-              onCheckedChange={(checked) =>
-                void handleToggleFlag("autoPublishNewItems", Boolean(checked))
-              }
-            />
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <Label
+                  htmlFor={`sup-autopublish-tickets-${supplier.id}`}
+                  className="cursor-pointer text-[11px] font-medium text-foreground"
+                >
+                  Tickets
+                </Label>
+                <span className="block text-[10px] text-muted-foreground">
+                  {autoPublishTickets
+                    ? "New tickets publish live"
+                    : "Held in Staged Queue"}
+                </span>
+              </div>
+              <Switch
+                id={`sup-autopublish-tickets-${supplier.id}`}
+                size="sm"
+                checked={autoPublishTickets}
+                disabled={busyFlag !== null}
+                onCheckedChange={(checked) =>
+                  void handleToggleFlag("autoPublishTickets", Boolean(checked))
+                }
+              />
+            </div>
           </div>
         </div>
 
@@ -2243,13 +2406,38 @@ export function VendorSyncInboxClient({
   )
   const [inspectingItem, setInspectingItem] =
     React.useState<StagedVendorSyncItemSummary | null>(null)
+  const hydratedSuppliers = React.useMemo(() => {
+    const policyById = new Map(
+      (syncControlPlane?.suppliers ?? []).map((entry) => [entry.id, entry])
+    )
+    return suppliers.map((sup) => {
+      const policy = policyById.get(sup.id)
+      if (!policy) return sup
+      return {
+        ...sup,
+        autoPublishPackages:
+          typeof sup.autoPublishPackages === "boolean"
+            ? sup.autoPublishPackages
+            : policy.autoPublishPackages,
+        autoPublishTickets:
+          typeof sup.autoPublishTickets === "boolean"
+            ? sup.autoPublishTickets
+            : policy.autoPublishTickets,
+      }
+    })
+  }, [suppliers, syncControlPlane?.suppliers])
+
   const [localSuppliers, setLocalSuppliers] =
-    React.useState<SupplierStudioSummary[]>(suppliers)
-  const [prevSuppliersProp, setPrevSuppliersProp] = React.useState(suppliers)
-  if (prevSuppliersProp !== suppliers) {
-    setPrevSuppliersProp(suppliers)
-    setLocalSuppliers(suppliers)
+    React.useState<SupplierStudioSummary[]>(hydratedSuppliers)
+  const [prevSuppliersProp, setPrevSuppliersProp] =
+    React.useState(hydratedSuppliers)
+  if (prevSuppliersProp !== hydratedSuppliers) {
+    setPrevSuppliersProp(hydratedSuppliers)
+    setLocalSuppliers(hydratedSuppliers)
   }
+  const [bulkPublishProgress, setBulkPublishProgress] = React.useState<
+    string | null
+  >(null)
 
   const [controlPlaneState, setControlPlaneState] =
     React.useState<StudioSyncControlPlaneDto | null>(syncControlPlane)
@@ -2342,6 +2530,8 @@ export function VendorSyncInboxClient({
       isActive: boolean
       autoUpdatePublishedOnSync: boolean
       autoPublishNewItems: boolean
+      autoPublishPackages: boolean
+      autoPublishTickets: boolean
     }
   ) {
     setLocalSuppliers((prev) =>
@@ -2646,6 +2836,109 @@ export function VendorSyncInboxClient({
     }
   }
 
+  async function handlePublishAllStagedBatches() {
+    setBusyId("publish-all-staged")
+    setBulkPublishProgress("Starting batch 1…")
+    setNotice(null)
+
+    let totalPublished = 0
+    let batchesCompleted = 0
+    let cursor: string | undefined
+    const maxBatches = 50
+
+    try {
+      for (let batch = 0; batch < maxBatches; batch += 1) {
+        setBulkPublishProgress(
+          `Batch ${batch + 1} (${totalPublished.toLocaleString("en-PK")} published)…`
+        )
+        const payload: Record<string, unknown> = {
+          maxItems: 100,
+          normalizeExistingPrefixes: batch === 0,
+          ...(cursor ? { cursor } : {}),
+          ...(stagedSupplierFilter !== "all"
+            ? { supplierId: stagedSupplierFilter }
+            : {}),
+          ...(stagedKindFilter !== "all"
+            ? { itemKind: stagedKindFilter }
+            : {}),
+        }
+        const res = await fetch("/api/admin/vendor-sync/publish-staged", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        })
+        const json = (await res.json().catch(() => ({}))) as {
+          success?: boolean
+          error?: string
+          published?: number
+          hasMore?: boolean
+          nextCursor?: string | null
+        }
+
+        if (!res.ok || !json.success) {
+          const errMsg =
+            json.error ||
+            `Bulk staged publish failed on batch ${batch + 1} (HTTP ${res.status}).`
+          setNotice({ type: "error", text: errMsg })
+          toast.add({
+            title: "Bulk publish interrupted",
+            description:
+              totalPublished > 0
+                ? `${totalPublished.toLocaleString("en-PK")} published before error: ${errMsg}`
+                : errMsg,
+            type: "error",
+          })
+          break
+        }
+
+        batchesCompleted += 1
+        totalPublished +=
+          typeof json.published === "number" && Number.isFinite(json.published)
+            ? json.published
+            : 0
+
+        if (json.hasMore === true && typeof json.nextCursor === "string" && json.nextCursor) {
+          cursor = json.nextCursor
+          continue
+        }
+        break
+      }
+
+      if (batchesCompleted > 0) {
+        const msg = `Published ${totalPublished.toLocaleString("en-PK")} staged item(s) across ${batchesCompleted} batch${batchesCompleted === 1 ? "" : "es"}.`
+        setNotice({ type: "success", text: msg })
+        toast.add({
+          title: "Bulk staged publish complete",
+          description: msg,
+          type: "success",
+        })
+        if (isStagedServerBacked) {
+          await runStagedQuery({
+            page: 1,
+            supplierId: stagedSupplierFilter,
+            itemKind: stagedKindFilter,
+            search: stagedSearch,
+          })
+        }
+        router.refresh()
+      }
+    } catch (err: unknown) {
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : "Network error during bulk staged publish."
+      setNotice({ type: "error", text: errMsg })
+      toast.add({
+        title: "Bulk publish failed",
+        description: errMsg,
+        type: "error",
+      })
+    } finally {
+      setBulkPublishProgress(null)
+      setBusyId(null)
+    }
+  }
+
   async function handleDismissStagedItems(itemIds: string[]) {
     if (itemIds.length === 0) return
     const actionKey =
@@ -2895,8 +3188,8 @@ export function VendorSyncInboxClient({
             </EmptyTitle>
             <EmptyDescription className="text-xs">
               Run <code className="font-mono">npm run vendor:sync</code> or
-              import a JSON payload below to register UpSky, Rahimia Group,
-              Jinnah Travels, SAER.PK, or TFC Tours.
+              import a JSON payload below to register{" "}
+              {VENDOR_REGISTRY.map((entry) => entry.name).join(", ")}.
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -2991,63 +3284,100 @@ export function VendorSyncInboxClient({
               </p>
             </div>
 
-            {inboxSubTab === "staged" && selectedIds.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={Boolean(busyId) || isFetchingStaged}
-                  onClick={() =>
-                    void handlePublishStagedItems(
-                      visibleStagedItems.filter((item) =>
-                        selectedSet.has(item.id)
-                      )
-                    )
-                  }
-                  className="h-8 cursor-pointer gap-1.5 bg-primary text-xs font-semibold text-primary-foreground hover:bg-primary/90"
-                >
-                  {busyId === "publish-selected" ? (
-                    <Loader2
-                      className="size-3.5 animate-spin text-gold motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Upload className="size-3.5 text-gold" aria-hidden="true" />
+            {inboxSubTab === "staged" &&
+              (selectedIds.length > 0 || totalStagedCount > 0) && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {totalStagedCount > 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={Boolean(busyId) || isFetchingStaged}
+                      onClick={() => void handlePublishAllStagedBatches()}
+                      className="h-8 cursor-pointer gap-1.5 border-gold-border bg-accent/25 text-xs font-semibold text-foreground hover:bg-accent/50 active:scale-[0.99] disabled:opacity-50"
+                    >
+                      {busyId === "publish-all-staged" ? (
+                        <Loader2
+                          className="size-3.5 animate-spin text-gold-text motion-reduce:animate-none"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Upload
+                          className="size-3.5 text-gold-text"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>
+                        {bulkPublishProgress
+                          ? bulkPublishProgress
+                          : `Publish All Staged (${totalStagedCount.toLocaleString("en-PK")})`}
+                      </span>
+                    </Button>
                   )}
-                  <span>
-                    Publish Selected (
-                    <span className="font-mono tabular-nums">
-                      {selectedIds.length}
-                    </span>
-                    )
-                  </span>
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={Boolean(busyId) || isFetchingStaged}
-                  onClick={() => void handleDismissStagedItems(selectedIds)}
-                  className="h-8 cursor-pointer gap-1.5 border-status-danger-border text-xs font-semibold text-status-danger hover:bg-status-danger-bg"
-                >
-                  {busyId === "dismiss-selected" ? (
-                    <Loader2
-                      className="size-3.5 animate-spin motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Trash2 className="size-3.5" aria-hidden="true" />
+                  {selectedIds.length > 0 && (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={Boolean(busyId) || isFetchingStaged}
+                        onClick={() =>
+                          void handlePublishStagedItems(
+                            visibleStagedItems.filter((item) =>
+                              selectedSet.has(item.id)
+                            )
+                          )
+                        }
+                        className="h-8 cursor-pointer gap-1.5 bg-primary text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+                      >
+                        {busyId === "publish-selected" ? (
+                          <Loader2
+                            className="size-3.5 animate-spin text-gold motion-reduce:animate-none"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Upload
+                            className="size-3.5 text-gold"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>
+                          Publish Selected (
+                          <span className="font-mono tabular-nums">
+                            {selectedIds.length}
+                          </span>
+                          )
+                        </span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={Boolean(busyId) || isFetchingStaged}
+                        onClick={() =>
+                          void handleDismissStagedItems(selectedIds)
+                        }
+                        className="h-8 cursor-pointer gap-1.5 border-status-danger-border text-xs font-semibold text-status-danger hover:bg-status-danger-bg"
+                      >
+                        {busyId === "dismiss-selected" ? (
+                          <Loader2
+                            className="size-3.5 animate-spin motion-reduce:animate-none"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Trash2 className="size-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          Dismiss Selected (
+                          <span className="font-mono tabular-nums">
+                            {selectedIds.length}
+                          </span>
+                          )
+                        </span>
+                      </Button>
+                    </>
                   )}
-                  <span>
-                    Dismiss Selected (
-                    <span className="font-mono tabular-nums">
-                      {selectedIds.length}
-                    </span>
-                    )
-                  </span>
-                </Button>
-              </div>
-            )}
+                </div>
+              )}
           </div>
 
           <TabsContent value="staged" className="mt-0 flex flex-col gap-4">

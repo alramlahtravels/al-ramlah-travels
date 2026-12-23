@@ -244,7 +244,12 @@ export async function POST(request: Request) {
     const summary = await withTransaction(async (tx) => {
       const result = await autoPublishStagedSyncItemsTx(tx, {
         supplierId: targetSupplierId,
-        normalizeExistingPrefixes: parsed.data.normalizeExistingPrefixes,
+        itemKind: parsed.data.itemKind,
+        maxItems: parsed.data.maxItems,
+        cursor: parsed.data.cursor,
+        normalizeExistingPrefixes: parsed.data.cursor
+          ? false
+          : parsed.data.normalizeExistingPrefixes,
       })
 
       await recordAuditLog(
@@ -257,6 +262,9 @@ export async function POST(request: Request) {
           after: {
             ...result,
             vendor: parsed.data.vendor ?? null,
+            itemKind: parsed.data.itemKind ?? null,
+            maxItems: parsed.data.maxItems,
+            cursor: parsed.data.cursor ?? null,
           },
           ipAddress: clientIp,
         },
@@ -287,6 +295,8 @@ export async function POST(request: Request) {
       {
         success: true,
         published: summary.publishedPackages + summary.publishedTickets,
+        hasMore: summary.hasMore,
+        nextCursor: summary.nextCursor,
         summary,
       },
       { status: 200, headers: { "Cache-Control": "no-store" } }

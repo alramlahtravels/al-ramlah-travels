@@ -1,12 +1,19 @@
 import { createHash, timingSafeEqual } from "node:crypto"
 import { eq } from "drizzle-orm"
 import QRCode from "qrcode"
+import {
+  evaluateAdminVoucherGate,
+  PREPAID_ISSUANCE_HOLD_HEADING,
+  PREPAID_ISSUANCE_HOLD_MESSAGE,
+} from "@/components/admin/applications/voucher-gate"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
-import { DEPOSIT_PAID_PAYMENT_STATUS } from "@/db/schema/applications"
 import {
+  parseFlightSegmentsJsonb,
   parseInquirySnapshotJsonb,
+  type FlightSegmentsJson,
   type InquirySnapshot,
+  type InquirySnapshotLandOnly,
 } from "@/db/schema/jsonb-parsers"
 import { getCompanyInfo, type CompanyInfo } from "@/lib/company-info"
 import { sanitizeInquirySnapshotForRole } from "@/lib/domain/inquiry-snapshot"
@@ -71,6 +78,20 @@ export type PublicVoucherResolution =
       companyInfo: CompanyInfo
     }
   | {
+      allowed: false
+      httpStatus: 200
+      reason: "awaiting_supplier_issuance"
+      referenceNumber: string
+      customerName: string
+      paymentBanner: "PAID IN FULL" | "DEPOSIT VERIFIED — BALANCE DUE"
+      grandTotalPkr: number
+      amountPaidPkr: number
+      balanceDuePkr: number
+      companyInfo: CompanyInfo
+      issuanceHoldHeading: string
+      issuanceHoldMessage: string
+    }
+  | {
       allowed: true
       httpStatus: 200
       paymentBanner: "PAID IN FULL" | "DEPOSIT VERIFIED — BALANCE DUE"
@@ -95,9 +116,12 @@ export type PublicVoucherResolution =
         customerCity: string
         adults: number
         children: number
+        childrenWithoutBed: number
         infants: number
         totalPassportCount: number
         bedAndSeatCount: number
+        packageMode: "with_flight" | "land_only" | null
+        landOnly: InquirySnapshotLandOnly | null
         includeVisa: boolean
         includeFlights: boolean
         includeHotels: boolean
@@ -128,8 +152,12 @@ export type PublicVoucherResolution =
           returnDate: string | null
           returnTime: string | null
           baggageAllowance: string | null
-          mealIncluded: boolean
+          mealIncluded: boolean | null
           isRoundTrip: boolean
+          isDirect: boolean
+          stopsCount: number
+          viaAirportCode: string | null
+          segments: FlightSegmentsJson | null
         } | null
         hotelStays: Array<{
           stayOrder: number
@@ -205,6 +233,7 @@ export async function resolvePublicVoucherByToken(
           },
         },
         groupTicket: true,
+        supplier: true,
       },
     }),
     db.select().from(schema.agencySettings).limit(1),
@@ -243,30 +272,60 @@ export async function resolvePublicVoucherByToken(
 
   const verifiedLedgerPaid = summarizeLedgerEntries(paymentRows).netVerifiedPaidPkr
   const grandTotalPkr = Math.max(0, Math.floor(Number(app.agreedTotalPkr ?? 0)))
+  const rawSnapshot = parseInquirySnapshotJsonb(app.inquirySnapshotJson)
 
-  const paymentStatusRaw = String(app.paymentStatus ?? "unpaid")
-  const isPaidInFullFlag = paymentStatusRaw === "paid_in_full"
-  const isDepositPaidFlag = paymentStatusRaw === String(DEPOSIT_PAID_PAYMENT_STATUS)
+  const gate = evaluateAdminVoucherGate({
+    applicationStatus: app.status,
+    agreedTotalPkr: grandTotalPkr,
+    depositRequiredPkr: app.depositRequiredPkr,
+    amountPaidPkr: app.amountPaidPkr,
+    paymentStatus: app.paymentStatus,
+    verifiedPaymentsSumPkr: verifiedLedgerPaid,
+    seatFulfillmentMode:
+      app.supplier?.seatFulfillmentMode ??
+      rawSnapshot?.vendor?.fulfillmentPolicy?.seatFulfillmentMode ??
+      null,
+    bankSettlementReady:
+      app.supplier?.bankSettlementReady ??
+      rawSnapshot?.vendor?.fulfillmentPolicy?.bankSettlementReady ??
+      null,
+    supplierPnr: app.supplierPnr,
+    voucherEarlyUnlocked: rawSnapshot?.voucherOverride?.earlyUnlocked === true,
+  })
 
-  // AUD-04 / CONST-DOM-08: Never unlock public vouchers without positive verified ledger payments
-  if (
-    grandTotalPkr <= 0 ||
-    verifiedLedgerPaid <= 0 ||
-    (!isPaidInFullFlag && !isDepositPaidFlag)
-  ) {
+  if (!gate.allowed) {
+    if (gate.reason === "awaiting_supplier_issuance") {
+      const amountPaidPkr = Math.min(grandTotalPkr, verifiedLedgerPaid)
+      const balanceDuePkr = Math.max(0, grandTotalPkr - amountPaidPkr)
+      const settledInFull =
+        String(app.paymentStatus ?? "") === "paid_in_full" && balanceDuePkr === 0
+      return {
+        allowed: false,
+        httpStatus: 200,
+        reason: "awaiting_supplier_issuance",
+        referenceNumber: app.referenceNumber,
+        customerName: app.customerName,
+        paymentBanner: settledInFull
+          ? "PAID IN FULL"
+          : "DEPOSIT VERIFIED — BALANCE DUE",
+        grandTotalPkr,
+        amountPaidPkr,
+        balanceDuePkr,
+        companyInfo,
+        issuanceHoldHeading: PREPAID_ISSUANCE_HOLD_HEADING,
+        issuanceHoldMessage: PREPAID_ISSUANCE_HOLD_MESSAGE,
+      }
+    }
     return {
       allowed: false,
       httpStatus: 403,
-      reason: "awaiting_deposit",
+      reason: gate.reason === "unapproved_status" ? "unapproved" : "awaiting_deposit",
       referenceNumber: app.referenceNumber,
       companyInfo,
     }
   }
 
-  const publicSnapshot = sanitizeInquirySnapshotForRole(
-    parseInquirySnapshotJsonb(app.inquirySnapshotJson),
-    "public"
-  )
+  const publicSnapshot = sanitizeInquirySnapshotForRole(rawSnapshot, "public")
 
   const [ziyaratPlaceNames, groupItinerary] = await Promise.all([
     (async () => {
@@ -298,21 +357,25 @@ export async function resolvePublicVoucherByToken(
   const verificationUrl = `${appBaseUrl}/voucher/${encodeURIComponent(token)}`
   const qrSpec = buildQrSvgPath(verificationUrl)
 
-  const recordedPaid = verifiedLedgerPaid
-  const amountPaidPkr = Math.min(grandTotalPkr, recordedPaid)
-  const balanceDuePkr = Math.max(0, grandTotalPkr - amountPaidPkr)
-  const settledInFull = isPaidInFullFlag && balanceDuePkr === 0
+  const amountPaidPkr = gate.verifiedAmountPaidPkr
+  const balanceDuePkr = gate.balanceDuePkr
+  const isPaidInFull = gate.effectivePaymentStatus === "paid_in_full"
+  const resolvedPackageMode: "with_flight" | "land_only" | null =
+    groupItinerary.packageMode ??
+    publicSnapshot?.packageMode ??
+    app.groupPackage?.packageMode ??
+    null
+  const resolvedLandOnly =
+    groupItinerary.landOnly ?? publicSnapshot?.landOnly ?? null
 
   return {
     allowed: true,
     httpStatus: 200,
-    paymentBanner: settledInFull
-      ? "PAID IN FULL"
-      : "DEPOSIT VERIFIED — BALANCE DUE",
+    paymentBanner: gate.paymentBanner,
     balanceDuePkr,
     amountPaidPkr,
     grandTotalPkr,
-    paymentStatus: settledInFull ? "paid_in_full" : "deposit_paid",
+    paymentStatus: isPaidInFull ? "paid_in_full" : "deposit_paid",
     qrSpec,
     verificationUrl,
     companyInfo,
@@ -330,24 +393,33 @@ export async function resolvePublicVoucherByToken(
       customerCity: app.customerCity,
       adults: app.adults,
       children: app.children,
+      childrenWithoutBed: app.childrenWithoutBed ?? 0,
       infants: app.infants,
       totalPassportCount: app.totalPassportCount,
       bedAndSeatCount: app.bedAndSeatCount,
+      packageMode: resolvedPackageMode,
+      landOnly: resolvedLandOnly,
       includeVisa: app.includeVisa,
       includeFlights: app.includeFlights,
       includeHotels: app.includeHotels,
       includeTransport: app.includeTransport,
       includeZiyarat: app.includeZiyarat,
       ksaArrivalDate:
-        groupItinerary.resolutionTier === "snapshot" &&
-        groupItinerary.flight?.departureDate
-          ? groupItinerary.flight.departureDate
-          : (app.ksaArrivalDate ?? groupItinerary.flight?.departureDate ?? null),
+        resolvedPackageMode === "land_only"
+          ? (resolvedLandOnly?.preferredArrivalDate ?? app.ksaArrivalDate ?? null)
+          : groupItinerary.resolutionTier === "snapshot" &&
+              groupItinerary.flight?.departureDate
+            ? groupItinerary.flight.departureDate
+            : (app.ksaArrivalDate ?? groupItinerary.flight?.departureDate ?? null),
       ksaDepartureDate:
-        groupItinerary.resolutionTier === "snapshot" &&
-        groupItinerary.flight?.returnDate
-          ? groupItinerary.flight.returnDate
-          : (app.ksaDepartureDate ?? groupItinerary.flight?.returnDate ?? null),
+        resolvedPackageMode === "land_only"
+          ? (resolvedLandOnly?.calculatedDepartureDate ??
+              app.ksaDepartureDate ??
+              null)
+          : groupItinerary.resolutionTier === "snapshot" &&
+              groupItinerary.flight?.returnDate
+            ? groupItinerary.flight.returnDate
+            : (app.ksaDepartureDate ?? groupItinerary.flight?.returnDate ?? null),
       entryAirport:
         app.entryAirport === "JED" || app.entryAirport === "MED"
           ? app.entryAirport
@@ -438,17 +510,43 @@ export async function resolvePublicVoucherByToken(
                 : app.groupTicket.baggageAllowance,
             mealIncluded:
               publicSnapshot?.bookingKind === "group_ticket" &&
-              typeof publicSnapshot.flight?.mealIncluded === "boolean"
+              publicSnapshot.flight?.mealIncluded !== undefined
                 ? publicSnapshot.flight.mealIncluded
-                : app.groupTicket.mealIncluded,
+                : typeof app.groupTicket.mealIncluded === "boolean"
+                  ? app.groupTicket.mealIncluded
+                  : null,
             isRoundTrip:
               publicSnapshot?.bookingKind === "group_ticket" &&
               publicSnapshot.flight
-                ? Boolean(
-                    publicSnapshot.flight.returnDate ||
-                      publicSnapshot.flight.returnFlightNumber
-                  )
+                ? typeof publicSnapshot.flight.isRoundTrip === "boolean"
+                  ? publicSnapshot.flight.isRoundTrip
+                  : Boolean(
+                      publicSnapshot.flight.returnDate ||
+                        publicSnapshot.flight.returnFlightNumber
+                    )
                 : app.groupTicket.isRoundTrip,
+            isDirect:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              typeof publicSnapshot.flight?.isDirect === "boolean"
+                ? publicSnapshot.flight.isDirect
+                : typeof app.groupTicket.isDirect === "boolean"
+                  ? app.groupTicket.isDirect
+                  : (app.groupTicket.stopsCount ?? 0) === 0,
+            stopsCount:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              typeof publicSnapshot.flight?.stopsCount === "number"
+                ? publicSnapshot.flight.stopsCount
+                : (app.groupTicket.stopsCount ?? 0),
+            viaAirportCode:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              publicSnapshot.flight?.viaAirportCode !== undefined
+                ? publicSnapshot.flight.viaAirportCode
+                : (app.groupTicket.viaAirportCode ?? null),
+            segments:
+              publicSnapshot?.bookingKind === "group_ticket" &&
+              publicSnapshot.flight?.segments !== undefined
+                ? publicSnapshot.flight.segments
+                : parseFlightSegmentsJsonb(app.groupTicket.segmentsJson),
           }
         : null,
       hotelStays: app.hotelStays.map((s) => ({

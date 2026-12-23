@@ -396,7 +396,7 @@ describe("Spec 0044: Canonical Anti-Burst Two-Phase Drip Vendor Sync Runner", ()
           homeDir
         ),
         nowFn: () => Date.parse("2026-12-08T07:00:00.000Z"), // 12:00 PKT
-        randomFn: () => 0.5, // 240_000ms jitter
+        randomFn: () => 0.5, // 90_000ms jitter (Spec 0068 3m cap)
         sleepFn: async (ms) => {
           sleepCalls.push(ms)
         },
@@ -405,7 +405,7 @@ describe("Spec 0044: Canonical Anti-Burst Two-Phase Drip Vendor Sync Runner", ()
         logOutput: () => undefined,
       }
     )
-    expect(sleepCalls[0]).toBe(240_000)
+    expect(sleepCalls[0]).toBe(90_000)
     expect(transportSpy).toHaveBeenCalledTimes(1)
 
     await executeVendorSyncCommand(parseVendorSyncCliArgs(["pause"]), {
@@ -686,7 +686,8 @@ describe("Spec 0044: Canonical Anti-Burst Two-Phase Drip Vendor Sync Runner", ()
     expect(firstPush.reconciliationAttached).toBe(true)
     expect(sleepDurations).toEqual([2600, 2600])
     expect(postedRequests[0]?.headers["x-skip-revalidate"]).toBe("1")
-    expect(postedRequests[0]?.headers["x-auto-publish"]).toBe("1")
+    // Spec 0068 AC-4: normal pushes omit x-auto-publish so server honors per-supplier DB columns
+    expect(postedRequests[0]?.headers["x-auto-publish"]).toBeUndefined()
     expect(postedRequests[0]?.body.reconciliation).toBeUndefined()
     expect(postedRequests[2]?.headers["x-skip-revalidate"]).toBeUndefined()
     expect(postedRequests[2]?.body.reconciliation).toEqual({
@@ -731,8 +732,9 @@ describe("Spec 0044: Canonical Anti-Burst Two-Phase Drip Vendor Sync Runner", ()
     expect(stagedPush.autoPublish).toBe(false)
     expect(stagedPush.reconciliationAttached).toBe(false)
     const stagedReq = postedRequests[3]!
-    expect(stagedReq.url).toContain("autoPublish=false")
-    expect(stagedReq.headers["x-auto-publish"]).toBe("0")
+    // Spec 0068 AC-4: stageOnly uses per-vertical x-auto-publish-{packages,tickets}: "0" headers without query string
+    expect(stagedReq.headers["x-auto-publish-packages"]).toBe("0")
+    expect(stagedReq.headers["x-auto-publish-tickets"]).toBe("0")
     expect(stagedReq.body.reconciliation).toBeUndefined()
 
     // Stop immediately without retries on HTTP 429

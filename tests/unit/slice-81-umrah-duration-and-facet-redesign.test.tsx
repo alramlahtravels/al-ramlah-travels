@@ -612,7 +612,7 @@ describe("Slice 81 (Spec 0061): National & City Umrah Duration and Facet Spokes 
   it("honors lockedDurations in UmrahFlightBoard source and SSR output (covers: AC-2)", () => {
     const boardSource = readWebFile(
       "components/public/umrah/umrah-flight-board.tsx"
-    )
+    ).replace(/\r\n/g, "\n")
     expect(boardSource).toContain("lockedDurations?: ReadonlyArray<number>")
     expect(boardSource).toContain(
       "if (!hasLockedDurations && filters.durations.length > 0)"

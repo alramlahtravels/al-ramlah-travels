@@ -1301,9 +1301,9 @@ describe("Spec 0048 Phase 3 Storefront UX, Hotel Maps/Galleries, Cross-Vendor De
     expect(board.flights).toHaveLength(1)
 
     const card = board.flights[0]!
-    // Spec 0066 (AC-1): normalized 8-segment canonicalFlightKey omits durationDays (`EC-072`)
+    // Spec 0068 (AC-2): normalized 9-segment canonicalFlightKey appends colon-free stop token
     expect(card.canonicalFlightKey).toBe(
-      "LHE:JED:2027-01-15:2027-01-30:SV:SV701:SV702:with_flight"
+      "LHE:JED:2027-01-15:2027-01-30:SV:SV701:SV702:with_flight:0S"
     )
     expect(card.contributingPackageIds).toHaveLength(3)
     expect(card.contributingPackageIds).toEqual(
@@ -2515,7 +2515,9 @@ describe("Spec 0048 Phase 3 Storefront UX, Hotel Maps/Galleries, Cross-Vendor De
     expect(inboxHtml).toContain("Auto-Publish New Items")
     expect(inboxHtml).toContain("Overwrite custom package markups")
     expect(inboxHtml).toContain("Staged Review Queue")
-    expect(inboxHtml).toContain("Jinnah Travels Commission Deduction (PKR)")
+    // Spec 0068 (AC-1, AC-2): only commission-supporting vendors (UpSky) render the commission deduction input; Jinnah is public_retail (supportsCommissionDeduction=false)
+    expect(inboxHtml).toContain("UpSky Commission Deduction (PKR)")
+    expect(inboxHtml).not.toContain("Jinnah Travels Commission Deduction (PKR)")
   })
 
   // ---------------------------------------------------------------------------
@@ -2639,10 +2641,10 @@ describe("Spec 0048 Phase 3 Storefront UX, Hotel Maps/Galleries, Cross-Vendor De
 
     const board = await queryPublicUmrahFlightBoard()
     expect(board.totalAllFlights).toBe(2)
-    // Spec 0066 (AC-1): normalized 8-segment canonicalFlightKey omits durationDays
+    // Spec 0068 (AC-2): normalized 9-segment canonicalFlightKey appends colon-free stop token
     expect(board.flights.map((f) => f.canonicalFlightKey).sort()).toEqual([
-      "LHE:JED:2027-01-06:2027-01-26:SV:SV735:SV734:with_flight",
-      "LHE:JED:2027-01-06:2027-01-26:SV:SV735:SV738:with_flight",
+      "LHE:JED:2027-01-06:2027-01-26:SV:SV735:SV734:with_flight:0S",
+      "LHE:JED:2027-01-06:2027-01-26:SV:SV735:SV738:with_flight:0S",
     ])
   })
 

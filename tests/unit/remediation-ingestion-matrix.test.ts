@@ -474,8 +474,15 @@ describe("Wave 2 Remediation: Ingestion & Flight Matrix (E-001, E-010, E-013, E-
           vendorExternalRef: "saer-auto-fg",
           flightGroupKey: "SV-741-LHE-2027-02-12",
         }),
+        makePackageFixture({
+          vendorExternalRef: "saer-brand-new-stage-fg",
+          flightGroupKey: "SV-743-LHE-2027-02-19",
+        }),
       ],
-      tickets: [makeTicketFixture({ vendorExternalRef: "saer-tkt-live-1" })],
+      tickets: [
+        makeTicketFixture({ vendorExternalRef: "saer-tkt-live-1" }),
+        makeTicketFixture({ vendorExternalRef: "saer-tkt-brand-new-stage-1" }),
+      ],
       reconciliation: {
         activePackageRefs: ["saer-curated-fg"],
         activeTicketRefs: [],
@@ -489,7 +496,9 @@ describe("Wave 2 Remediation: Ingestion & Flight Matrix (E-001, E-010, E-013, E-
       { autoPublish: false }
     )
 
-    expect(stageSummary.stagedPackages).toBe(2)
+    // Spec 0068 (BUG-6 / E-001): --stage-only preserves already-published sync links without mutating live tables,
+    // and stages brand-new unpublished packages/tickets.
+    expect(stageSummary.stagedPackages).toBe(1)
     expect(stageSummary.stagedTickets).toBe(1)
     expect(stageSummary.autoPublishedPackages).toBe(0)
     expect(stageSummary.autoUpdatedPackages).toBe(0)
@@ -506,10 +515,22 @@ describe("Wave 2 Remediation: Ingestion & Flight Matrix (E-001, E-010, E-013, E-
     expect(stageOnlyDb.ticketInserts).toHaveLength(0)
     expect(stageOnlyDb.ticketUpdates).toHaveLength(0)
     expect(stageOnlyDb.hotelInserts).toHaveLength(0)
-    expect(stageOnlyDb.syncUpserts).toHaveLength(3)
-    expect(stageOnlyDb.syncUpserts.every((r) => r.status === "staged")).toBe(
-      true
-    )
+    expect(stageOnlyDb.syncUpserts).toHaveLength(5)
+    expect(
+      stageOnlyDb.syncUpserts.find(
+        (r) => r.vendorExternalRef === "saer-brand-new-stage-fg"
+      )?.status
+    ).toBe("staged")
+    expect(
+      stageOnlyDb.syncUpserts.find(
+        (r) => r.vendorExternalRef === "saer-tkt-brand-new-stage-1"
+      )?.status
+    ).toBe("staged")
+    expect(
+      stageOnlyDb.syncUpserts.find(
+        (r) => r.vendorExternalRef === "saer-curated-fg"
+      )?.status
+    ).toBe("published")
     // Live matrix cache MUST remain untouched when no live inventory was mutated
     expect(g.__alRamlahFlightMatrixCache).toBe(sentinelCache)
 
@@ -645,64 +666,80 @@ describe("Wave 2 Remediation: Ingestion & Flight Matrix (E-001, E-010, E-013, E-
       { autoPublish: true }
     )
 
-    // Spec 0065 (E-111 symmetry): already-published resold TFC-UpSky packages preserve published links until cutover, while brand-new resold packages stage
-    expect(tfcResoldSummary.stagedPackages).toBe(1)
-    expect(tfcResoldSummary.autoPublishedPackages).toBe(1)
-    expect(tfcResoldSummary.autoUpdatedPackages).toBe(0)
-    // Spec 0062 AC-3 (E-111): already-published resold TFC-UpSky tickets stay published & update in place, while brand-new ones stage
-    expect(tfcResoldSummary.stagedTickets).toBe(1)
+    // Spec 0068 (AC-2, E-111): resold TFC-UpSky packages & tickets publish with visibilityMode='backup_standby' for read-time failover when direct UpSky sells out
+    expect(tfcResoldSummary.stagedPackages).toBe(0)
+    expect(tfcResoldSummary.autoPublishedPackages).toBe(2)
+    expect(tfcResoldSummary.autoUpdatedPackages).toBe(1)
+    expect(tfcResoldSummary.stagedTickets).toBe(0)
+    expect(tfcResoldSummary.autoPublishedTickets).toBe(1)
     expect(tfcResoldSummary.autoUpdatedTickets).toBe(1)
-    expect(resoldDb.packageUpdates).toHaveLength(0)
-    expect(resoldDb.departureUpdates).toHaveLength(0)
+    expect(resoldDb.packageUpdates).toHaveLength(1)
+    expect(resoldDb.packageUpdates[0]?.visibilityMode).toBe("backup_standby")
     expect(resoldDb.ticketUpdates).toHaveLength(1)
     const preservedResoldPkgRow = resoldDb.syncUpserts.find(
       (r) => r.vendorExternalRef === "tfc:resold-upsky-pkg"
     )
     expect(preservedResoldPkgRow?.status).toBe("published")
     expect(preservedResoldPkgRow?.publishedPackageId).toBe("gp-tfc-resold-1")
-    const stagedNewResoldPkgRow = resoldDb.syncUpserts.find(
+    const standbyNewResoldPkgRow = resoldDb.syncUpserts.find(
       (r) => r.vendorExternalRef === "tfc:resold-upsky-brand-new-pkg"
     )
-    expect(stagedNewResoldPkgRow?.status).toBe("staged")
-    expect(stagedNewResoldPkgRow?.publishedPackageId).toBeNull()
+    expect(standbyNewResoldPkgRow?.status).toBe("published")
+    expect(standbyNewResoldPkgRow?.publishedPackageId).toEqual(expect.any(String))
+    const insertedResoldPkg = resoldDb.packageInserts.find(
+      (p) => p.vendorExternalRef === "tfc:resold-upsky-brand-new-pkg"
+    )
+    expect(insertedResoldPkg?.visibilityMode).toBe("backup_standby")
+    const insertedNativePkg = resoldDb.packageInserts.find(
+      (p) => p.vendorExternalRef === "tfc:native-pkg"
+    )
+    expect(insertedNativePkg?.visibilityMode).toBe("live")
     const approvedResoldTktRow = resoldDb.syncUpserts.find(
       (r) => r.vendorExternalRef === "tfc:resold-upsky-tkt"
     )
     expect(approvedResoldTktRow?.status).toBe("published")
     expect(approvedResoldTktRow?.publishedTicketId).toBe("gt-tfc-resold-1")
-    const stagedNewResoldTktRow = resoldDb.syncUpserts.find(
+    const standbyNewResoldTktRow = resoldDb.syncUpserts.find(
       (r) => r.vendorExternalRef === "tfc:resold-upsky-brand-new-tkt"
     )
-    expect(stagedNewResoldTktRow?.status).toBe("staged")
-    expect(stagedNewResoldTktRow?.publishedTicketId).toBeNull()
+    expect(standbyNewResoldTktRow?.status).toBe("published")
+    expect(standbyNewResoldTktRow?.publishedTicketId).toEqual(expect.any(String))
   })
 
-  it("E-010: dynamically applies live supplier commissionDeductionPkr delta across #1..#512 matrix options on UpSky & Jinnah (never SAER/TFC) in both board and single-package hydration", async () => {
-    // 1. Pure helper checks
+  it("E-010: dynamically applies live supplier commissionDeductionPkr delta across #1..#512 matrix options on UpSky commission packages (never non-commission/Jinnah/SAER/TFC) in both board and single-package hydration", async () => {
+    // 1. Pure helper checks (Spec 0068 BUG-8: strictly upstreamSource === "commission" on commission-supporting vendors)
     expect(
       computeMatrixOptionCommissionDeltaPkr(
         { vendorAdapter: "upsky_mcp", slug: "upsky", commissionDeductionPkr: 30_000 },
-        { commissionNormalizedPkr: 22_000 }
+        { upstreamSource: "commission", commissionNormalizedPkr: 22_000 }
       )
     ).toBe(8_000)
     expect(
       computeMatrixOptionCommissionDeltaPkr(
         { vendorAdapter: "upsky_mcp", slug: "upsky", commissionDeductionPkr: 10_000 },
-        { commissionNormalizedPkr: 22_000 }
+        { upstreamSource: "commission", commissionNormalizedPkr: 22_000 }
       )
     ).toBe(-12_000)
+    // Non-commission UpSky packages MUST return 0 delta (BUG-8)
+    expect(
+      computeMatrixOptionCommissionDeltaPkr(
+        { vendorAdapter: "upsky_mcp", slug: "upsky", commissionDeductionPkr: 30_000 },
+        { upstreamSource: null, commissionNormalizedPkr: 0 }
+      )
+    ).toBe(0)
+    // Jinnah (supportsCommissionDeduction=false in VENDOR_REGISTRY) MUST return 0
     expect(
       computeMatrixOptionCommissionDeltaPkr(
         { vendorAdapter: "jinnah_mcp", slug: "jinnah", commissionDeductionPkr: 12_000 },
-        { commissionNormalizedPkr: 0 }
+        { upstreamSource: "commission", commissionNormalizedPkr: 0 }
       )
-    ).toBe(12_000)
+    ).toBe(0)
     expect(
       computeMatrixOptionCommissionDeltaPkr(
         { vendorAdapter: "jinnah_mcp", slug: "jinnah", commissionDeductionPkr: 15_000 },
         { portalMeta: { priceBasis: "public_retail", commissionAppliedPkr: 5_000 } }
       )
-    ).toBe(10_000)
+    ).toBe(0)
     expect(
       computeMatrixOptionCommissionDeltaPkr(
         { vendorAdapter: "jinnah_mcp", slug: "jinnah", commissionDeductionPkr: 15_000 },
@@ -739,6 +776,7 @@ describe("Wave 2 Remediation: Ingestion & Flight Matrix (E-001, E-010, E-013, E-
       ...compactVendorPackagePayloadForStorage(
         makePackageFixture({
           vendorExternalRef: "upk:fg:1",
+          upstreamSource: "commission",
           hotelOptions: [
             {
               optionRef: "upk-opt-1",

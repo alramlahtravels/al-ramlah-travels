@@ -1,5 +1,11 @@
 import { z } from "zod"
 import {
+  mapSyncStayLegToStayLeg,
+  vendorSyncRunWarningsJsonSchema,
+  type StayLeg,
+  type VendorSyncRunWarningsJson,
+} from "../../db/schema/jsonb-parsers"
+import {
   getPktTodayIso,
   isValidIsoCalendarDate,
   parseIsoCalendarDateUtc,
@@ -8,6 +14,12 @@ import {
   QA_PLACEHOLDER_HOTEL_REGEX,
   isQaPlaceholderHotelName,
 } from "../domain/hotel-canonical"
+import {
+  CANONICAL_RUNNER_VENDOR_KEYS,
+  CANONICAL_VENDOR_KEYS,
+  type CanonicalRunnerVendorKey,
+  type CanonicalVendorKey,
+} from "../domain/vendor-registry"
 import { groupTicketSchema, type GroupTicketInput } from "./catalog"
 
 export {
@@ -15,8 +27,55 @@ export {
   type GroupTicketInput,
   QA_PLACEHOLDER_HOTEL_REGEX,
   isQaPlaceholderHotelName,
+  mapSyncStayLegToStayLeg,
+  type StayLeg,
+  vendorSyncRunWarningsJsonSchema,
+  type VendorSyncRunWarningsJson,
 }
 export const MAX_QUARANTINE_REASON_LEN = 300
+
+export const VENDOR_SYNC_SCHEMA_VERSIONS = [
+  "al-ramlah-vendor-sync/v2",
+  "al-ramlah-vendor-sync/v2.1",
+] as const
+
+export type VendorSyncSchemaVersion =
+  (typeof VENDOR_SYNC_SCHEMA_VERSIONS)[number]
+
+export const vendorSyncSchemaVersionSchema = z.enum(VENDOR_SYNC_SCHEMA_VERSIONS)
+
+export const VENDOR_FAILURE_KINDS = [
+  "auth_expired",
+  "totp_required",
+  "waf_cooldown",
+  "transient_reload",
+  "rpc_timeout",
+  "partial_chunk_failure",
+  "discount_canary",
+  "drop_breaker",
+  "unknown",
+] as const
+
+export type VendorFailureKind = (typeof VENDOR_FAILURE_KINDS)[number]
+
+export const vendorFailureKindSchema = z.enum(VENDOR_FAILURE_KINDS)
+
+const PAYLOAD_VENDOR_TUPLE = CANONICAL_VENDOR_KEYS as unknown as [
+  CanonicalVendorKey,
+  ...CanonicalVendorKey[],
+]
+
+type RunOrPayloadVendorKey = CanonicalVendorKey | CanonicalRunnerVendorKey
+
+const RUN_OR_PAYLOAD_VENDOR_TUPLE = Array.from(
+  new Set<RunOrPayloadVendorKey>([
+    ...CANONICAL_VENDOR_KEYS,
+    ...CANONICAL_RUNNER_VENDOR_KEYS,
+  ])
+) as [RunOrPayloadVendorKey, ...RunOrPayloadVendorKey[]]
+
+export const vendorPayloadKeySchema = z.enum(PAYLOAD_VENDOR_TUPLE)
+export const vendorRunOrPayloadKeySchema = z.enum(RUN_OR_PAYLOAD_VENDOR_TUPLE)
 
 const MS_PER_UTC_DAY = 86_400_000
 const BEARER_SECRET_SCRUB_RE = /\bBearer\s+[^\s"',}&]+/gi
@@ -63,9 +122,17 @@ export interface PackageQuarantineCandidate {
   madinahHotel?: { name?: string | null } | null
   makkahHotelName?: string | null
   madinahHotelName?: string | null
+  stays?: ReadonlyArray<{
+    hotelName?: string | null
+    name?: string | null
+  }> | null
   hotelOptions?: ReadonlyArray<{
     makkahHotel?: { name?: string | null } | null
     madinahHotel?: { name?: string | null } | null
+    stays?: ReadonlyArray<{
+      hotelName?: string | null
+      name?: string | null
+    }> | null
   }> | null
   multiHotelOptions?: ReadonlyArray<{
     makkahHotelName?: string | null
@@ -127,7 +194,8 @@ export function evaluatePackageQuarantineReason(
           ? pkg.durationNights
           : null
       const stayNightsSum =
-        (typeof pkg.makkahNights === "number" && Number.isFinite(pkg.makkahNights)
+        (typeof pkg.makkahNights === "number" &&
+        Number.isFinite(pkg.makkahNights)
           ? Math.max(0, pkg.makkahNights)
           : 0) +
         (typeof pkg.madinahNights === "number" &&
@@ -164,6 +232,7 @@ export function evaluatePackageQuarantineReason(
     pkg.madinahHotel?.name,
     pkg.makkahHotelName,
     pkg.madinahHotelName,
+    ...(pkg.stays ?? []).map((s) => s.hotelName ?? s.name),
   ]
   for (const name of hotelNamesToCheck) {
     if (isQaPlaceholderHotelName(name)) {
@@ -182,6 +251,14 @@ export function evaluatePackageQuarantineReason(
       return sanitizeQuarantineReason(
         `QA placeholder hotel name rejected in hotelOptions ("${opt.madinahHotel!.name!.trim().slice(0, 80)}").`
       )
+    }
+    for (const stay of opt.stays ?? []) {
+      const stayName = stay.hotelName ?? stay.name
+      if (isQaPlaceholderHotelName(stayName)) {
+        return sanitizeQuarantineReason(
+          `QA placeholder hotel name rejected in hotelOptions stays ("${stayName!.trim().slice(0, 80)}").`
+        )
+      }
     }
   }
   for (const opt of pkg.multiHotelOptions ?? []) {
@@ -248,12 +325,40 @@ const isoCalendarDateSchema = z
     "Must be a real Gregorian calendar date (YYYY-MM-DD)"
   )
 
+const iataAirportCodeSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(
+    /^[A-Z]{3}$/,
+    "Airport code must be a 3-letter IATA code (e.g. LHE, JED, MED)"
+  )
+
+const nullableIataAirportCodeSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .transform((v) => (v === "" ? null : v))
+  .nullable()
+  .refine(
+    (v) => v === null || /^[A-Z]{3}$/.test(v),
+    "Airport code must be a 3-letter IATA code (e.g. JED, MED, DXB)"
+  )
+
 const nullableNonNegativeNetPkrSchema = z
   .number()
   .finite()
   .min(0)
   .max(500_000_000)
   .nullable()
+
+const vendorSyncDistanceMetersSchema = z
+  .number()
+  .int()
+  .min(0)
+  .max(50_000)
+  .nullable()
+  .transform((v) => (v !== null && v < 50 ? null : v))
 
 const nullableAirlineCodeSchema = z
   .string()
@@ -266,21 +371,162 @@ const nullableAirlineCodeSchema = z
     "Airline code must be 2–3 alphanumeric IATA/ICAO characters"
   )
 
+const nullableHhMmTimeSchema = z
+  .string()
+  .trim()
+  .transform((v) => (v === "" ? null : v))
+  .nullable()
+  .refine(
+    (v) => v === null || /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(v),
+    "Time must be 24-hour HH:MM"
+  )
+
+const upstreamRefsRecordSchema = z.record(
+  z.string().trim().min(1).max(64),
+  z.string().trim().max(1024)
+)
+
+const hotelMealPlanInputSchema = z.string().trim().max(64)
+
+export const alRamlahVendorSyncAuthHealthV2_1Schema = z.object({
+  authenticated: z.boolean(),
+  authMode: z.enum([
+    "none",
+    "session_cookie",
+    "bearer_jwt",
+    "totp_seed",
+    "totp_manual_24h",
+    "cdp_session",
+  ]),
+  sessionExpiresAtIso: z.string().trim().min(1).nullable().optional().default(null),
+  requiresOperatorLogin: z.boolean().optional().default(false),
+  cooldownActive: z.boolean().optional().default(false),
+  cooldownUntilIso: z.string().trim().min(1).nullable().optional().default(null),
+  reason: z.string().trim().max(500).nullable().optional().default(null),
+})
+
+export const alRamlahVendorSyncPricingModelV2_1Schema = z.object({
+  priceBasis: z.enum(["b2b_net", "commission_gross", "public_retail"]),
+  supportsCommissionDeduction: z.boolean().optional().default(false),
+  commissionAppliedPkr: z.number().finite().min(0).max(500_000).optional().default(0),
+  portalMarkupDetectedPkr: z.number().finite().nullable().optional().default(null),
+  portalMarkupStrippedPkr: z.number().finite().nullable().optional().default(null),
+  preDeductedDiscountPkr: z.number().finite().nullable().optional().default(null),
+})
+
+export const alRamlahVendorSyncFulfillmentPolicyV2_1Schema = z.object({
+  supplierTier: z.enum(["direct", "consolidator", "reseller"]),
+  seatFulfillmentMode: z.enum([
+    "held_allotment",
+    "prepaid_unheld",
+    "on_request",
+  ]),
+  holdTtlMinutes: z
+    .number()
+    .int()
+    .min(0)
+    .max(43_200)
+    .nullable()
+    .optional()
+    .default(null),
+  bankSettlementReady: z.boolean().optional().default(true),
+  warnings: z.array(z.string().trim().min(1).max(300)).max(50).optional().default([]),
+})
+
+export const alRamlahVendorSyncDiscountCanaryV2_1Schema = z.object({
+  checked: z.boolean(),
+  checkedAtIso: z.string().trim().min(1).nullable().optional().default(null),
+  discountGroupId: z.string().trim().max(120).nullable().optional().default(null),
+  expectedPackageDiscountPkr: z
+    .number()
+    .finite()
+    .nullable()
+    .optional()
+    .default(null),
+  observedPackageDiscountPkr: z
+    .number()
+    .finite()
+    .nullable()
+    .optional()
+    .default(null),
+  expectedTicketDiscountPkr: z
+    .number()
+    .finite()
+    .nullable()
+    .optional()
+    .default(null),
+  observedTicketDiscountPkr: z
+    .number()
+    .finite()
+    .nullable()
+    .optional()
+    .default(null),
+  observedRoePkrPerSar: z
+    .number()
+    .finite()
+    .positive()
+    .max(10_000)
+    .nullable()
+    .optional()
+    .default(null),
+  drifted: z.boolean().optional().default(false),
+  note: z.string().trim().max(500).nullable().optional().default(null),
+})
+
+export const alRamlahVendorSyncFlightSegmentV2_1Schema = z.object({
+  leg: z.number().int().min(1).max(6),
+  carrierIata: nullableAirlineCodeSchema.optional().default(null),
+  flightNumber: z.string().trim().min(1).max(32),
+  originCode: iataAirportCodeSchema,
+  destinationCode: iataAirportCodeSchema,
+  departureDate: isoCalendarDateSchema,
+  departureTime: nullableHhMmTimeSchema.optional().default(null),
+  arrivalDate: isoCalendarDateSchema.nullable().optional().default(null),
+  arrivalTime: nullableHhMmTimeSchema.optional().default(null),
+  arrivesNextDay: z.boolean().optional().default(false),
+  equipment: z.string().trim().max(64).nullable().optional().default(null),
+})
+
+export const alRamlahVendorSyncRoomOccupancyRulesV2_1Schema = z.object({
+  doubleMultiple: z.number().int().min(1).max(20).default(1),
+  tripleMultiple: z.number().int().min(1).max(20).default(1),
+  quadMultiple: z.number().int().min(1).max(20).default(1),
+  quintMultiple: z.number().int().min(1).max(20).default(1),
+})
+
+export const alRamlahVendorSyncQuarantinedItemV2_1Schema = z.object({
+  itemKind: z.enum(["umrah_package", "group_ticket", "catalog_rate"]),
+  vendorExternalRef: z.string().trim().min(1).max(160),
+  reason: z.string().trim().min(1).max(300),
+})
+
+export const alRamlahVendorSyncReconciliationPaginationV2_1Schema = z.object({
+  page: z.number().int().min(1),
+  pageSize: z.number().int().min(1).max(10_000),
+  totalPages: z.number().int().min(1).nullable().optional(),
+  paginationReliable: z.boolean().optional(),
+  total: z.number().int().min(0).nullable().optional(),
+})
+
 export const alRamlahVendorSyncStayLegV2Schema = z.object({
   leg: z.number().int().min(1).max(10),
   city: z.enum(["makkah", "madinah"]),
   hotelName: z.string().trim().min(1).max(160),
+  vendorHotelRef: z.string().trim().max(160).nullable().optional(),
   stars: z.number().finite().min(0).max(7).nullable().optional(),
-  distanceMeters: z.number().int().min(0).max(50_000).nullable().optional(),
+  distanceMeters: vendorSyncDistanceMetersSchema.optional(),
   isShuttle: z.boolean().optional(),
   orSimilar: z.boolean().optional(),
   nights: z.number().int().min(0).max(90),
+  checkInDate: isoCalendarDateSchema.nullable().optional(),
+  checkOutDate: isoCalendarDateSchema.nullable().optional(),
+  mealPlan: hotelMealPlanInputSchema.nullable().optional(),
 })
 
 export const alRamlahVendorSyncHotelV2Schema = z.object({
   name: z.string().trim().min(1).max(160),
   stars: z.number().finite().min(0).max(7).nullable(),
-  distanceMeters: z.number().int().min(0).max(50_000).nullable(),
+  distanceMeters: vendorSyncDistanceMetersSchema,
   isShuttle: z.boolean(),
   road: z.string().trim().max(160).nullable().optional().default(null),
   orSimilar: z.boolean().optional(),
@@ -298,6 +544,9 @@ export const alRamlahVendorSyncHotelOptionV2Schema = z.object({
   makkahHotel: alRamlahVendorSyncHotelV2Schema,
   madinahHotel: alRamlahVendorSyncHotelV2Schema.nullable(),
   stays: z.array(alRamlahVendorSyncStayLegV2Schema).max(10).optional(),
+  hotelMealPlan: hotelMealPlanInputSchema.nullable().optional(),
+  roomOccupancyRules: alRamlahVendorSyncRoomOccupancyRulesV2_1Schema.optional(),
+  upstreamRefs: upstreamRefsRecordSchema.optional(),
   trueNetPkr: z.object({
     sharing: nullableNonNegativeNetPkrSchema,
     quint: nullableNonNegativeNetPkrSchema,
@@ -310,50 +559,90 @@ export const alRamlahVendorSyncHotelOptionV2Schema = z.object({
 })
 
 export const alRamlahVendorSyncOutboundFlightV2Schema = z.object({
-  flightNumber: z.string().trim().min(1).max(32),
+  flightNumber: z.string().trim().min(1).max(64),
   departureDate: isoCalendarDateSchema,
   departureTime: z.string().trim().max(32).nullable(),
   arrivalTime: z.string().trim().max(32).nullable(),
   arrivesNextDay: z.boolean().optional(),
   baggage: z.string().trim().max(160).nullable(),
-  mealIncluded: z
-    .boolean()
-    .nullable()
-    .transform((v) => Boolean(v)),
+  baggageKg: z.number().int().min(0).max(200).nullable().optional(),
+  mealIncluded: z.boolean().nullable().optional().default(null),
   isDirect: z.boolean(),
+  stops: z.number().int().min(0).max(3).optional(),
+  viaAirportCode: nullableIataAirportCodeSchema.optional(),
+  segments: z
+    .array(alRamlahVendorSyncFlightSegmentV2_1Schema)
+    .max(6)
+    .optional(),
 })
 
 export const alRamlahVendorSyncReturnFlightV2Schema = z.object({
-  flightNumber: z.string().trim().min(1).max(32),
+  flightNumber: z.string().trim().min(1).max(64),
   departureDate: isoCalendarDateSchema,
   departureTime: z.string().trim().max(32).nullable(),
   arrivalTime: z.string().trim().max(32).nullable(),
   arrivesNextDay: z.boolean().optional(),
   baggage: z.string().trim().max(160).nullable(),
+  baggageKg: z.number().int().min(0).max(200).nullable().optional(),
+  isDirect: z.boolean().optional(),
+  stops: z.number().int().min(0).max(3).optional(),
+  viaAirportCode: nullableIataAirportCodeSchema.optional(),
+  segments: z
+    .array(alRamlahVendorSyncFlightSegmentV2_1Schema)
+    .max(6)
+    .optional(),
 })
 
 export const alRamlahVendorSyncPackageV2Schema = z
   .object({
     vendorExternalRef: z.string().trim().min(1).max(160),
     flightGroupKey: z.string().trim().min(1).max(160),
-    upstreamSource: z.string().trim().max(64).nullable().optional().default(null),
+    upstreamSource: z
+      .string()
+      .trim()
+      .max(64)
+      .nullable()
+      .optional()
+      .default(null),
+    upstreamRefs: upstreamRefsRecordSchema.optional(),
     packageMode: z.enum(["with_flight", "land_only"]),
+    isLandOnly: z.boolean().optional(),
+    citySequence: z
+      .enum([
+        "makkah_madinah",
+        "madinah_makkah",
+        "makkah_madinah_makkah",
+        "madinah_makkah_madinah",
+        "makkah_only",
+        "madinah_only",
+      ])
+      .nullable()
+      .optional(),
     title: z.string().trim().min(1).max(240),
     durationDays: z.number().int().min(0).max(120),
     makkahNights: z.number().int().min(0).max(90),
     madinahNights: z.number().int().min(0).max(90),
-    gatewayCode: z.string().trim().min(2).max(8).toUpperCase(),
-    arrivalAirportCode: z.string().trim().min(2).max(8).toUpperCase(),
-    returnAirportCode: z.string().trim().max(8).toUpperCase().nullable(),
+    gatewayCode: iataAirportCodeSchema,
+    arrivalAirportCode: iataAirportCodeSchema,
+    returnAirportCode: nullableIataAirportCodeSchema,
     sectorSummary: z.string().trim().max(120),
     airlineName: z.string().trim().min(1).max(120),
     airlineIataCode: nullableAirlineCodeSchema,
     outboundFlight: alRamlahVendorSyncOutboundFlightV2Schema.nullable(),
     returnFlight: alRamlahVendorSyncReturnFlightV2Schema.nullable(),
+    isDirect: z.boolean().optional(),
+    stops: z.number().int().min(0).max(3).optional(),
+    viaAirportCode: nullableIataAirportCodeSchema.optional(),
     seatsAvailable: z.number().int().min(0).max(2000),
+    seatsPlus: z.boolean().optional(),
+    seatsEstimated: z.boolean().optional(),
     makkahHotel: alRamlahVendorSyncHotelV2Schema,
     madinahHotel: alRamlahVendorSyncHotelV2Schema.nullable(),
     stays: z.array(alRamlahVendorSyncStayLegV2Schema).max(10).optional(),
+    hotelMealPlan: hotelMealPlanInputSchema.nullable().optional(),
+    inFlightMealIncluded: z.boolean().nullable().optional(),
+    roomOccupancyRules:
+      alRamlahVendorSyncRoomOccupancyRulesV2_1Schema.optional(),
     includesVisa: z.boolean(),
     includesTransport: z.boolean(),
     includesZiyarat: z.boolean(),
@@ -399,6 +688,7 @@ export const alRamlahVendorSyncTicketV2Schema = z
       .nullable()
       .optional()
       .default(null),
+    upstreamRefs: upstreamRefsRecordSchema.optional(),
     category: z.enum([
       "umrah",
       "ksa_one_way",
@@ -407,20 +697,41 @@ export const alRamlahVendorSyncTicketV2Schema = z
       "uk_other",
     ]),
     isRoundTrip: z.boolean(),
-    originCode: z.string().trim().min(2).max(8).toUpperCase(),
-    destinationCode: z.string().trim().min(2).max(8).toUpperCase(),
+    originCode: iataAirportCodeSchema,
+    destinationCode: iataAirportCodeSchema,
     sector: z.string().trim().min(3).max(64),
     airlineName: z.string().trim().min(1).max(120),
     airlineIataCode: nullableAirlineCodeSchema,
-    outboundFlightNumber: z.string().trim().min(1).max(32),
+    outboundFlightNumber: z.string().trim().min(1).max(64),
     outboundDate: isoCalendarDateSchema,
     outboundTime: z.string().trim().max(16).nullable(),
-    returnFlightNumber: z.string().trim().max(32).nullable(),
+    outboundArrivesNextDay: z.boolean().optional(),
+    returnFlightNumber: z.string().trim().max(64).nullable(),
     returnDate: isoCalendarDateSchema.nullable(),
     returnTime: z.string().trim().max(16).nullable(),
+    returnArrivesNextDay: z.boolean().optional(),
+    isDirect: z.boolean().optional(),
+    stops: z.number().int().min(0).max(3).optional(),
+    viaAirportCode: nullableIataAirportCodeSchema.optional(),
+    outboundSegments: z
+      .array(alRamlahVendorSyncFlightSegmentV2_1Schema)
+      .max(6)
+      .optional(),
+    returnSegments: z
+      .array(alRamlahVendorSyncFlightSegmentV2_1Schema)
+      .max(6)
+      .optional(),
     baggage: z.string().trim().max(160).nullable(),
-    mealIncluded: z.boolean(),
+    outboundBaggageKg: z.number().int().min(0).max(200).nullable().optional(),
+    returnBaggageKg: z.number().int().min(0).max(200).nullable().optional(),
+    mealIncluded: z.boolean().nullable().optional().default(null),
     seatsAvailable: z.number().int().min(0).max(2000),
+    seatsPlus: z.boolean().optional(),
+    seatsEstimated: z.boolean().optional(),
+    adultOnly: z.boolean().optional(),
+    allowsChildren: z.boolean().optional(),
+    allowsInfants: z.boolean().optional(),
+    infantPolicy: z.enum(["priced", "on_call", "not_allowed"]).optional(),
     trueNetPkr: z.object({
       adult: z.number().finite().positive().max(500_000_000),
       child: nullableNonNegativeNetPkrSchema,
@@ -428,7 +739,10 @@ export const alRamlahVendorSyncTicketV2Schema = z
     }),
   })
   .superRefine((data, ctx) => {
-    if (data.isRoundTrip && (!data.returnDate || data.returnDate.trim() === "")) {
+    if (
+      data.isRoundTrip &&
+      (!data.returnDate || data.returnDate.trim() === "")
+    ) {
       ctx.addIssue({
         code: "custom",
         path: ["returnDate"],
@@ -444,6 +758,88 @@ export const alRamlahVendorSyncTicketV2Schema = z
     }
   })
 
+const nightlyRatesSarSchema = z.object({
+  sharing: nullableNonNegativeNetPkrSchema.optional(),
+  quint: nullableNonNegativeNetPkrSchema.optional(),
+  quad: nullableNonNegativeNetPkrSchema.optional(),
+  triple: nullableNonNegativeNetPkrSchema.optional(),
+  double: nullableNonNegativeNetPkrSchema.optional(),
+  room: nullableNonNegativeNetPkrSchema.optional(),
+  hexa: nullableNonNegativeNetPkrSchema.optional(),
+})
+
+const calculatorCatalogVisaSchema = z
+  .object({
+    vendorVisaRef: z.string().trim().min(1).max(160),
+    title: z.string().trim().min(1).max(200),
+    includesTransport: z.boolean(),
+    currency: z.enum(["PKR", "SAR"]).optional(),
+    roePkrPerSar: z
+      .number()
+      .finite()
+      .positive()
+      .max(10_000)
+      .nullable()
+      .optional(),
+    validFrom: isoCalendarDateSchema.nullable().optional(),
+    validUntil: isoCalendarDateSchema.nullable().optional(),
+    adultNetPkr: z.number().finite().min(0).max(500_000_000).default(0),
+    childNetPkr: nullableNonNegativeNetPkrSchema.optional().default(null),
+    infantNetPkr: nullableNonNegativeNetPkrSchema.optional().default(null),
+    adultNetSar: nullableNonNegativeNetPkrSchema.optional(),
+    childNetSar: nullableNonNegativeNetPkrSchema.optional(),
+    infantNetSar: nullableNonNegativeNetPkrSchema.optional(),
+  })
+  .superRefine((data, ctx) => {
+    const hasPkr = data.adultNetPkr > 0
+    const hasSar =
+      data.currency === "SAR" &&
+      typeof data.adultNetSar === "number" &&
+      data.adultNetSar > 0
+    if (!hasPkr && !hasSar) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["adultNetPkr"],
+        message:
+          "Visa catalog entry must specify positive adultNetPkr or positive adultNetSar when currency is SAR",
+      })
+    }
+  })
+
+const calculatorCatalogTransportSchema = z
+  .object({
+    vendorTransportRef: z.string().trim().min(1).max(160),
+    vehicle: z.string().trim().min(1).max(160),
+    route: z.string().trim().min(1).max(240),
+    currency: z.enum(["PKR", "SAR"]).optional(),
+    roePkrPerSar: z
+      .number()
+      .finite()
+      .positive()
+      .max(10_000)
+      .nullable()
+      .optional(),
+    validFrom: isoCalendarDateSchema.nullable().optional(),
+    validUntil: isoCalendarDateSchema.nullable().optional(),
+    netPkr: z.number().finite().min(0).max(500_000_000).default(0),
+    netSar: nullableNonNegativeNetPkrSchema.optional(),
+  })
+  .superRefine((data, ctx) => {
+    const hasPkr = data.netPkr > 0
+    const hasSar =
+      data.currency === "SAR" &&
+      typeof data.netSar === "number" &&
+      data.netSar > 0
+    if (!hasPkr && !hasSar) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["netPkr"],
+        message:
+          "Transport catalog entry must specify positive netPkr or positive netSar when currency is SAR",
+      })
+    }
+  })
+
 export const alRamlahVendorSyncCalculatorCatalogV2Schema = z.object({
   hotels: z
     .array(
@@ -452,7 +848,7 @@ export const alRamlahVendorSyncCalculatorCatalogV2Schema = z.object({
         name: z.string().trim().min(1).max(160),
         city: z.enum(["makkah", "madinah"]),
         stars: z.number().finite().min(0).max(7).nullable(),
-        distanceMeters: z.number().int().min(0).max(50_000).nullable(),
+        distanceMeters: vendorSyncDistanceMetersSchema,
         isShuttle: z.boolean(),
         road: z.string().trim().max(160).nullable().optional().default(null),
         orSimilar: z.boolean().optional(),
@@ -460,36 +856,26 @@ export const alRamlahVendorSyncCalculatorCatalogV2Schema = z.object({
         latitude: z.number().finite().min(-90).max(90).nullable().optional(),
         longitude: z.number().finite().min(-180).max(180).nullable().optional(),
         images: z.array(z.string().trim().min(1).max(2048)).max(20).optional(),
+        currency: z.enum(["PKR", "SAR"]).optional(),
+        roePkrPerSar: z
+          .number()
+          .finite()
+          .positive()
+          .max(10_000)
+          .nullable()
+          .optional(),
+        validFrom: isoCalendarDateSchema.nullable().optional(),
+        validUntil: isoCalendarDateSchema.nullable().optional(),
+        mealPlan: z.string().trim().max(64).nullable().optional(),
+        nightlyRatesSar: nightlyRatesSarSchema.optional(),
         sharingNetNightlyPkr: nullableNonNegativeNetPkrSchema.optional(),
         privateRoomNetNightlyPkr: nullableNonNegativeNetPkrSchema.optional(),
       })
     )
     .max(1000)
     .optional(),
-  visas: z
-    .array(
-      z.object({
-        vendorVisaRef: z.string().trim().min(1).max(160),
-        title: z.string().trim().min(1).max(200),
-        includesTransport: z.boolean(),
-        adultNetPkr: z.number().finite().positive().max(500_000_000),
-        childNetPkr: nullableNonNegativeNetPkrSchema,
-        infantNetPkr: nullableNonNegativeNetPkrSchema,
-      })
-    )
-    .max(100)
-    .optional(),
-  transports: z
-    .array(
-      z.object({
-        vendorTransportRef: z.string().trim().min(1).max(160),
-        vehicle: z.string().trim().min(1).max(160),
-        route: z.string().trim().min(1).max(240),
-        netPkr: z.number().finite().positive().max(500_000_000),
-      })
-    )
-    .max(500)
-    .optional(),
+  visas: z.array(calculatorCatalogVisaSchema).max(100).optional(),
+  transports: z.array(calculatorCatalogTransportSchema).max(500).optional(),
 })
 
 export const alRamlahVendorSyncPortalMetaV2Schema = z.object({
@@ -516,33 +902,58 @@ export const alRamlahVendorSyncReconciliationV2Schema = z.object({
   reconcileWithFlight: z.boolean().optional(),
   reconcileLandOnly: z.boolean().optional(),
   reconcileTickets: z.boolean().optional(),
+  explicitEmptyPackageScope: z.boolean().optional(),
+  explicitEmptyTicketScope: z.boolean().optional(),
+  pagination: alRamlahVendorSyncReconciliationPaginationV2_1Schema.optional(),
 })
 
-export const alRamlahVendorSyncPayloadV2Schema = z.object({
-  schemaVersion: z.literal("al-ramlah-vendor-sync/v2"),
-  vendor: z.enum(["upsky", "saer", "tfctours", "jinnah", "rahimia"]),
+const sharedTopLevelV2_1Fields = {
+  schemaVersion: vendorSyncSchemaVersionSchema,
+  vendor: vendorPayloadKeySchema,
   exportedAtIso: z.string().trim().min(1),
+  authHealth: alRamlahVendorSyncAuthHealthV2_1Schema.optional(),
+  pricingModel: alRamlahVendorSyncPricingModelV2_1Schema.optional(),
+  fulfillmentPolicy: alRamlahVendorSyncFulfillmentPolicyV2_1Schema.optional(),
+  discountCanary: alRamlahVendorSyncDiscountCanaryV2_1Schema.optional(),
   portalMeta: alRamlahVendorSyncPortalMetaV2Schema.optional(),
-  packages: z.array(alRamlahVendorSyncPackageV2Schema).max(5000).default([]),
-  tickets: z.array(alRamlahVendorSyncTicketV2Schema).max(5000).default([]),
+  churnedExternalIds: z
+    .array(z.string().trim().min(1).max(160))
+    .max(10_000)
+    .optional(),
+  failedIds: z
+    .array(z.string().trim().min(1).max(160))
+    .max(10_000)
+    .optional(),
+  quarantineWarnings: z
+    .array(z.string().trim().min(1).max(300))
+    .max(50)
+    .optional(),
+  quarantinedItems: z
+    .array(alRamlahVendorSyncQuarantinedItemV2_1Schema)
+    .max(200)
+    .optional(),
   calculatorCatalog: alRamlahVendorSyncCalculatorCatalogV2Schema.optional(),
   reconciliation: alRamlahVendorSyncReconciliationV2Schema.optional(),
+}
+
+export const alRamlahVendorSyncPayloadV2Schema = z.object({
+  ...sharedTopLevelV2_1Fields,
+  packages: z.array(alRamlahVendorSyncPackageV2Schema).max(5000).default([]),
+  tickets: z.array(alRamlahVendorSyncTicketV2Schema).max(5000).default([]),
 })
 
+export const alRamlahVendorSyncPayloadV2_1Schema =
+  alRamlahVendorSyncPayloadV2Schema
+
 /**
- * Envelope-level schema (`Spec 0063` AC-3):
+ * Envelope-level schema (`Spec 0063` AC-3, upgraded for `Spec 0068` `v2` / `v2.1`):
  * Validates envelope fields strictly while leaving `packages` and `tickets` as `z.unknown()`
  * so a single corrupt row is quarantined per-item instead of aborting valid sibling rows.
  */
 export const vendorSyncEnvelopeSchema = z.object({
-  schemaVersion: z.literal("al-ramlah-vendor-sync/v2"),
-  vendor: z.enum(["upsky", "saer", "tfctours", "jinnah", "rahimia"]),
-  exportedAtIso: z.string().trim().min(1),
-  portalMeta: alRamlahVendorSyncPortalMetaV2Schema.optional(),
+  ...sharedTopLevelV2_1Fields,
   packages: z.array(z.unknown()).max(5000).default([]),
   tickets: z.array(z.unknown()).max(5000).default([]),
-  calculatorCatalog: alRamlahVendorSyncCalculatorCatalogV2Schema.optional(),
-  reconciliation: alRamlahVendorSyncReconciliationV2Schema.optional(),
 })
 
 export const vendorSyncPackageSchema = alRamlahVendorSyncPackageV2Schema
@@ -550,7 +961,7 @@ export const vendorSyncTicketSchema = alRamlahVendorSyncTicketV2Schema
 
 export const vendorSyncRunLogSchema = z.object({
   runId: z.string().trim().min(1).max(64),
-  vendor: z.enum(["upsky", "saer", "tfc", "jinnah", "rahimia"]),
+  vendor: vendorRunOrPayloadKeySchema,
   triggerKind: z.enum(["scheduled", "manual", "bootstrap", "publish_staged"]),
   phase: z.enum(["phase1_fast", "phase2_deep", "reconcile"]),
   status: z.enum([
@@ -574,15 +985,25 @@ export const vendorSyncRunLogSchema = z.object({
   dropRatioPrev: z.number().int().min(0).nullable().optional(),
   dropRatioCurr: z.number().int().min(0).nullable().optional(),
   errorSummary: z.string().max(2000).nullable().optional(),
+  failureKind: vendorFailureKindSchema.nullable().optional(),
+  warningsJson: vendorSyncRunWarningsJsonSchema.nullable().optional(),
   metricsJson: z.record(z.string(), z.unknown()).optional(),
 })
 
 export const publishStagedVendorSyncSchema = z.object({
-  vendor: z
-    .enum(["upsky", "saer", "tfc", "tfctours", "jinnah", "rahimia"])
-    .optional(),
+  vendor: vendorRunOrPayloadKeySchema.optional(),
   supplierId: z.string().uuid("Invalid supplier ID").optional(),
+  itemKind: z.enum(["umrah_package", "group_ticket"]).optional(),
+  maxItems: z.number().int().min(1).max(500).optional().default(100),
+  cursor: z.string().uuid("Invalid cursor UUID").optional(),
   normalizeExistingPrefixes: z.boolean().optional().default(true),
+})
+
+export const vendorSyncRevalidateSchema = z.object({
+  packagesMutated: z.boolean().default(true),
+  ticketsMutated: z.boolean().default(true),
+  hotelsMutated: z.boolean().default(false),
+  reason: z.string().trim().min(1).max(200).optional().default("manual_revalidate"),
 })
 
 export const curateAndPublishStagedFlightGroupSchema = z.object({
@@ -623,6 +1044,30 @@ export const dismissVendorSyncItemsSchema = z.object({
     .max(1000),
 })
 
+export type AlRamlahVendorSyncAuthHealthV2_1 = z.infer<
+  typeof alRamlahVendorSyncAuthHealthV2_1Schema
+>
+export type AlRamlahVendorSyncPricingModelV2_1 = z.infer<
+  typeof alRamlahVendorSyncPricingModelV2_1Schema
+>
+export type AlRamlahVendorSyncFulfillmentPolicyV2_1 = z.infer<
+  typeof alRamlahVendorSyncFulfillmentPolicyV2_1Schema
+>
+export type AlRamlahVendorSyncDiscountCanaryV2_1 = z.infer<
+  typeof alRamlahVendorSyncDiscountCanaryV2_1Schema
+>
+export type FlightSegmentV2_1 = z.infer<
+  typeof alRamlahVendorSyncFlightSegmentV2_1Schema
+>
+export type AlRamlahVendorSyncRoomOccupancyRulesV2_1 = z.infer<
+  typeof alRamlahVendorSyncRoomOccupancyRulesV2_1Schema
+>
+export type AlRamlahVendorSyncQuarantinedItemV2_1 = z.infer<
+  typeof alRamlahVendorSyncQuarantinedItemV2_1Schema
+>
+export type AlRamlahVendorSyncReconciliationPaginationV2_1 = z.infer<
+  typeof alRamlahVendorSyncReconciliationPaginationV2_1Schema
+>
 export type AlRamlahVendorSyncStayLegV2 = z.infer<
   typeof alRamlahVendorSyncStayLegV2Schema
 >
@@ -644,10 +1089,14 @@ export type AlRamlahVendorSyncCalculatorCatalogV2 = z.infer<
 export type AlRamlahVendorSyncPayloadV2 = z.infer<
   typeof alRamlahVendorSyncPayloadV2Schema
 >
+export type AlRamlahVendorSyncPayloadV2_1 = AlRamlahVendorSyncPayloadV2
 export type VendorSyncEnvelope = z.infer<typeof vendorSyncEnvelopeSchema>
 export type VendorSyncRunLogInput = z.infer<typeof vendorSyncRunLogSchema>
 export type PublishStagedVendorSyncInput = z.infer<
   typeof publishStagedVendorSyncSchema
+>
+export type VendorSyncRevalidateInput = z.infer<
+  typeof vendorSyncRevalidateSchema
 >
 export type CurateAndPublishStagedFlightGroupInput = z.infer<
   typeof curateAndPublishStagedFlightGroupSchema

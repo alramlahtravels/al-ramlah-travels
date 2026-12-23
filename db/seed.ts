@@ -7,6 +7,7 @@ import {
   buildFallbackGoogleMapsUrl,
   canonicalizeHotelName,
 } from "../lib/domain/hotel-canonical"
+import { VENDOR_REGISTRY } from "../lib/domain/vendor-registry"
 import {
   FLEET_MEDIA_PATHS,
   ZIYARAT_MEDIA_PATHS,
@@ -2157,110 +2158,77 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
   ]
 
   // ==========================================
-  // 9b. B2B SUPPLIERS & VENDOR MCP ADAPTERS (`OD-12`)
+  // 9b. B2B SUPPLIERS & VENDOR MCP ADAPTERS (`OD-12`, `Spec 0068`)
   // ==========================================
-  console.log("🤝 Seeding B2B vendors & MCP adapters...")
-  const vendorsData: Array<typeof schema.suppliers.$inferInsert> = [
-    {
-      name: "UpSky Group of Travels",
-      slug: "upsky",
-      codePrefix: "UPK",
-      vendorAdapter: "upsky_mcp",
-      umrahMarkupMode: "fixed_pkr",
-      umrahMarkupValue: 20000,
-      ticketMarkupMode: "fixed_pkr",
-      ticketMarkupValue: 4000,
-      commissionDeductionPkr: 22000,
-      autoUpdatePublishedOnSync: true,
-      notes: "Connected via upsky-mcp vendor feed.",
-      isActive: true,
-    },
-    {
-      name: "SAER.PK",
-      slug: "saer",
-      codePrefix: "SAR",
-      vendorAdapter: "saer_mcp",
-      umrahMarkupMode: "fixed_pkr",
-      umrahMarkupValue: 20000,
-      ticketMarkupMode: "fixed_pkr",
-      ticketMarkupValue: 4000,
-      commissionDeductionPkr: 0,
-      autoUpdatePublishedOnSync: true,
-      notes: "Connected via saer-mcp vendor feed.",
-      isActive: true,
-    },
-    {
-      name: "The Flight Centre",
-      slug: "tfc",
-      codePrefix: "TFC",
-      vendorAdapter: "tfc_mcp",
-      umrahMarkupMode: "fixed_pkr",
-      umrahMarkupValue: 20000,
-      ticketMarkupMode: "fixed_pkr",
-      ticketMarkupValue: 4000,
-      commissionDeductionPkr: 0,
-      autoUpdatePublishedOnSync: true,
-      notes: "Connected via tfctours-mcp vendor feed.",
-      isActive: true,
-    },
-    {
-      name: "Jinnah International Travel & Tours",
-      slug: "jinnah",
-      codePrefix: "JNH",
-      vendorAdapter: "jinnah_mcp",
-      umrahMarkupMode: "fixed_pkr",
-      umrahMarkupValue: 0,
-      ticketMarkupMode: "fixed_pkr",
-      ticketMarkupValue: 4000,
-      commissionDeductionPkr: 0,
-      autoUpdatePublishedOnSync: true,
-      notes: "Connected via jinnah-travels-mcp public API v1 feed.",
-      isActive: true,
-    },
-    {
-      name: "Rahimia Group",
-      slug: "rahimia",
-      codePrefix: "RHM",
-      vendorAdapter: "rahimia_mcp",
-      supplierTier: "direct",
-      priorityRank: 15,
-      defaultPriceBasis: "b2b_net",
-      supportsCommissionDeduction: false,
-      umrahMarkupMode: "fixed_pkr",
-      umrahMarkupValue: 20000,
-      ticketMarkupMode: "fixed_pkr",
-      ticketMarkupValue: 4000,
-      commissionDeductionPkr: 0,
-      autoUpdatePublishedOnSync: true,
-      notes:
-        "Connected via rahimia-mcp HTTP feed (paused until --stage-only verification).",
-      isActive: false,
-    },
-  ]
+  console.log("🤝 Seeding B2B vendors & MCP adapters from VENDOR_REGISTRY...")
+  const vendorsData: Array<
+    typeof schema.suppliers.$inferInsert & { readonly runnerKey: string }
+  > = VENDOR_REGISTRY.map((entry) => ({
+    runnerKey: entry.runnerKey,
+    name: entry.name,
+    slug: entry.slug,
+    codePrefix: entry.codePrefix,
+    vendorAdapter: entry.adapter,
+    supplierTier: entry.supplierTier,
+    priorityRank: entry.priorityRank,
+    defaultPriceBasis: entry.defaultPriceBasis,
+    supportsCommissionDeduction: entry.supportsCommissionDeduction,
+    seatFulfillmentMode: entry.seatFulfillmentMode,
+    bankSettlementReady: entry.bankSettlementReady,
+    holdPolicySummary: entry.holdPolicySummary,
+    requiresPortal2fa: entry.requiresPortal2fa,
+    autoPublishPackages: entry.defaultAutoPublishPackages,
+    autoPublishTickets: entry.defaultAutoPublishTickets,
+    autoPublishNewItems:
+      entry.defaultAutoPublishPackages && entry.defaultAutoPublishTickets,
+    umrahMarkupMode: "fixed_pkr",
+    umrahMarkupValue: entry.defaultUmrahMarkupPkr,
+    ticketMarkupMode: "fixed_pkr",
+    ticketMarkupValue: entry.defaultTicketMarkupPkr,
+    commissionDeductionPkr: entry.defaultCommissionDeductionPkr,
+    autoUpdatePublishedOnSync: true,
+    notes: entry.defaultSeedIsActive
+      ? `Connected via ${entry.mcpDirName} vendor feed.`
+      : `Connected via ${entry.mcpDirName} vendor feed (paused until --stage-only verification).`,
+    isActive: entry.defaultSeedIsActive,
+  }))
 
-  for (const vendor of vendorsData) {
-    const supplierInsert = db.insert(schema.suppliers).values(vendor)
+  for (const { runnerKey, ...vendor } of vendorsData) {
+    const existingSupplier = await db.query.suppliers.findFirst({
+      where: or(
+        eq(schema.suppliers.vendorAdapter, vendor.vendorAdapter!),
+        eq(schema.suppliers.slug, vendor.slug),
+        eq(schema.suppliers.slug, runnerKey)
+      ),
+      columns: { id: true, slug: true },
+    })
+
+    if (!existingSupplier) {
+      await db
+        .insert(schema.suppliers)
+        .values(vendor)
+        .onConflictDoNothing()
+      continue
+    }
+
     if (resetOperationalData) {
-      await supplierInsert.onConflictDoUpdate({
-        target: schema.suppliers.slug,
-        set: {
+      await db
+        .update(schema.suppliers)
+        .set({
           name: vendor.name,
           codePrefix: vendor.codePrefix,
           vendorAdapter: vendor.vendorAdapter,
-          ...(vendor.supplierTier !== undefined
-            ? { supplierTier: vendor.supplierTier }
-            : {}),
-          ...(vendor.priorityRank !== undefined
-            ? { priorityRank: vendor.priorityRank }
-            : {}),
-          ...(vendor.defaultPriceBasis !== undefined
-            ? { defaultPriceBasis: vendor.defaultPriceBasis }
-            : {}),
-          ...(vendor.supportsCommissionDeduction !== undefined
-            ? {
-                supportsCommissionDeduction: vendor.supportsCommissionDeduction,
-              }
-            : {}),
+          supplierTier: vendor.supplierTier,
+          priorityRank: vendor.priorityRank,
+          defaultPriceBasis: vendor.defaultPriceBasis,
+          supportsCommissionDeduction: vendor.supportsCommissionDeduction,
+          seatFulfillmentMode: vendor.seatFulfillmentMode,
+          bankSettlementReady: vendor.bankSettlementReady,
+          holdPolicySummary: vendor.holdPolicySummary,
+          requiresPortal2fa: vendor.requiresPortal2fa,
+          autoPublishPackages: vendor.autoPublishPackages,
+          autoPublishTickets: vendor.autoPublishTickets,
+          autoPublishNewItems: vendor.autoPublishNewItems,
           umrahMarkupMode: vendor.umrahMarkupMode,
           umrahMarkupValue: vendor.umrahMarkupValue,
           ticketMarkupMode: vendor.ticketMarkupMode,
@@ -2269,20 +2237,16 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
           autoUpdatePublishedOnSync: vendor.autoUpdatePublishedOnSync,
           isActive: vendor.isActive,
           updatedAt: new Date(),
-        },
-      })
-    } else {
-      await supplierInsert.onConflictDoNothing({
-        target: schema.suppliers.slug,
-      })
+        })
+        .where(eq(schema.suppliers.id, existingSupplier.id))
     }
   }
   console.log(
-    "   ✅ 5 MCP suppliers seeded (UpSky, SAER.PK, The Flight Centre, Jinnah Travels, Rahimia Group)."
+    `   ✅ ${VENDOR_REGISTRY.length} MCP suppliers hydrated from VENDOR_REGISTRY (paused: rahimia_mcp, skypass_mcp, kpt_mcp).`
   )
 
   const rahimiaSupplier = await db.query.suppliers.findFirst({
-    where: eq(schema.suppliers.slug, "rahimia"),
+    where: eq(schema.suppliers.vendorAdapter, "rahimia_mcp"),
     columns: { id: true },
   })
   if (rahimiaSupplier) {
@@ -2291,6 +2255,7 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       const existingByRef = await db.query.hotelAliases.findFirst({
         where: and(
           eq(schema.hotelAliases.supplierId, rahimiaSupplier.id),
+          eq(schema.hotelAliases.city, entry.city),
           eq(schema.hotelAliases.vendorHotelRef, entry.vendorHotelRef)
         ),
         columns: { id: true },
@@ -2377,33 +2342,31 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
         continue
       }
 
-      const existingByNorm = await db.query.hotelAliases.findFirst({
+      const existingBySupplierNorm = await db.query.hotelAliases.findFirst({
         where: and(
+          eq(schema.hotelAliases.supplierId, rahimiaSupplier.id),
           eq(schema.hotelAliases.city, entry.city),
           eq(schema.hotelAliases.normalizedAlias, normalizedAlias)
         ),
-        columns: { id: true, supplierId: true, vendorHotelRef: true },
+        columns: { id: true, vendorHotelRef: true },
       })
 
-      if (existingByNorm) {
-        if (
-          existingByNorm.supplierId === null &&
-          existingByNorm.vendorHotelRef === null
-        ) {
+      if (existingBySupplierNorm) {
+        if (existingBySupplierNorm.vendorHotelRef === null) {
           await db
             .update(schema.hotelAliases)
             .set({
-              supplierId: rahimiaSupplier.id,
               vendorHotelRef: entry.vendorHotelRef,
             })
-            .where(eq(schema.hotelAliases.id, existingByNorm.id))
+            .where(eq(schema.hotelAliases.id, existingBySupplierNorm.id))
           rahimiaAliasesEnsured += 1
         } else if (
-          existingByNorm.supplierId !== rahimiaSupplier.id ||
-          existingByNorm.vendorHotelRef !== entry.vendorHotelRef
+          existingBySupplierNorm.vendorHotelRef === entry.vendorHotelRef
         ) {
+          rahimiaAliasesEnsured += 1
+        } else {
           console.warn(
-            `   ⚠️ Skipping Rahimia HotelOid alias "${entry.aliasName}" (city="${entry.city}", normalized="${normalizedAlias}", vendorHotelRef="${entry.vendorHotelRef}"): owned by supplierId="${existingByNorm.supplierId ?? "none"}", vendorHotelRef="${existingByNorm.vendorHotelRef ?? "none"}".`
+            `   ⚠️ Skipping Rahimia HotelOid alias "${entry.aliasName}" (city="${entry.city}", normalized="${normalizedAlias}", vendorHotelRef="${entry.vendorHotelRef}"): supplier already owns vendorHotelRef="${existingBySupplierNorm.vendorHotelRef}".`
           )
         }
         continue

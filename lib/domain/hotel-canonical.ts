@@ -22,16 +22,48 @@ export const HARAM_COORDINATES: Readonly<
  */
 export const CANONICAL_VENDOR_NAME_SCRUB_RE = getCanonicalVendorNameScrubRegex()
 
-export const QA_PLACEHOLDER_HOTEL_REGEX = /^(?:abc|xyz)\b|\btesting\b/i
+const EXTRA_HOTEL_VENDOR_SCRUB_RE = /\b(?:sei|anas|afg|ard)\b/gi
 
 /**
- * Returns `true` for obvious QA/test placeholder hotel names (`abc`, `xyz`, `testing`).
+ * Decodes common HTML entities (including double-encoded `&amp;amp;`) in raw portal
+ * hotel labels before vendor scrubbing, placeholder detection, or canonicalization (`Spec 0068`, `AC-3`).
+ */
+export function decodeHotelHtmlEntities(raw: string): string {
+  if (typeof raw !== "string" || !raw.includes("&")) return raw
+  let current = raw
+  for (let pass = 0; pass < 2; pass += 1) {
+    const decoded = current
+      .replace(/&nbsp;|&#160;|&#x0*a0;/gi, " ")
+      .replace(/&apos;|&#0*39;|&#x0*27;/gi, "'")
+      .replace(/&quot;|&#0*34;|&#x0*22;/gi, '"')
+      .replace(/&#(\d+);/g, (full, codeStr: string) => {
+        const code = Number.parseInt(codeStr, 10)
+        return code >= 32 && code <= 126 ? String.fromCharCode(code) : full
+      })
+      .replace(/&#x([0-9a-f]+);/gi, (full, hexStr: string) => {
+        const code = Number.parseInt(hexStr, 16)
+        return code >= 32 && code <= 126 ? String.fromCharCode(code) : full
+      })
+      .replace(/&amp;|&#0*38;|&#x0*26;/gi, "&")
+    if (decoded === current) break
+    current = decoded
+  }
+  return current
+}
+
+export const QA_PLACEHOLDER_HOTEL_REGEX =
+  /^(?:abc|xyz)\b|\b(?:testing|test\s+hotel|on\s+cash|out\s*source|kpt\s+special|apna\s+hotel)\b|^(?:(?:makkah|madinah|mecca|medina)\s+)?(?:transport|ziy?arat)(?:\s+only)?$|^(?:(?:makkah|madinah|mecca|medina)\s+)?markaziy?ah?(?:\s+hotel)?$/i
+
+/**
+ * Returns `true` for obvious QA/test/non-hotel placeholder names
+ * (`abc`, `xyz`, `testing`, `test hotel`, `on cash`, `out source`, `kpt special`,
+ * `apna hotel`, `transport`, `ziarat`, and bare/city-prefixed `markazia`).
  */
 export function isQaPlaceholderHotelName(
   name: string | null | undefined
 ): boolean {
   if (typeof name !== "string") return false
-  const trimmed = name.trim()
+  const trimmed = decodeHotelHtmlEntities(name).trim()
   if (!trimmed) return false
   return QA_PLACEHOLDER_HOTEL_REGEX.test(trimmed)
 }
@@ -42,15 +74,19 @@ const OR_SIMILAR_RE =
 const STRAY_NEWLINE_TOKEN_RE =
   /(?:\\n|(?<=\S)\s+n)(?=\s*(?:[/+|,;-]|\bx\b|$))/gi
 const PAREN_OR_BRACKET_METADATA_RE = /\([^)]*\)|\[[^\]]*\]/g
+const SLASH_OLD_OR_EX_NAME_RE =
+  /\s*\/\s*(?:old(?:\s+name(?:\s+(?:is|was))?)?|ex\.?)\b[^/]*/gi
 const EX_OR_OLD_NAME_RE =
   /(?:\s+[-–—,:]?\s*|\s*[-–—,:]\s*)\b(?:ex\.?|old\s+name(?:\s+(?:is|was))?)\b[:\s-]*[^/]*(?=\s*\/|$)/gi
 const STAR_RATING_RE = /(?:^|\s)[1-7]\s*(?:[*★☆]|-?\s*stars?\b)/gi
+const INLINE_DISTANCE_EXTRACT_RE =
+  /\b(\d+(?:\.\d+)?)(?:\s*-\s*(\d+(?:\.\d+)?))?\s*(km|m|met(?:er|re)s?|merters?|mtrs?)\b/i
 const INLINE_DISTANCE_RE =
   /\b\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?\s*(?:k?m|met(?:er|re)s?|merters?|mtrs?)\b(?:\s+(?:from|to)\s+(?:haram|masjid\s+al[-\s]?haram|masjid\s+nabawi))?/gi
 const SHUTTLE_NOISE_RE =
-  /\b(?:free\s+|dedicated\s+)?shuttle\s+(?:services?|bus(?:es)?|\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?\s*(?:k?m|met(?:er|re)s?|merters?|mtrs?)?)\b/gi
+  /\b(?:free\s+|dedicated\s+)?shutt?le\s+(?:services?|bus(?:es)?|\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?\s*(?:k?m|met(?:er|re)s?|merters?|mtrs?)?)\b/gi
 const TRAILING_SHUTTLE_RE =
-  /(?:\s+[-–—,:]?\s*|\s*[-–—,:]\s*)\b(?:free\s+|dedicated\s+)?shuttle\b(?=\s*\/|$)/gi
+  /(?:\s+[-–—,:]?\s*|\s*[-–—,:]\s*)\b(?:free\s+|dedicated\s+)?shutt?le\b(?=\s*\/|$)/gi
 const TRAILING_IBRAHIM_KHALIL_ROAD_RE =
   /(?:\s+[-–—,:]?\s*|\s*[-–—,:]\s*)\bibrahim\s+khalil\s+(?:road|rd\.?|st\.?|street)\b(?=\s*\/|$)/gi
 const AL_HYPHEN_SPACING_RE = /\b(al|el|ul)\s*-\s*/gi
@@ -103,6 +139,26 @@ const TRANSLITERATION_MAP: Readonly<Record<string, string>> = {
   mashaer: "mashaer",
   fundaq: "hotel",
   funduq: "hotel",
+  fubdaq: "hotel",
+  fndaq: "hotel",
+  vocco: "voco",
+  voco: "voco",
+  premiuam: "premium",
+  primum: "premium",
+  premium: "premium",
+  qilla: "qila",
+  qila: "qila",
+  ajayad: "ajyad",
+  ajiyad: "ajyad",
+  ajyad: "ajyad",
+  lolo: "lulu",
+  lulu: "lulu",
+  hiujra: "hijra",
+  hijra: "hijra",
+  madain: "madinah",
+  johra: "jawhara",
+  jawhara: "jawhara",
+  shutle: "shuttle",
   towers: "tower",
   suites: "suite",
   hotels: "hotel",
@@ -148,6 +204,18 @@ const CANONICAL_STOPWORDS = new Set([
   "and",
 ])
 
+/**
+ * Property-type disambiguators retained whenever stopword stripping leaves <= 1
+ * non-stopword token (`Spec 0068`, `AC-3`; byte-aligned with Migration `0016`).
+ */
+const PROPERTY_TYPE_DISAMBIGUATORS = new Set([
+  "tower",
+  "plaza",
+  "suite",
+  "residence",
+  "convention",
+])
+
 const ARTICLE_STOPWORDS = new Set(["al", "by", "the", "in", "and"])
 const TITLE_LOWERCASE_WORDS = new Set([
   "by",
@@ -168,6 +236,7 @@ export interface CanonicalHotelResult {
   tokens: string[]
   orSimilar: boolean
   isPlaceholder: boolean
+  extractedDistanceMeters: number | null
 }
 
 export interface CanonicalHotelMatchCandidate {
@@ -204,12 +273,36 @@ function collapseWhitespace(raw: string): string {
 }
 
 /**
+ * Extracts an inline distance from a raw hotel label (e.g. `"550m"`, `"1.2 km"`, `"850 MERTER"`),
+ * returning rounded meters in `[50, 50_000]` or `null` when absent or implausible (`< 50m`).
+ */
+export function extractInlineDistanceMeters(
+  raw: string | null | undefined
+): number | null {
+  if (typeof raw !== "string") return null
+  const decoded = decodeHotelHtmlEntities(raw)
+  const match = INLINE_DISTANCE_EXTRACT_RE.exec(decoded)
+  if (!match?.[1] || !match[3]) return null
+  const low = Number.parseFloat(match[1])
+  if (!Number.isFinite(low) || low <= 0) return null
+  const high = match[2] ? Number.parseFloat(match[2]) : low
+  const avg = Number.isFinite(high) && high > 0 ? (low + high) / 2 : low
+  const unit = match[3].toLowerCase()
+  const meters = Math.round(unit === "km" ? avg * 1000 : avg)
+  if (meters < 50 || meters > MAX_HARAM_DISTANCE_METERS) return null
+  return meters
+}
+
+/**
  * Strips B2B vendor brand names and portal domains while leaving legitimate airline,
  * airport, and Haramain hotel names intact.
  */
 export function scrubVendorBrandNames(raw: string): string {
   if (typeof raw !== "string") return ""
-  const withoutVendors = raw.replace(CANONICAL_VENDOR_NAME_SCRUB_RE, " ")
+  const decoded = decodeHotelHtmlEntities(raw)
+  const withoutVendors = decoded
+    .replace(CANONICAL_VENDOR_NAME_SCRUB_RE, " ")
+    .replace(EXTRA_HOTEL_VENDOR_SCRUB_RE, " ")
   return trimEdgePunctuation(collapseWhitespace(withoutVendors))
 }
 
@@ -308,11 +401,14 @@ function stripParentheticalMetadata(raw: string): string {
 }
 
 function cleanHotelPhrase(raw: string): string {
-  let current = raw.replace(OR_SIMILAR_RE, " ")
+  let current = raw
+    .replace(SLASH_OLD_OR_EX_NAME_RE, " ")
+    .replace(OR_SIMILAR_RE, " ")
   for (let pass = 0; pass < 3; pass += 1) {
     const next = trimEdgePunctuation(
       collapseWhitespace(
         current
+          .replace(SLASH_OLD_OR_EX_NAME_RE, " ")
           .replace(EX_OR_OLD_NAME_RE, " ")
           .replace(STAR_RATING_RE, " ")
           .replace(SHUTTLE_NOISE_RE, " ")
@@ -330,7 +426,13 @@ function cleanHotelPhrase(raw: string): string {
 }
 
 function isPlaceholderSegment(rawSegment: string): boolean {
+  if (isQaPlaceholderHotelName(rawSegment)) {
+    return true
+  }
   const cleaned = cleanHotelPhrase(stripParentheticalMetadata(rawSegment))
+  if (isQaPlaceholderHotelName(cleaned)) {
+    return true
+  }
   const normalized = foldAscii(cleaned)
     .toLowerCase()
     .replace(/[^\w\s/]/g, " ")
@@ -358,8 +460,9 @@ function isPlaceholderSegment(rawSegment: string): boolean {
     return true
   }
 
+  // Note: "Makkah Hotel" (real 5-star Haram-facing hotel in Makkah) is explicitly unblocked (`Spec 0068`, `AC-3`).
   if (
-    /^(?:standard|economy|budget|deluxe|normal|regular|basic|shuttle|shared|private|group|makkah|madinah|mecca|medina|that|this|same|other|selected|chosen)\s+hotel$/i.test(
+    /^(?:standard|economy|budget|deluxe|normal|regular|basic|shuttle|shared|private|group|madinah|medina|that|this|same|other|selected|chosen)\s+hotel$/i.test(
       normalized
     )
   ) {
@@ -425,7 +528,21 @@ function tokenizeCanonicalName(name: string): string[] {
 
   const transliterated = rawTokens.map((tok) => TRANSLITERATION_MAP[tok] ?? tok)
   const filtered = transliterated.filter((tok) => !CANONICAL_STOPWORDS.has(tok))
-  if (filtered.length > 0) return filtered
+  if (filtered.length > 1) return filtered
+
+  if (filtered.length === 1) {
+    const withDisambiguators: string[] = []
+    for (const tok of transliterated) {
+      if (
+        (!CANONICAL_STOPWORDS.has(tok) ||
+          PROPERTY_TYPE_DISAMBIGUATORS.has(tok)) &&
+        !withDisambiguators.includes(tok)
+      ) {
+        withDisambiguators.push(tok)
+      }
+    }
+    return withDisambiguators
+  }
 
   const nonArticle = transliterated.filter((tok) => !ARTICLE_STOPWORDS.has(tok))
   return nonArticle.length > 0 ? nonArticle : transliterated
@@ -462,7 +579,8 @@ export function canonicalizeHotelName(
   rawName: string
 ): CanonicalHotelResult {
   void city
-  const safeRaw = typeof rawName === "string" ? rawName.trim() : ""
+  const safeRaw =
+    typeof rawName === "string" ? decodeHotelHtmlEntities(rawName).trim() : ""
   if (!safeRaw) {
     return {
       rawName: "",
@@ -473,8 +591,39 @@ export function canonicalizeHotelName(
       tokens: [],
       orSimilar: false,
       isPlaceholder: true,
+      extractedDistanceMeters: null,
     }
   }
+
+  const extractedDistanceMeters = extractInlineDistanceMeters(safeRaw)
+
+  // Check raw segments BEFORE vendor brand scrubbing so placeholders like "KPT Special"
+  // are rejected cleanly before "KPT" is scrubbed away.
+  const rawWithoutOld = safeRaw.replace(SLASH_OLD_OR_EX_NAME_RE, " ")
+  const rawSegmentsPreScrub = splitSlashSegments(
+    stripParentheticalMetadata(rawWithoutOld)
+  )
+  if (
+    rawSegmentsPreScrub.length > 0 &&
+    rawSegmentsPreScrub.every((seg) => isQaPlaceholderHotelName(seg))
+  ) {
+    const cleanedPreview = cleanHotelPhrase(
+      stripParentheticalMetadata(scrubVendorBrandNames(safeRaw))
+    )
+    return {
+      rawName: safeRaw,
+      displayName: formatHotelDisplayName(cleanedPreview),
+      primaryCandidateName: "",
+      canonicalKey: "",
+      normalizedAlias: buildNormalizedAlias(cleanedPreview),
+      tokens: [],
+      orSimilar:
+        OR_SIMILAR_RE.test(safeRaw) || rawSegmentsPreScrub.length > 1,
+      isPlaceholder: true,
+      extractedDistanceMeters,
+    }
+  }
+  OR_SIMILAR_RE.lastIndex = 0
 
   const scrubbed = scrubVendorBrandNames(safeRaw)
   const orSimilarFromText = OR_SIMILAR_RE.test(scrubbed)
@@ -487,7 +636,12 @@ export function canonicalizeHotelName(
   const segments = splitSlashSegments(cleanedFull)
   const orSimilar = orSimilarFromText || segments.length > 1
   let primarySegment = ""
-  for (const seg of segments) {
+  for (let idx = 0; idx < segments.length; idx += 1) {
+    const seg = segments[idx]!
+    const rawSegForQa = rawSegmentsPreScrub[idx]
+    if (rawSegForQa && isQaPlaceholderHotelName(rawSegForQa)) {
+      continue
+    }
     const cleanSeg = cleanHotelPhrase(seg)
     if (cleanSeg && !isPlaceholderSegment(cleanSeg)) {
       primarySegment = cleanSeg
@@ -505,6 +659,7 @@ export function canonicalizeHotelName(
       tokens: [],
       orSimilar,
       isPlaceholder: true,
+      extractedDistanceMeters,
     }
   }
 
@@ -521,6 +676,7 @@ export function canonicalizeHotelName(
     tokens,
     orSimilar,
     isPlaceholder: false,
+    extractedDistanceMeters,
   }
 }
 

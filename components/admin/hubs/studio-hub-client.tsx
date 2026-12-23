@@ -25,7 +25,15 @@ import {
 } from "@/components/admin/studio/vendor-sync-inbox-client"
 import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { VENDOR_REGISTRY } from "@/lib/domain/vendor-registry"
 import { cn } from "@/lib/utils"
+
+const REGISTRY_VENDOR_NAMES_LABEL = VENDOR_REGISTRY.map((entry) => entry.name).join(
+  ", "
+)
+const REGISTRY_VENDOR_PREFIXES_FALLBACK = VENDOR_REGISTRY.map(
+  (entry) => entry.codePrefix
+).join(" · ")
 
 export type StudioTabKey = "packages" | "tickets" | "sync"
 
@@ -82,8 +90,7 @@ const TAB_CONFIG: Array<{
     key: "packages",
     label: "Umrah Flights & Packages",
     icon: Package,
-    description:
-      "Auto-published Umrah Packages, departure batches, and hotel combination matrices across UpSky, Rahimia Group, Jinnah Travels, SAER.PK, and The Flight Centre",
+    description: `Auto-published Umrah Packages, departure batches, and hotel combination matrices across ${REGISTRY_VENDOR_NAMES_LABEL}`,
   },
   {
     key: "tickets",
@@ -96,8 +103,7 @@ const TAB_CONFIG: Array<{
     key: "sync",
     label: "Supplier Markup & Sync",
     icon: SlidersHorizontal,
-    description:
-      "Supplier markup recalculation, staged Vendor Sync Inbox review queue, and feed telemetry for UpSky, Rahimia Group, Jinnah Travels, SAER.PK, and The Flight Centre",
+    description: `Supplier markup recalculation, staged Vendor Sync Inbox review queue, and feed telemetry for ${REGISTRY_VENDOR_NAMES_LABEL}`,
     superAdminOnly: true,
   },
 ]
@@ -276,7 +282,7 @@ export function StudioHubClient({
           </h1>
           <p className="mt-1 max-w-3xl text-xs text-muted-foreground sm:text-sm">
             {isSuperAdmin
-              ? "Manage synced Umrah flights, hotel matrices, and group tickets across UpSky, Rahimia Group, Jinnah Travels, SAER.PK, and The Flight Centre with supplier markup rules."
+              ? `Manage synced Umrah flights, hotel matrices, and group tickets across ${REGISTRY_VENDOR_NAMES_LABEL} with supplier markup rules.`
               : "Read-only overview of live Umrah flights, hotel combination matrices, and group airline ticket blocks across Pakistan gateways."}
           </p>
         </div>
@@ -342,7 +348,7 @@ export function StudioHubClient({
                         .filter((s) => s.vendorAdapter !== "manual")
                         .map((s) => s.codePrefix)
                         .join(" · ")
-                    : "UPK · RHM · JNH · SAR · TFC"}
+                    : REGISTRY_VENDOR_PREFIXES_FALLBACK}
                 </span>
               </div>
             </div>

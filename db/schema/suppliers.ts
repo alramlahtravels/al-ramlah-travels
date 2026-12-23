@@ -3,6 +3,7 @@ import {
   bigint,
   boolean,
   check,
+  date,
   index,
   integer,
   jsonb,
@@ -18,14 +19,20 @@ import {
 import { applications } from "./applications"
 import { user } from "./auth"
 import { cityNameEnum, hotels } from "./catalog"
+import type {
+  VendorCatalogRatesJson,
+  VendorSyncRunWarningsJson,
+} from "./jsonb-parsers"
 import { groupDepartures, groupPackages, groupTickets } from "./packages"
 import {
   inventoryVisibilityModeEnum,
   markupModeEnum,
+  seatFulfillmentModeEnum,
   supplierTierEnum,
   vendorPriceBasisEnum,
   type InventoryVisibilityMode,
   type MarkupMode,
+  type SeatFulfillmentMode,
   type SupplierTier,
   type VendorPriceBasis,
 } from "./shared-enums"
@@ -33,10 +40,12 @@ import {
 export {
   inventoryVisibilityModeEnum,
   markupModeEnum,
+  seatFulfillmentModeEnum,
   supplierTierEnum,
   vendorPriceBasisEnum,
   type InventoryVisibilityMode,
   type MarkupMode,
+  type SeatFulfillmentMode,
   type SupplierTier,
   type VendorPriceBasis,
 }
@@ -52,6 +61,8 @@ export const vendorAdapterEnum = pgEnum("vendor_adapter", [
   "tfc_mcp",
   "jinnah_mcp",
   "rahimia_mcp",
+  "skypass_mcp",
+  "kpt_mcp",
 ])
 
 export const vendorSyncKindEnum = pgEnum("vendor_sync_kind", [
@@ -101,6 +112,18 @@ export const suppliers = pgTable(
     supportsCommissionDeduction: boolean("supports_commission_deduction")
       .notNull()
       .default(false),
+    seatFulfillmentMode: seatFulfillmentModeEnum("seat_fulfillment_mode")
+      .notNull()
+      .default("held_allotment"),
+    bankSettlementReady: boolean("bank_settlement_ready")
+      .notNull()
+      .default(true),
+    holdPolicySummary: text("hold_policy_summary"),
+    requiresPortal2fa: boolean("requires_portal_2fa").notNull().default(false),
+    autoPublishPackages: boolean("auto_publish_packages")
+      .notNull()
+      .default(true),
+    autoPublishTickets: boolean("auto_publish_tickets").notNull().default(true),
     autoPublishNewItems: boolean("auto_publish_new_items")
       .notNull()
       .default(true),
@@ -173,9 +196,7 @@ export const vendorSyncItems = pgTable(
     }).notNull(),
     flightGroupKey: varchar("flight_group_key", { length: 160 }),
     upstreamSource: varchar("upstream_source", { length: 64 }),
-    payloadJson: jsonb("payload_json")
-      .$type<Record<string, unknown>>()
-      .notNull(),
+    payloadJson: jsonb("payload_json").$type<Record<string, unknown> | null>(),
     status: vendorSyncStatusEnum("status").notNull().default("staged"),
     publishedPackageId: uuid("published_package_id").references(
       () => groupPackages.id,
@@ -252,17 +273,19 @@ export const hotelAliases = pgTable(
       .defaultNow(),
   },
   (table) => [
-    uniqueIndex("uq_hotel_aliases_city_normalized").on(
-      table.city,
-      table.normalizedAlias
-    ),
+    uniqueIndex("uq_hotel_aliases_global_city_normalized")
+      .on(table.city, table.normalizedAlias)
+      .where(sql`${table.supplierId} IS NULL`),
+    uniqueIndex("uq_hotel_aliases_supplier_city_normalized")
+      .on(table.supplierId, table.city, table.normalizedAlias)
+      .where(sql`${table.supplierId} IS NOT NULL`),
     index("idx_hotel_aliases_hotel").on(table.hotelId),
     index("idx_hotel_aliases_supplier_ref").on(
       table.supplierId,
       table.vendorHotelRef
     ),
     uniqueIndex("uq_hotel_aliases_supplier_vendor_ref")
-      .on(table.supplierId, table.vendorHotelRef)
+      .on(table.supplierId, table.city, table.vendorHotelRef)
       .where(
         sql`${table.supplierId} IS NOT NULL AND ${table.vendorHotelRef} IS NOT NULL`
       ),
@@ -287,6 +310,17 @@ export const vendorCatalogRates = pgTable(
     primaryNetPkr: bigint("primary_net_pkr", { mode: "number" }).notNull(),
     secondaryNetPkr: bigint("secondary_net_pkr", { mode: "number" }),
     tertiaryNetPkr: bigint("tertiary_net_pkr", { mode: "number" }),
+    currency: varchar("currency", { length: 8 }).notNull().default("PKR"),
+    roePkrPerSar: numeric("roe_pkr_per_sar", {
+      precision: 8,
+      scale: 4,
+      mode: "number",
+    }),
+    validFrom: date("valid_from"),
+    validUntil: date("valid_until"),
+    mealPlan: varchar("meal_plan", { length: 32 }),
+    ratesJsonb: jsonb("rates_jsonb").$type<VendorCatalogRatesJson | null>(),
+    isActive: boolean("is_active").notNull().default(true),
     includesTransport: boolean("includes_transport"),
     metadataJson: jsonb("metadata_json")
       .$type<Record<string, unknown>>()
@@ -314,6 +348,14 @@ export const vendorCatalogRates = pgTable(
     check(
       "chk_vendor_catalog_rates_non_negative",
       sql`${table.primaryNetPkr} >= 0 AND (${table.secondaryNetPkr} IS NULL OR ${table.secondaryNetPkr} >= 0) AND (${table.tertiaryNetPkr} IS NULL OR ${table.tertiaryNetPkr} >= 0)`
+    ),
+    check(
+      "chk_vendor_catalog_rates_currency",
+      sql`${table.currency} IN ('PKR', 'SAR')`
+    ),
+    check(
+      "chk_vendor_catalog_rates_roe_positive",
+      sql`${table.roePkrPerSar} IS NULL OR ${table.roePkrPerSar} > 0`
     ),
   ]
 )
@@ -348,6 +390,8 @@ export const vendorSyncRuns = pgTable(
     dropRatioPrev: integer("drop_ratio_prev"),
     dropRatioCurr: integer("drop_ratio_curr"),
     errorSummary: text("error_summary"),
+    failureKind: varchar("failure_kind", { length: 40 }),
+    warningsJson: jsonb("warnings_json").$type<VendorSyncRunWarningsJson | null>(),
     metricsJson: jsonb("metrics_json")
       .$type<Record<string, unknown>>()
       .notNull()

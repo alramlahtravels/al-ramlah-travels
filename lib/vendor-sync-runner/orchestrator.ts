@@ -2,11 +2,13 @@ import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { VENDOR_REGISTRY } from "../domain/vendor-registry"
 import { DeltaIngestionError, ingestVendorDelta } from "./delta-ingestor"
 import {
-  computeCooldownExpiryIso,
+  classifyVendorError,
   createMcpTransport,
-  detectAntiBanOrChallengeError,
+  type ClassifiedVendorFailure,
+  type McpCallOptions,
   type VendorMcpTransport,
 } from "./mcp-transport"
 import {
@@ -23,12 +25,11 @@ import {
   selectPendingSaerFlightsFromQueue,
 } from "./priority-queue"
 import {
-  getScheduledTaskStatus,
-  installScheduledTask,
-  uninstallScheduledTask,
+  getRunnerScheduleStatus,
+  installRunnerSchedule,
+  uninstallRunnerSchedule,
   type ExecCommandFn,
-  type Win32ScheduleStatus,
-} from "./scheduler-win32"
+} from "./scheduler"
 import {
   RotatingRunnerLogger,
   SyncLockHeldError,
@@ -58,8 +59,11 @@ import {
   type AlRamlahVendorSyncTicketV2,
   type JinnahPackagesCache,
   type LiveVendorSyncSettings,
+  type RunnerScheduleStatus,
   type RunnerVendorKey,
   type SaerDeepCache,
+  type SchedulerMode,
+  type ValidationVendorFailureKind,
   type VendorCooldownStatus,
   type VendorDeltaIngestionResult,
   type VendorSyncCliArgs,
@@ -69,13 +73,15 @@ import {
   type VendorSyncRunStatus,
   type VendorSyncRunTelemetryPayload,
   type VendorSyncRunTriggerKind,
+  type VendorSyncRunWarningsJson,
+  type VendorSyncSchemaVersion,
   type VendorSyncState,
 } from "./types"
 
 const DEFAULT_UPSKY_COMMISSION_DEDUCTION_PKR = 22_000
 const DEFAULT_JINNAH_COMMISSION_DEDUCTION_PKR = 0
-const SCHEDULED_JITTER_MAX_MS = 480_000 // 0..8 minutes
-const SCHEDULED_SOFT_DEADLINE_MS = 38 * 60 * 1000 // 38m soft budget inside 42m Win32 limit
+export const SCHEDULED_JITTER_MAX_MS = 180_000 // 0..3 minutes
+export const SCHEDULED_SOFT_DEADLINE_MS = 34 * 60 * 1000 // 34m post-jitter work budget inside 42m limit
 const BOOTSTRAP_BREATHER_MIN_MS = 45_000
 const BOOTSTRAP_BREATHER_MAX_MS = 75_000
 
@@ -149,23 +155,26 @@ export function resolveHttpSyncConfig(options: {
   const webEnv = isTestMode
     ? {}
     : parseSimpleDotenv(path.join(options.webDir, ".env"))
-  const upskyEnv = isTestMode
-    ? {}
-    : parseSimpleDotenv(path.join(options.homeDir, ".upsky-mcp", ".env"))
-  const saerEnv = isTestMode
-    ? {}
-    : parseSimpleDotenv(path.join(options.homeDir, ".saer-mcp", ".env"))
-  const tfcEnv = isTestMode
-    ? {}
-    : parseSimpleDotenv(path.join(options.homeDir, ".tfctours-mcp", ".env"))
-  const jinnahEnv = isTestMode
-    ? {}
-    : parseSimpleDotenv(
-        path.join(options.homeDir, ".jinnah-travels-mcp", ".env")
+  const vendorHomeEnvs: Record<string, string>[] = isTestMode
+    ? []
+    : VENDOR_REGISTRY.map((entry) =>
+        parseSimpleDotenv(path.join(options.homeDir, entry.mcpHomeDirName, ".env"))
       )
-  const rahimiaEnv = isTestMode
-    ? {}
-    : parseSimpleDotenv(path.join(options.homeDir, ".rahimia-mcp", ".env"))
+
+  let vendorTokenFallback = ""
+  let vendorUrlFallback = ""
+  for (const envMap of vendorHomeEnvs) {
+    if (!vendorTokenFallback) {
+      vendorTokenFallback = (
+        envMap.ALRAMLAH_SYNC_TOKEN ||
+        envMap.VENDOR_SYNC_TOKEN ||
+        ""
+      ).trim()
+    }
+    if (!vendorUrlFallback) {
+      vendorUrlFallback = (envMap.ALRAMLAH_SYNC_URL || "").trim()
+    }
+  }
 
   const syncToken = (
     process.env.VENDOR_SYNC_TOKEN ||
@@ -173,26 +182,13 @@ export function resolveHttpSyncConfig(options: {
     webLocalEnv.VENDOR_SYNC_TOKEN ||
     webAuditEnv.VENDOR_SYNC_TOKEN ||
     webEnv.VENDOR_SYNC_TOKEN ||
-    upskyEnv.ALRAMLAH_SYNC_TOKEN ||
-    upskyEnv.VENDOR_SYNC_TOKEN ||
-    saerEnv.ALRAMLAH_SYNC_TOKEN ||
-    saerEnv.VENDOR_SYNC_TOKEN ||
-    tfcEnv.ALRAMLAH_SYNC_TOKEN ||
-    tfcEnv.VENDOR_SYNC_TOKEN ||
-    jinnahEnv.ALRAMLAH_SYNC_TOKEN ||
-    jinnahEnv.VENDOR_SYNC_TOKEN ||
-    rahimiaEnv.ALRAMLAH_SYNC_TOKEN ||
-    rahimiaEnv.VENDOR_SYNC_TOKEN ||
+    vendorTokenFallback ||
     ""
   ).trim()
 
   const explicitUrl = (
     process.env.ALRAMLAH_SYNC_URL ||
-    upskyEnv.ALRAMLAH_SYNC_URL ||
-    saerEnv.ALRAMLAH_SYNC_URL ||
-    tfcEnv.ALRAMLAH_SYNC_URL ||
-    jinnahEnv.ALRAMLAH_SYNC_URL ||
-    rahimiaEnv.ALRAMLAH_SYNC_URL ||
+    vendorUrlFallback ||
     ""
   ).trim()
 
@@ -218,6 +214,9 @@ export interface LiveVendorSyncConfigEntry {
   vendor: RunnerVendorKey
   commissionDeductionPkr: number
   isActive: boolean
+  autoPublishNewItems?: boolean
+  autoPublishPackages?: boolean
+  autoPublishTickets?: boolean
 }
 
 export interface LiveVendorSyncConfigEnvelope {
@@ -340,6 +339,9 @@ export async function fetchLiveVendorSyncConfigEnvelope(params: {
     slug?: string
     commissionDeductionPkr?: number
     isActive?: boolean
+    autoPublishNewItems?: boolean
+    autoPublishPackages?: boolean
+    autoPublishTickets?: boolean
   }>) {
     if (!rawEntry || typeof rawEntry !== "object") continue
     const vendorKey =
@@ -353,10 +355,25 @@ export async function fetchLiveVendorSyncConfigEnvelope(params: {
       rawEntry.commissionDeductionPkr >= 0
         ? Math.floor(rawEntry.commissionDeductionPkr)
         : 0
+    const autoPublishNewItems =
+      typeof rawEntry.autoPublishNewItems === "boolean"
+        ? rawEntry.autoPublishNewItems
+        : true
+    const autoPublishPackages =
+      typeof rawEntry.autoPublishPackages === "boolean"
+        ? rawEntry.autoPublishPackages
+        : autoPublishNewItems
+    const autoPublishTickets =
+      typeof rawEntry.autoPublishTickets === "boolean"
+        ? rawEntry.autoPublishTickets
+        : autoPublishNewItems
     vendors[vendorKey] = {
       vendor: vendorKey,
       commissionDeductionPkr: commission,
       isActive: rawEntry.isActive !== false,
+      autoPublishNewItems,
+      autoPublishPackages,
+      autoPublishTickets,
     }
   }
 
@@ -463,11 +480,15 @@ function buildRunTelemetryPayload(params: {
 }): VendorSyncRunTelemetryPayload {
   const { outcome, cooldown } = params
   const ing = outcome.ingestion
+  const partialIng = outcome.partialIngestion
 
-  let itemsPublished = 0
-  let itemsStaged = 0
-  let itemsClosed = 0
-  let itemsQuarantined = Math.max(0, Math.trunc(ing?.quarantinedCount ?? 0))
+  let itemsPublished = partialIng?.itemsPublished ?? 0
+  let itemsStaged = partialIng?.itemsStaged ?? 0
+  let itemsClosed = partialIng?.itemsClosed ?? 0
+  let itemsQuarantined = Math.max(
+    0,
+    Math.trunc(ing?.quarantinedCount ?? partialIng?.itemsQuarantined ?? 0)
+  )
 
   if (ing) {
     let responseQuarantinedSum = 0
@@ -481,13 +502,20 @@ function buildRunTelemetryPayload(params: {
       itemsPublished +=
         numField(summary, "autoPublishedPackages") +
         numField(summary, "autoUpdatedPackages") +
+        numField(summary, "updatedPublishedPackages") +
         numField(summary, "autoPublishedTickets") +
-        numField(summary, "autoUpdatedTickets")
+        numField(summary, "autoUpdatedTickets") +
+        numField(summary, "updatedPublishedTickets")
       itemsStaged +=
-        numField(summary, "stagedPackages") + numField(summary, "stagedTickets")
+        numField(summary, "stagedPackages") +
+        numField(summary, "stagedTickets") +
+        numField(summary, "packagesStaged") +
+        numField(summary, "ticketsStaged")
       itemsClosed +=
         numField(summary, "closedMissingPackages") +
-        numField(summary, "closedMissingTickets")
+        numField(summary, "closedMissingTickets") +
+        numField(summary, "reconciledPackagesClosed") +
+        numField(summary, "reconciledTicketsClosed")
       responseQuarantinedSum +=
         typeof summary.quarantinedCount === "number" &&
         Number.isFinite(summary.quarantinedCount)
@@ -517,7 +545,21 @@ function buildRunTelemetryPayload(params: {
   if (outcome.status === "skipped_cooldown") {
     status = "cooldown"
   } else if (outcome.status === "error") {
-    status = cooldown.active ? "cooldown" : "failed"
+    if (
+      outcome.failureKind === "transient_reload" ||
+      (outcome.failureKind === "partial_chunk_failure" &&
+        (partialIng?.postsSent ?? 0) > 0)
+    ) {
+      status = "partial"
+    } else if (
+      cooldown.active &&
+      outcome.failureKind !== "auth_expired" &&
+      outcome.failureKind !== "rpc_timeout"
+    ) {
+      status = "cooldown"
+    } else {
+      status = "failed"
+    }
   } else if (outcome.status === "skipped_empty") {
     status = "partial"
   } else if (ing && ing.dropBreakerTripped.length > 0) {
@@ -527,6 +569,21 @@ function buildRunTelemetryPayload(params: {
   } else {
     status = "succeeded"
   }
+
+  const failureKind: ValidationVendorFailureKind | null =
+    outcome.failureKind ??
+    (ing && ing.dropBreakerTripped.length > 0
+      ? "drop_breaker"
+      : outcome.discountCanaryDrifted
+        ? "discount_canary"
+        : null)
+
+  const warningsList = (outcome.warnings ?? [])
+    .map((w) => w.trim())
+    .filter((w) => w.length > 0)
+    .slice(0, 100)
+  const warningsJson: VendorSyncRunWarningsJson | null =
+    warningsList.length > 0 ? warningsList : null
 
   const phase: VendorSyncRunPhase =
     params.phaseOverride ??
@@ -544,11 +601,13 @@ function buildRunTelemetryPayload(params: {
     ? Number.parseInt(httpMatch[1]!, 10)
     : null
   const httpStatus =
-    parsedHttpStatus !== null &&
+    outcome.httpStatus ??
+    partialIng?.httpStatus ??
+    (parsedHttpStatus !== null &&
     parsedHttpStatus >= 100 &&
     parsedHttpStatus <= 599
       ? parsedHttpStatus
-      : null
+      : null)
 
   return {
     runId: params.runId,
@@ -569,14 +628,22 @@ function buildRunTelemetryPayload(params: {
     dropRatioPrev: ing?.dropRatioPrev ?? null,
     dropRatioCurr: ing?.dropRatioCurr ?? null,
     errorSummary: outcome.reason ? outcome.reason.slice(0, 500) : null,
+    failureKind,
+    warningsJson,
     metricsJson: {
-      postsSent: ing?.postsSent ?? 0,
+      postsSent: ing?.postsSent ?? partialIng?.postsSent ?? 0,
       reconciliationAttached: ing?.reconciliationAttached ?? false,
       saerDeepExpandedCount: outcome.saerDeepExpandedCount ?? 0,
       saerSeatPatchedCount: outcome.saerSeatPatchedCount ?? 0,
       jinnahPagesFetched: outcome.jinnahPagesFetched ?? 0,
       jinnahSweepCompleted: outcome.jinnahSweepCompleted ?? false,
       dropBreakerTripped: ing?.dropBreakerTripped ?? [],
+      ...(outcome.discountCanaryDrifted ? { discountCanaryDrifted: true } : {}),
+      ...((ing?.quarantinedRefs?.length ?? 0) > 0
+        ? { quarantinedRefs: ing!.quarantinedRefs }
+        : (partialIng?.quarantinedRefs?.length ?? 0) > 0
+          ? { quarantinedRefs: partialIng!.quarantinedRefs }
+          : {}),
       ...(params.serverPktNowIso
         ? { serverPktNowIso: params.serverPktNowIso }
         : {}),
@@ -592,28 +659,34 @@ export async function triggerNextjsCacheRevalidation(params: {
   syncUrl: string
   syncToken: string
   vendor?: RunnerVendorKey
+  packagesMutated?: boolean
+  ticketsMutated?: boolean
+  hotelsMutated?: boolean
+  reason?: string
   fetchImpl?: typeof fetch
 }): Promise<boolean> {
   const token = params.syncToken.trim()
   if (token.length < 24) return false
 
   const fetchFn = params.fetchImpl ?? fetch
-  const payloadVendor =
-    params.vendor === "tfc" ? "tfctours" : (params.vendor ?? "upsky")
+  const revalidateUrl = new URL(
+    "/api/admin/vendor-sync/revalidate",
+    params.syncUrl
+  ).toString()
 
-  const res = await fetchFn(params.syncUrl, {
+  const res = await fetchFn(revalidateUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
-      "x-force-revalidate": "1",
     },
     body: JSON.stringify({
-      schemaVersion: "al-ramlah-vendor-sync/v2",
-      vendor: payloadVendor,
-      exportedAtIso: new Date().toISOString(),
-      packages: [],
-      tickets: [],
+      packagesMutated: params.packagesMutated ?? true,
+      ticketsMutated: params.ticketsMutated ?? true,
+      hotelsMutated: params.hotelsMutated ?? true,
+      reason:
+        params.reason ??
+        (params.vendor ? `runner_revalidate:${params.vendor}` : "runner_revalidate"),
     }),
     signal: AbortSignal.timeout(30_000),
   })
@@ -905,7 +978,7 @@ export interface VendorSyncStatusReport {
   stateDir: string
   pktClock: ReturnType<typeof getPktClock>
   withinActiveHours: boolean
-  schedule: Win32ScheduleStatus
+  schedule: RunnerScheduleStatus
   vendors: Record<RunnerVendorKey, VendorStatusReportItem>
   saerQueueProgress: {
     totalActive: number
@@ -935,6 +1008,7 @@ export function buildVendorSyncStatusReport(options?: {
   transport?: Pick<VendorMcpTransport, "readCooldown">
   now?: Date
   platform?: NodeJS.Platform
+  schedulerMode?: SchedulerMode
   execCommand?: ExecCommandFn
 }): VendorSyncStatusReport {
   const now = options?.now ?? new Date()
@@ -949,67 +1023,26 @@ export function buildVendorSyncStatusReport(options?: {
   const jinnahCache = loadJinnahPackagesCache(paths)
   const pktClock = getPktClock(now)
   const withinActiveHours = isWithinPktActiveHours(now, config.activeHoursPkt)
-  const schedule = getScheduledTaskStatus({
+  const schedule = getRunnerScheduleStatus({
+    mode: options?.schedulerMode,
     platform: options?.platform,
     execCommand: options?.execCommand,
   })
 
-  const vendors: Record<RunnerVendorKey, VendorStatusReportItem> = {
-    upsky: {
-      vendor: "upsky",
-      cooldown: getEffectiveVendorCooldown("upsky", state, transport, nowMs),
-      lastSummaryAtIso: state.vendors.upsky.lastSummaryAtIso,
-      lastDeepAtIso: state.vendors.upsky.lastDeepAtIso,
+  const vendors = {} as Record<RunnerVendorKey, VendorStatusReportItem>
+  for (const key of RUNNER_VENDOR_KEYS) {
+    const entry = state.vendors[key]
+    vendors[key] = {
+      vendor: key,
+      cooldown: getEffectiveVendorCooldown(key, state, transport, nowMs),
+      lastSummaryAtIso: entry.lastSummaryAtIso,
+      lastDeepAtIso: entry.lastDeepAtIso,
       hashedCounts: {
-        packages: Object.keys(state.vendors.upsky.itemHashes.packages).length,
-        tickets: Object.keys(state.vendors.upsky.itemHashes.tickets).length,
-        hotels: Object.keys(state.vendors.upsky.itemHashes.hotels).length,
+        packages: Object.keys(entry.itemHashes.packages).length,
+        tickets: Object.keys(entry.itemHashes.tickets).length,
+        hotels: Object.keys(entry.itemHashes.hotels).length,
       },
-    },
-    saer: {
-      vendor: "saer",
-      cooldown: getEffectiveVendorCooldown("saer", state, transport, nowMs),
-      lastSummaryAtIso: state.vendors.saer.lastSummaryAtIso,
-      lastDeepAtIso: state.vendors.saer.lastDeepAtIso,
-      hashedCounts: {
-        packages: Object.keys(state.vendors.saer.itemHashes.packages).length,
-        tickets: Object.keys(state.vendors.saer.itemHashes.tickets).length,
-        hotels: Object.keys(state.vendors.saer.itemHashes.hotels).length,
-      },
-    },
-    tfc: {
-      vendor: "tfc",
-      cooldown: getEffectiveVendorCooldown("tfc", state, transport, nowMs),
-      lastSummaryAtIso: state.vendors.tfc.lastSummaryAtIso,
-      lastDeepAtIso: state.vendors.tfc.lastDeepAtIso,
-      hashedCounts: {
-        packages: Object.keys(state.vendors.tfc.itemHashes.packages).length,
-        tickets: Object.keys(state.vendors.tfc.itemHashes.tickets).length,
-        hotels: Object.keys(state.vendors.tfc.itemHashes.hotels).length,
-      },
-    },
-    jinnah: {
-      vendor: "jinnah",
-      cooldown: getEffectiveVendorCooldown("jinnah", state, transport, nowMs),
-      lastSummaryAtIso: state.vendors.jinnah.lastSummaryAtIso,
-      lastDeepAtIso: state.vendors.jinnah.lastDeepAtIso,
-      hashedCounts: {
-        packages: Object.keys(state.vendors.jinnah.itemHashes.packages).length,
-        tickets: Object.keys(state.vendors.jinnah.itemHashes.tickets).length,
-        hotels: Object.keys(state.vendors.jinnah.itemHashes.hotels).length,
-      },
-    },
-    rahimia: {
-      vendor: "rahimia",
-      cooldown: getEffectiveVendorCooldown("rahimia", state, transport, nowMs),
-      lastSummaryAtIso: state.vendors.rahimia.lastSummaryAtIso,
-      lastDeepAtIso: state.vendors.rahimia.lastDeepAtIso,
-      hashedCounts: {
-        packages: Object.keys(state.vendors.rahimia.itemHashes.packages).length,
-        tickets: Object.keys(state.vendors.rahimia.itemHashes.tickets).length,
-        hotels: Object.keys(state.vendors.rahimia.itemHashes.hotels).length,
-      },
-    },
+    }
   }
 
   let totalActive = 0
@@ -1091,7 +1124,7 @@ export function formatVendorSyncStatusReport(
     `PKT Clock     : ${report.pktClock.timestampPkt} (${report.withinActiveHours ? `IN WINDOW ${String(report.config.activeHoursPkt.startHour).padStart(2, "0")}:00-${String(report.config.activeHoursPkt.endHour).padStart(2, "0")}:00 PKT` : `OUTSIDE WINDOW ${String(report.config.activeHoursPkt.startHour).padStart(2, "0")}:00-${String(report.config.activeHoursPkt.endHour).padStart(2, "0")}:00 PKT`})`
   )
   lines.push(
-    `Win32 Task    : ${report.schedule.taskName} -> ${report.schedule.installed ? `${report.schedule.status} (next=${report.schedule.nextRunTime ?? "n/a"})` : report.schedule.status}`
+    `Scheduler     : [${report.schedule.mode}] ${report.schedule.taskName} -> ${report.schedule.installed ? `${report.schedule.status} (next=${report.schedule.nextRunTime ?? "n/a"})` : report.schedule.status}`
   )
   lines.push(`State Dir     : ${report.stateDir}`)
   lines.push("")
@@ -1122,10 +1155,25 @@ export function formatVendorSyncStatusReport(
   return lines.join("\n")
 }
 
+export interface PartialIngestionTelemetry {
+  postsSent: number
+  itemsPublished: number
+  itemsStaged: number
+  itemsQuarantined: number
+  itemsClosed: number
+  httpStatus: number | null
+  quarantinedRefs: string[]
+}
+
 export interface VendorCycleOutcome {
   vendor: RunnerVendorKey
   status: "synced" | "skipped_cooldown" | "skipped_empty" | "error"
   reason?: string
+  failureKind?: ValidationVendorFailureKind | null
+  httpStatus?: number | null
+  warnings?: string[]
+  discountCanaryDrifted?: boolean
+  partialIngestion?: PartialIngestionTelemetry
   summaryCounts?: { packages: number; tickets: number; hotels: number }
   saerDeepExpandedCount?: number
   saerSeatPatchedCount?: number
@@ -1161,6 +1209,7 @@ export interface OrchestratorDeps {
   randomFn?: () => number
   nowFn?: () => number
   platform?: NodeJS.Platform
+  schedulerMode?: SchedulerMode
   execCommand?: ExecCommandFn
   isPidAlive?: (pid: number) => boolean
   upskyCommissionDeductionPkr?: number
@@ -1175,18 +1224,83 @@ export interface OrchestratorDeps {
   logOutput?: (line: string) => void
 }
 
-function recordCooldownOnState(
+function recordFailureOnState(
   state: VendorSyncState,
   vendor: RunnerVendorKey,
   err: unknown,
   nowMs: number
-): string | null {
-  const detected = detectAntiBanOrChallengeError(err)
-  if (!detected.isAntiBan) return null
-  const untilIso = computeCooldownExpiryIso(nowMs, detected.cooldownUntilIso)
-  state.vendors[vendor].cooldownUntilIso = untilIso
-  state.vendors[vendor].cooldownReason = detected.reason
-  return untilIso
+): ClassifiedVendorFailure {
+  const classified = classifyVendorError(err, { vendor, nowMs })
+  const entry = state.vendors[vendor]
+  entry.lastFailureKind = classified.failureKind
+  if (classified.shouldSetCooldown && classified.cooldownUntilIso) {
+    entry.cooldownUntilIso = classified.cooldownUntilIso
+    entry.cooldownReason = classified.reason
+  }
+  if (classified.deferredUntilIso) {
+    entry.deferredUntilIso = classified.deferredUntilIso
+  }
+  return classified
+}
+
+function extractPayloadWarnings(
+  payload: AlRamlahVendorSyncPayloadV2 | undefined
+): { warnings: string[]; discountCanaryDrifted: boolean } {
+  if (!payload) return { warnings: [], discountCanaryDrifted: false }
+  const warnings: string[] = []
+  let discountCanaryDrifted = false
+
+  if (Array.isArray(payload.portalMeta?.warnings)) {
+    for (const w of payload.portalMeta.warnings) {
+      if (typeof w === "string" && w.trim()) warnings.push(w.trim())
+    }
+  }
+  if (Array.isArray(payload.fulfillmentPolicy?.warnings)) {
+    for (const w of payload.fulfillmentPolicy.warnings) {
+      if (typeof w === "string" && w.trim()) warnings.push(w.trim())
+    }
+  }
+  if (Array.isArray(payload.quarantineWarnings)) {
+    for (const w of payload.quarantineWarnings) {
+      if (typeof w === "string" && w.trim()) warnings.push(w.trim())
+    }
+  }
+  if (payload.discountCanary?.drifted === true) {
+    discountCanaryDrifted = true
+    const note = payload.discountCanary.note?.trim()
+    warnings.push(
+      note
+        ? `discount_canary: ${note}`
+        : `discount_canary: observed portal discount drifted (pkg=${String(payload.discountCanary.observedPackageDiscountPkr ?? "n/a")}, tkt=${String(payload.discountCanary.observedTicketDiscountPkr ?? "n/a")}).`
+    )
+  }
+  if (
+    payload.authHealth &&
+    (!payload.authHealth.authenticated || payload.authHealth.requiresOperatorLogin)
+  ) {
+    warnings.push(
+      `auth_health: ${payload.authHealth.reason ?? "Portal authentication requires operator attention."}`
+    )
+  }
+
+  return {
+    warnings: Array.from(new Set(warnings)),
+    discountCanaryDrifted,
+  }
+}
+
+function buildPartialIngestionFromError(
+  err: DeltaIngestionError
+): PartialIngestionTelemetry {
+  return {
+    postsSent: err.postsSent,
+    itemsPublished: err.itemsPublished,
+    itemsStaged: err.itemsStaged,
+    itemsQuarantined: err.itemsQuarantined,
+    itemsClosed: err.itemsClosed,
+    httpStatus: err.httpStatus,
+    quarantinedRefs: err.quarantinedRefs,
+  }
 }
 
 async function runJinnahCycle(params: {
@@ -1204,6 +1318,9 @@ async function runJinnahCycle(params: {
   nowMs: number
   nowFn?: () => number
   deadlineAtMs?: number
+  onHeartbeat?: () => void
+  autoPublishPackages?: boolean
+  autoPublishTickets?: boolean
   fetchImpl?: typeof fetch
   sleepFn: (ms: number) => Promise<void>
   jinnahCommissionDeductionPkr: number
@@ -1233,7 +1350,18 @@ async function runJinnahCycle(params: {
     nowMs,
   } = params
   const nowIso = new Date(nowMs).toISOString()
-  const autoPublish = args.stageOnly ? false : config.autoPublish
+  const autoPublishPackages = args.stageOnly
+    ? false
+    : (params.autoPublishPackages ?? config.autoPublish)
+  const autoPublishTickets = args.stageOnly
+    ? false
+    : (params.autoPublishTickets ?? config.autoPublish)
+  const mcpCallOpts: McpCallOptions = {
+    isScheduledRun: args.scheduled,
+    deadlineAtMs: params.deadlineAtMs,
+    onHeartbeat: params.onHeartbeat,
+    nowFn: params.nowFn,
+  }
 
   let jinnahCache = pruneExpiredJinnahCache(
     params.jinnahCache,
@@ -1252,22 +1380,36 @@ async function runJinnahCycle(params: {
   let jinnahCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
   let jinnahTickets: AlRamlahVendorSyncTicketV2[] = []
   let jinnahPortalMeta: AlRamlahVendorSyncPayloadV2["portalMeta"] | undefined
+  let jinnahSchemaVersion: VendorSyncSchemaVersion = "al-ramlah-vendor-sync/v2"
+  let jinnahExplicitEmptyPackageScope = false
+  let jinnahExplicitEmptyTicketScope = false
   let jinnahExportedAtIso = nowIso
+  const jinnahWarnings: string[] = []
+  let jinnahCanaryDrifted = false
 
   if (!params.jinnahPhase2Only) {
     try {
       const p1 = await transport.fetchJinnahGroupsSnapshot(
         todayPkt,
-        params.jinnahCommissionDeductionPkr
+        params.jinnahCommissionDeductionPkr,
+        mcpCallOpts
       )
       const p1Packages = p1.packages ?? []
       jinnahTickets = p1.tickets ?? []
       jinnahCatalog = p1.calculatorCatalog
       jinnahPortalMeta = p1.portalMeta
+      jinnahSchemaVersion = p1.schemaVersion ?? "al-ramlah-vendor-sync/v2"
+      jinnahExplicitEmptyPackageScope =
+        p1.reconciliation?.explicitEmptyPackageScope === true
+      jinnahExplicitEmptyTicketScope =
+        p1.reconciliation?.explicitEmptyTicketScope === true
       jinnahExportedAtIso = p1.exportedAtIso || nowIso
-      phase1Healthy = p1Packages.length > 0
+      const p1Warn = extractPayloadWarnings(p1)
+      jinnahWarnings.push(...p1Warn.warnings)
+      if (p1Warn.discountCanaryDrifted) jinnahCanaryDrifted = true
+      phase1Healthy = p1Packages.length > 0 || jinnahExplicitEmptyPackageScope
 
-      if (!phase1Healthy) {
+      if (!phase1Healthy && jinnahTickets.length === 0 && !jinnahExplicitEmptyTicketScope) {
         logger.log(
           "warn",
           "jinnah.summary_empty",
@@ -1283,6 +1425,8 @@ async function runJinnahCycle(params: {
             vendor: "jinnah",
             status: "skipped_empty",
             reason: "Phase 1 returned 0 packages",
+            warnings: jinnahWarnings,
+            discountCanaryDrifted: jinnahCanaryDrifted,
           },
         }
       }
@@ -1333,18 +1477,25 @@ async function runJinnahCycle(params: {
       }
       saveState(paths, state)
     } catch (err: unknown) {
-      const until = recordCooldownOnState(state, "jinnah", err, nowMs)
+      const classified = recordFailureOnState(state, "jinnah", err, nowMs)
       saveState(paths, state)
       const msg = err instanceof Error ? err.message : String(err)
       logger.log("error", "jinnah.phase1_error", msg, {
-        cooldownUntilIso: until,
+        failureKind: classified.failureKind,
+        cooldownUntilIso: classified.cooldownUntilIso,
       })
       return {
         deepCache,
         jinnahCache,
         jinnahPhase1Refs: phase1Refs,
         jinnahPhase1OptionRefs: phase1OptionRefs,
-        outcome: { vendor: "jinnah", status: "error", reason: msg },
+        outcome: {
+          vendor: "jinnah",
+          status: "error",
+          reason: msg,
+          failureKind: classified.failureKind,
+          httpStatus: classified.httpStatus,
+        },
       }
     }
   }
@@ -1352,6 +1503,7 @@ async function runJinnahCycle(params: {
   let sweepJustCompleted = false
   let jinnahPagesFetched = 0
   let jinnahPhase2Failed = false
+  let jinnahPhase2Failure: ClassifiedVendorFailure | null = null
   let nextSeenOptionRefsByGroup: Record<string, string[]> = {
     ...state.jinnahCursor.seenOptionRefsByGroup,
   }
@@ -1359,12 +1511,19 @@ async function runJinnahCycle(params: {
 
   const maxPages = Math.max(1, Math.min(8, config.jinnahPagesPerCycle))
   for (let step = 0; step < maxPages; step += 1) {
+    if (
+      params.deadlineAtMs !== undefined &&
+      (params.nowFn ?? Date.now)() >= params.deadlineAtMs
+    ) {
+      break
+    }
     const currentPage = state.jinnahCursor.nextPage
     try {
       const pageRes = await transport.fetchJinnahPackagesPage(
         currentPage,
         todayPkt,
-        params.jinnahCommissionDeductionPkr
+        params.jinnahCommissionDeductionPkr,
+        mcpCallOpts
       )
       if (
         jinnahPortalMeta === undefined &&
@@ -1375,6 +1534,13 @@ async function runJinnahCycle(params: {
       if (params.jinnahPhase2Only && pageRes.payload.exportedAtIso) {
         jinnahExportedAtIso = pageRes.payload.exportedAtIso
       }
+      if (pageRes.payload.schemaVersion === "al-ramlah-vendor-sync/v2.1") {
+        jinnahSchemaVersion = "al-ramlah-vendor-sync/v2.1"
+      }
+      const pageWarn = extractPayloadWarnings(pageRes.payload)
+      jinnahWarnings.push(...pageWarn.warnings)
+      if (pageWarn.discountCanaryDrifted) jinnahCanaryDrifted = true
+
       const paginationReliable =
         pageRes.pagination.paginationReliable ??
         (pageRes.pagination.totalPages !== null &&
@@ -1456,12 +1622,13 @@ async function runJinnahCycle(params: {
       saveState(paths, state)
     } catch (err: unknown) {
       jinnahPhase2Failed = true
-      const until = recordCooldownOnState(state, "jinnah", err, nowMs)
+      jinnahPhase2Failure = recordFailureOnState(state, "jinnah", err, nowMs)
       saveState(paths, state)
       const msg = err instanceof Error ? err.message : String(err)
       logger.log("warn", "jinnah.phase2_error", msg, {
         page: currentPage,
-        cooldownUntilIso: until,
+        failureKind: jinnahPhase2Failure.failureKind,
+        cooldownUntilIso: jinnahPhase2Failure.cooldownUntilIso,
       })
       break
     }
@@ -1522,37 +1689,36 @@ async function runJinnahCycle(params: {
     phase1Healthy &&
     !jinnahPhase2Failed &&
     sweepJustCompleted &&
-    completedSweepActiveRefs.length > 0
-  const hasJinnahTicketsToTrack =
-    jinnahTickets.length > 0 ||
-    Object.keys(state.vendors.jinnah.itemHashes.tickets).length > 0
-  const canReconcileTickets =
+    (completedSweepActiveRefs.length > 0 || jinnahExplicitEmptyPackageScope)
+  const ticketScanHealthy =
     phase1RanCleanly &&
-    phase1Healthy &&
     !jinnahPhase2Failed &&
-    (hasJinnahTicketsToTrack ||
-      sweepJustCompleted ||
-      Boolean(args.forceReconcile))
+    (jinnahTickets.length > 0 || jinnahExplicitEmptyTicketScope)
 
   let ingestion: VendorDeltaIngestionResult
   try {
     ingestion = await ingestVendorDelta({
       vendor: "jinnah",
+      schemaVersion: jinnahSchemaVersion,
       exportedAtIso: jinnahExportedAtIso,
       portalMeta: jinnahPortalMeta,
       packages: workingPackages,
       tickets: jinnahTickets,
       calculatorCatalog: jinnahCatalog,
       prevHashes: state.vendors.jinnah.itemHashes,
-      summaryScanHealthy: canReconcilePackages,
+      summaryScanHealthy: canReconcilePackages || ticketScanHealthy,
       packageScanHealthy: canReconcilePackages,
-      ticketScanHealthy: canReconcileTickets,
-      ticketScopeComplete: canReconcileTickets && jinnahTickets.length === 0,
+      ticketScanHealthy,
+      explicitEmptyPackageScope: jinnahExplicitEmptyPackageScope,
+      explicitEmptyTicketScope: jinnahExplicitEmptyTicketScope,
+      packageScopeComplete:
+        canReconcilePackages && completedSweepActiveRefs.length === 0,
+      ticketScopeComplete: ticketScanHealthy && jinnahTickets.length === 0,
       reconcileWithFlight: canReconcilePackages,
       reconcileLandOnly:
         canReconcilePackages &&
         workingPackages.some((p) => p.packageMode === "land_only"),
-      reconcileTickets: canReconcileTickets,
+      reconcileTickets: ticketScanHealthy,
       forceReconcile: args.forceReconcile,
       forceRevalidate: state.vendors.jinnah.needsRevalidation,
       dropBreakerRatio: params.dropBreakerRatio,
@@ -1562,16 +1728,18 @@ async function runJinnahCycle(params: {
         state.vendors.jinnah.consecutiveDropConfirmations,
       deadlineAtMs: params.deadlineAtMs,
       nowFn: params.nowFn,
+      onHeartbeat: params.onHeartbeat,
       activePackageRefs: canReconcilePackages
         ? completedSweepActiveRefs
         : undefined,
-      activeTicketRefs: canReconcileTickets
+      activeTicketRefs: ticketScanHealthy
         ? jinnahTickets.map((t) => t.vendorExternalRef)
         : undefined,
       syncUrl,
       syncToken,
       chunkDelayMs: config.chunkDelayMs,
-      autoPublish,
+      autoPublishPackages,
+      autoPublishTickets,
       dryRun: args.dryRun,
       fetchImpl: params.fetchImpl,
       sleepFn: params.sleepFn,
@@ -1581,9 +1749,33 @@ async function runJinnahCycle(params: {
       },
     })
   } catch (err: unknown) {
-    if (err instanceof DeltaIngestionError && err.needsRevalidation) {
-      state.vendors.jinnah.needsRevalidation = true
+    if (err instanceof DeltaIngestionError) {
+      if (err.needsRevalidation) {
+        state.vendors.jinnah.needsRevalidation = true
+      }
+      state.vendors.jinnah.lastFailureKind = "partial_chunk_failure"
       saveState(paths, state)
+      const msg = err.message
+      logger.log("error", "jinnah.ingest_error", msg, {
+        postsSent: err.postsSent,
+        httpStatus: err.httpStatus,
+      })
+      return {
+        deepCache,
+        jinnahCache,
+        jinnahPhase1Refs: phase1Refs,
+        jinnahPhase1OptionRefs: phase1OptionRefs,
+        outcome: {
+          vendor: "jinnah",
+          status: "error",
+          reason: msg,
+          failureKind: "partial_chunk_failure",
+          httpStatus: err.httpStatus,
+          partialIngestion: buildPartialIngestionFromError(err),
+          warnings: jinnahWarnings,
+          discountCanaryDrifted: jinnahCanaryDrifted,
+        },
+      }
     }
     const msg = err instanceof Error ? err.message : String(err)
     logger.log("error", "jinnah.ingest_error", msg)
@@ -1592,7 +1784,13 @@ async function runJinnahCycle(params: {
       jinnahCache,
       jinnahPhase1Refs: phase1Refs,
       jinnahPhase1OptionRefs: phase1OptionRefs,
-      outcome: { vendor: "jinnah", status: "error", reason: msg },
+      outcome: {
+        vendor: "jinnah",
+        status: "error",
+        reason: msg,
+        warnings: jinnahWarnings,
+        discountCanaryDrifted: jinnahCanaryDrifted,
+      },
     }
   }
 
@@ -1637,10 +1835,15 @@ async function runJinnahCycle(params: {
       ...(jinnahPhase2Failed
         ? {
             reason:
+              jinnahPhase2Failure?.reason ??
               state.vendors.jinnah.cooldownReason ??
               "Jinnah Phase 2 interrupted; reconciliation suppressed",
+            failureKind: jinnahPhase2Failure?.failureKind ?? null,
+            httpStatus: jinnahPhase2Failure?.httpStatus ?? null,
           }
         : {}),
+      warnings: Array.from(new Set(jinnahWarnings)),
+      discountCanaryDrifted: jinnahCanaryDrifted,
       summaryCounts: {
         packages: workingPackages.length,
         tickets: jinnahTickets.length,
@@ -1671,6 +1874,9 @@ async function runSingleVendorCycle(params: {
   nowMs: number
   nowFn?: () => number
   deadlineAtMs?: number
+  onHeartbeat?: () => void
+  autoPublishPackages?: boolean
+  autoPublishTickets?: boolean
   fetchImpl?: typeof fetch
   sleepFn: (ms: number) => Promise<void>
   upskyCommissionDeductionPkr: number
@@ -1720,11 +1926,23 @@ async function runSingleVendorCycle(params: {
         vendor,
         status: "skipped_cooldown",
         reason: `${cooldown.reason ?? "Cooldown active"} (until ${cooldown.cooldownUntilIso})`,
+        failureKind: state.vendors[vendor].lastFailureKind ?? "waf_cooldown",
       },
     }
   }
 
-  const autoPublish = args.stageOnly ? false : config.autoPublish
+  const autoPublishPackages = args.stageOnly
+    ? false
+    : (params.autoPublishPackages ?? config.autoPublish)
+  const autoPublishTickets = args.stageOnly
+    ? false
+    : (params.autoPublishTickets ?? config.autoPublish)
+  const mcpCallOpts: McpCallOptions = {
+    isScheduledRun: args.scheduled,
+    deadlineAtMs: params.deadlineAtMs,
+    onHeartbeat: params.onHeartbeat,
+    nowFn: params.nowFn,
+  }
 
   if (vendor === "jinnah") {
     return runJinnahCycle({
@@ -1742,6 +1960,9 @@ async function runSingleVendorCycle(params: {
       nowMs,
       nowFn: params.nowFn,
       deadlineAtMs: params.deadlineAtMs,
+      onHeartbeat: params.onHeartbeat,
+      autoPublishPackages,
+      autoPublishTickets,
       fetchImpl: params.fetchImpl,
       sleepFn: params.sleepFn,
       jinnahCommissionDeductionPkr:
@@ -1760,8 +1981,12 @@ async function runSingleVendorCycle(params: {
     let summaryTickets: AlRamlahVendorSyncTicketV2[] = []
     let summaryCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
     let portalMeta: AlRamlahVendorSyncPayloadV2["portalMeta"] | undefined
+    let saerSchemaVersion: VendorSyncSchemaVersion = "al-ramlah-vendor-sync/v2"
+    let explicitEmptyPackageScope = false
+    let explicitEmptyTicketScope = false
     let exportedAtIso = nowIso
-    let summaryScanHealthy = false
+    let packageScanHealthy = false
+    let ticketScanHealthy = false
     let saerTicketsComplete = true
     let selectedFlightIds: string[] = []
     let seatPatchedCount = 0
@@ -1770,32 +1995,56 @@ async function runSingleVendorCycle(params: {
     let activeTicketRefs: string[] = []
     const summaryByFlightId = new Map<string, AlRamlahVendorSyncPackageV2>()
     const saerSummaryFingerprints: Record<string, string> = {}
+    const saerWarnings: string[] = []
+    let saerCanaryDrifted = false
 
     if (!params.saerPhase2Only) {
       try {
-        const p1 = await transport.fetchSaerSummary(todayPkt)
+        const p1 = await transport.fetchSaerSummary(todayPkt, mcpCallOpts)
         summaryPackages = p1.packages ?? []
         summaryTickets = p1.tickets ?? []
         summaryCatalog = p1.calculatorCatalog
         portalMeta = p1.portalMeta
+        saerSchemaVersion = p1.schemaVersion ?? "al-ramlah-vendor-sync/v2"
+        explicitEmptyPackageScope =
+          p1.reconciliation?.explicitEmptyPackageScope === true
+        explicitEmptyTicketScope =
+          p1.reconciliation?.explicitEmptyTicketScope === true
         exportedAtIso = p1.exportedAtIso || nowIso
         saerTicketsComplete = p1.ticketsComplete !== false
-        summaryScanHealthy =
-          summaryPackages.length > 0 || summaryTickets.length > 0
+        const p1Warn = extractPayloadWarnings(p1)
+        saerWarnings.push(...p1Warn.warnings)
+        if (p1Warn.discountCanaryDrifted) saerCanaryDrifted = true
+        packageScanHealthy =
+          summaryPackages.length > 0 ||
+          explicitEmptyPackageScope ||
+          args.forceReconcile
+        ticketScanHealthy =
+          summaryTickets.length > 0 ||
+          explicitEmptyTicketScope ||
+          (args.forceReconcile && saerTicketsComplete)
       } catch (err: unknown) {
-        const until = recordCooldownOnState(state, "saer", err, nowMs)
+        const classified = recordFailureOnState(state, "saer", err, nowMs)
         saveState(paths, state)
         const msg = err instanceof Error ? err.message : String(err)
         logger.log("error", "saer.phase1_error", msg, {
-          cooldownUntilIso: until,
+          failureKind: classified.failureKind,
+          cooldownUntilIso: classified.cooldownUntilIso,
+          deferredUntilIso: classified.deferredUntilIso,
         })
         return {
           deepCache,
-          outcome: { vendor: "saer", status: "error", reason: msg },
+          outcome: {
+            vendor: "saer",
+            status: "error",
+            reason: msg,
+            failureKind: classified.failureKind,
+            httpStatus: classified.httpStatus,
+          },
         }
       }
 
-      if (!summaryScanHealthy) {
+      if (!packageScanHealthy && !ticketScanHealthy) {
         logger.log(
           "warn",
           "saer.summary_empty",
@@ -1807,6 +2056,8 @@ async function runSingleVendorCycle(params: {
             vendor: "saer",
             status: "skipped_empty",
             reason: "Phase 1 returned 0 packages and 0 tickets",
+            warnings: saerWarnings,
+            discountCanaryDrifted: saerCanaryDrifted,
           },
         }
       }
@@ -1885,6 +2136,7 @@ async function runSingleVendorCycle(params: {
     }
 
     let phase2Failed = false
+    let phase2Failure: ClassifiedVendorFailure | null = null
     let partialDeepFailure = false
     let saerDeepExpandedCount = 0
 
@@ -1892,13 +2144,33 @@ async function runSingleVendorCycle(params: {
       try {
         const p2 = await transport.fetchSaerDeepFlights(
           selectedFlightIds,
-          todayPkt
+          todayPkt,
+          mcpCallOpts
         )
         const deepPkgs = p2.packages ?? []
-        const failedFlightSet = new Set(p2.failedFlightIds ?? [])
+        const churnedFlightSet = new Set(
+          (p2.churnedExternalIds ?? []).map((id) =>
+            id.startsWith("saer:flight:")
+              ? id.slice("saer:flight:".length)
+              : id
+          )
+        )
+        const failedFlightSet = new Set(
+          (p2.failedFlightIds ?? [])
+            .map((id) =>
+              id.startsWith("saer:flight:")
+                ? id.slice("saer:flight:".length)
+                : id
+            )
+            .filter((id) => !churnedFlightSet.has(id))
+        )
         const expandedFlightSet = Array.isArray(p2.expandedFlightIds)
           ? new Set(p2.expandedFlightIds)
           : null
+        const p2Warn = extractPayloadWarnings(p2)
+        saerWarnings.push(...p2Warn.warnings)
+        if (p2Warn.discountCanaryDrifted) saerCanaryDrifted = true
+
         if (failedFlightSet.size > 0) {
           partialDeepFailure = true
           logger.log(
@@ -1908,6 +2180,14 @@ async function runSingleVendorCycle(params: {
             { failedFlightIds: Array.from(failedFlightSet) }
           )
         }
+        if (churnedFlightSet.size > 0) {
+          logger.log(
+            "info",
+            "saer.phase2_churned_404",
+            `SAER Phase 2 evicted ${churnedFlightSet.size} churned (404) flight(s) without blocking reconciliation.`,
+            { churnedFlightIds: Array.from(churnedFlightSet) }
+          )
+        }
 
         const byFlightId = new Map<string, AlRamlahVendorSyncPackageV2>()
         const returnedFlightSet = new Set<string>()
@@ -1915,7 +2195,9 @@ async function runSingleVendorCycle(params: {
 
         for (const deepPkg of deepPkgs) {
           const fid = extractSaerFlightId(deepPkg)
-          if (!fid || failedFlightSet.has(fid)) continue
+          if (!fid || failedFlightSet.has(fid) || churnedFlightSet.has(fid)) {
+            continue
+          }
           returnedFlightSet.add(fid)
 
           const depDate = deepPkg.outboundFlight?.departureDate ?? todayPkt
@@ -1977,9 +2259,16 @@ async function runSingleVendorCycle(params: {
           queueOrCacheMutated = true
         }
 
-        // Evict vanished flights absent from healthy Phase 2 deep response (E-077),
+        // Evict churned (404) and vanished flights absent from healthy Phase 2 deep response (E-077),
         // but NEVER evict on a silent empty HTTP 200 when prior healthy inventory exists.
-        const evictedFlightIds = new Set<string>()
+        const evictedFlightIds = new Set<string>(churnedFlightSet)
+        for (const churnedFid of churnedFlightSet) {
+          delete deepCache[churnedFid]
+          delete deepCache[`saer:flight:${churnedFid}`]
+          delete state.saerQueue.flights[churnedFid]
+          queueOrCacheMutated = true
+        }
+
         const hadPreviousSaerInventory =
           Object.keys(deepCache).length > 0 ||
           Object.keys(state.saerQueue.flights).length > 0 ||
@@ -1987,6 +2276,7 @@ async function runSingleVendorCycle(params: {
         const isSilentEmptyPhase2 =
           selectedFlightIds.length > 0 &&
           failedFlightSet.size === 0 &&
+          churnedFlightSet.size === 0 &&
           deepPkgs.length === 0 &&
           returnedFlightSet.size === 0 &&
           hadPreviousSaerInventory
@@ -2057,11 +2347,13 @@ async function runSingleVendorCycle(params: {
         }
       } catch (err: unknown) {
         phase2Failed = true
-        const until = recordCooldownOnState(state, "saer", err, nowMs)
+        phase2Failure = recordFailureOnState(state, "saer", err, nowMs)
         saveState(paths, state)
         const msg = err instanceof Error ? err.message : String(err)
         logger.log("warn", "saer.phase2_error", msg, {
-          cooldownUntilIso: until,
+          failureKind: phase2Failure.failureKind,
+          cooldownUntilIso: phase2Failure.cooldownUntilIso,
+          deferredUntilIso: phase2Failure.deferredUntilIso,
           selectedFlightIds,
         })
       }
@@ -2069,12 +2361,12 @@ async function runSingleVendorCycle(params: {
 
     const canReconcilePackages =
       !params.saerPhase2Only &&
-      summaryScanHealthy &&
+      packageScanHealthy &&
       !phase2Failed &&
       !partialDeepFailure
     const canReconcileTickets =
       !params.saerPhase2Only &&
-      summaryScanHealthy &&
+      ticketScanHealthy &&
       !phase2Failed &&
       saerTicketsComplete
     const hasLandOnlyInSummary = summaryPackages.some(
@@ -2085,22 +2377,25 @@ async function runSingleVendorCycle(params: {
     try {
       ingestion = await ingestVendorDelta({
         vendor: "saer",
+        schemaVersion: saerSchemaVersion,
         exportedAtIso,
         portalMeta,
         packages: workingPackages,
         tickets: summaryTickets,
         calculatorCatalog: summaryCatalog,
         prevHashes: state.vendors.saer.itemHashes,
-        summaryScanHealthy: canReconcilePackages,
+        summaryScanHealthy: canReconcilePackages || canReconcileTickets,
         packageScanHealthy: canReconcilePackages,
         ticketScanHealthy: canReconcileTickets,
+        explicitEmptyPackageScope,
+        explicitEmptyTicketScope,
         packageScopeComplete:
           canReconcilePackages && activePackageRefs.length === 0,
         ticketScopeComplete:
           canReconcileTickets && activeTicketRefs.length === 0,
-        reconcileWithFlight: true,
-        reconcileLandOnly: hasLandOnlyInSummary,
-        reconcileTickets: saerTicketsComplete,
+        reconcileWithFlight: canReconcilePackages,
+        reconcileLandOnly: canReconcilePackages && hasLandOnlyInSummary,
+        reconcileTickets: canReconcileTickets,
         forceReconcile: args.forceReconcile,
         forceRevalidate: state.vendors.saer.needsRevalidation,
         dropBreakerRatio: params.dropBreakerRatio,
@@ -2110,12 +2405,14 @@ async function runSingleVendorCycle(params: {
           state.vendors.saer.consecutiveDropConfirmations,
         deadlineAtMs: params.deadlineAtMs,
         nowFn: params.nowFn,
+        onHeartbeat: params.onHeartbeat,
         activePackageRefs: canReconcilePackages ? activePackageRefs : undefined,
         activeTicketRefs: canReconcileTickets ? activeTicketRefs : undefined,
         syncUrl,
         syncToken,
         chunkDelayMs: config.chunkDelayMs,
-        autoPublish,
+        autoPublishPackages,
+        autoPublishTickets,
         dryRun: args.dryRun,
         fetchImpl: params.fetchImpl,
         sleepFn: params.sleepFn,
@@ -2125,15 +2422,42 @@ async function runSingleVendorCycle(params: {
         },
       })
     } catch (err: unknown) {
-      if (err instanceof DeltaIngestionError && err.needsRevalidation) {
-        state.vendors.saer.needsRevalidation = true
+      if (err instanceof DeltaIngestionError) {
+        if (err.needsRevalidation) {
+          state.vendors.saer.needsRevalidation = true
+        }
+        state.vendors.saer.lastFailureKind = "partial_chunk_failure"
         saveState(paths, state)
+        const msg = err.message
+        logger.log("error", "saer.ingest_error", msg, {
+          postsSent: err.postsSent,
+          httpStatus: err.httpStatus,
+        })
+        return {
+          deepCache,
+          outcome: {
+            vendor: "saer",
+            status: "error",
+            reason: msg,
+            failureKind: "partial_chunk_failure",
+            httpStatus: err.httpStatus,
+            partialIngestion: buildPartialIngestionFromError(err),
+            warnings: Array.from(new Set(saerWarnings)),
+            discountCanaryDrifted: saerCanaryDrifted,
+          },
+        }
       }
       const msg = err instanceof Error ? err.message : String(err)
       logger.log("error", "saer.ingest_error", msg)
       return {
         deepCache,
-        outcome: { vendor: "saer", status: "error", reason: msg },
+        outcome: {
+          vendor: "saer",
+          status: "error",
+          reason: msg,
+          warnings: Array.from(new Set(saerWarnings)),
+          discountCanaryDrifted: saerCanaryDrifted,
+        },
       }
     }
 
@@ -2166,10 +2490,15 @@ async function runSingleVendorCycle(params: {
         ...(phase2Failed
           ? {
               reason:
+                phase2Failure?.reason ??
                 state.vendors.saer.cooldownReason ??
                 "SAER Phase 2 interrupted; reconciliation suppressed",
+              failureKind: phase2Failure?.failureKind ?? null,
+              httpStatus: phase2Failure?.httpStatus ?? null,
             }
           : {}),
+        warnings: Array.from(new Set(saerWarnings)),
+        discountCanaryDrifted: saerCanaryDrifted,
         summaryCounts: {
           packages: workingPackages.length,
           tickets: summaryTickets.length,
@@ -2187,34 +2516,61 @@ async function runSingleVendorCycle(params: {
     let masterTickets: AlRamlahVendorSyncTicketV2[] = []
     let summaryCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
     let portalMeta: AlRamlahVendorSyncPayloadV2["portalMeta"] | undefined
+    let upskySchemaVersion: VendorSyncSchemaVersion = "al-ramlah-vendor-sync/v2"
+    let explicitEmptyPackageScope = false
+    let explicitEmptyTicketScope = false
     let exportedAtIso = nowIso
+    const upskyWarnings: string[] = []
+    let upskyCanaryDrifted = false
 
     try {
       const p1 = await transport.fetchUpskySummary(
         todayPkt,
-        params.upskyCommissionDeductionPkr
+        params.upskyCommissionDeductionPkr,
+        mcpCallOpts
       )
       summaryPackages = p1.packages ?? []
       masterTickets = p1.tickets ?? []
       summaryCatalog = p1.calculatorCatalog
       portalMeta = p1.portalMeta
+      upskySchemaVersion = p1.schemaVersion ?? "al-ramlah-vendor-sync/v2"
+      explicitEmptyPackageScope =
+        p1.reconciliation?.explicitEmptyPackageScope === true
+      explicitEmptyTicketScope =
+        p1.reconciliation?.explicitEmptyTicketScope === true
       exportedAtIso = p1.exportedAtIso || nowIso
+      const p1Warn = extractPayloadWarnings(p1)
+      upskyWarnings.push(...p1Warn.warnings)
+      if (p1Warn.discountCanaryDrifted) upskyCanaryDrifted = true
     } catch (err: unknown) {
-      const until = recordCooldownOnState(state, "upsky", err, nowMs)
+      const classified = recordFailureOnState(state, "upsky", err, nowMs)
       saveState(paths, state)
       const msg = err instanceof Error ? err.message : String(err)
       logger.log("error", "upsky.phase1_error", msg, {
-        cooldownUntilIso: until,
+        failureKind: classified.failureKind,
+        cooldownUntilIso: classified.cooldownUntilIso,
       })
       return {
         deepCache,
-        outcome: { vendor: "upsky", status: "error", reason: msg },
+        outcome: {
+          vendor: "upsky",
+          status: "error",
+          reason: msg,
+          failureKind: classified.failureKind,
+          httpStatus: classified.httpStatus,
+        },
       }
     }
 
-    const summaryHealthy =
-      summaryPackages.length > 0 || masterTickets.length > 0
-    if (!summaryHealthy) {
+    const packageScanHealthy =
+      summaryPackages.length > 0 ||
+      explicitEmptyPackageScope ||
+      args.forceReconcile
+    const initialTicketScanHealthy =
+      masterTickets.length > 0 ||
+      explicitEmptyTicketScope ||
+      args.forceReconcile
+    if (!packageScanHealthy && !initialTicketScanHealthy) {
       logger.log(
         "warn",
         "upsky.summary_empty",
@@ -2226,6 +2582,8 @@ async function runSingleVendorCycle(params: {
           vendor: "upsky",
           status: "skipped_empty",
           reason: "Phase 1 returned 0 packages and 0 tickets",
+          warnings: upskyWarnings,
+          discountCanaryDrifted: upskyCanaryDrifted,
         },
       }
     }
@@ -2246,21 +2604,30 @@ async function runSingleVendorCycle(params: {
     })
 
     let phase2Failed = false
+    let phase2Failure: ClassifiedVendorFailure | null = null
     for (const cat of secondaryPlan.selectedCategories) {
       try {
-        const catRes = await transport.fetchUpskyCategoryTickets(cat, todayPkt)
+        const catRes = await transport.fetchUpskyCategoryTickets(
+          cat,
+          todayPkt,
+          mcpCallOpts
+        )
         state.upskyCursor.categoryTicketsCache[cat] = (
           catRes.tickets ?? []
         ).filter((t) => !t.outboundDate || t.outboundDate >= todayPkt)
       } catch (err: unknown) {
         phase2Failed = true
-        const until = recordCooldownOnState(state, "upsky", err, nowMs)
+        phase2Failure = recordFailureOnState(state, "upsky", err, nowMs)
         saveState(paths, state)
         logger.log(
           "warn",
           "upsky.phase2_category_error",
           err instanceof Error ? err.message : String(err),
-          { category: cat, cooldownUntilIso: until }
+          {
+            category: cat,
+            failureKind: phase2Failure.failureKind,
+            cooldownUntilIso: phase2Failure.cooldownUntilIso,
+          }
         )
         break
       }
@@ -2284,7 +2651,8 @@ async function runSingleVendorCycle(params: {
       try {
         const ratesRes = await transport.fetchUpskyHotelRates(
           todayPkt,
-          params.upskyCommissionDeductionPkr
+          params.upskyCommissionDeductionPkr,
+          mcpCallOpts
         )
         const extraHotels = ratesRes.calculatorCatalog?.hotels ?? []
         if (extraHotels.length > 0) {
@@ -2300,13 +2668,16 @@ async function runSingleVendorCycle(params: {
         state.upskyCursor.lastHotelRatesAtIso = nowIso
       } catch (err: unknown) {
         phase2Failed = true
-        const until = recordCooldownOnState(state, "upsky", err, nowMs)
+        phase2Failure = recordFailureOnState(state, "upsky", err, nowMs)
         saveState(paths, state)
         logger.log(
           "warn",
           "upsky.phase2_hotels_error",
           err instanceof Error ? err.message : String(err),
-          { cooldownUntilIso: until }
+          {
+            failureKind: phase2Failure.failureKind,
+            cooldownUntilIso: phase2Failure.cooldownUntilIso,
+          }
         )
       }
     }
@@ -2339,28 +2710,38 @@ async function runSingleVendorCycle(params: {
       state.upskyCursor.categoryTicketsCache,
       todayPkt
     )
-    const canReconcile = summaryHealthy && !phase2Failed
+    const ticketScanHealthy =
+      enrichedTickets.length > 0 ||
+      explicitEmptyTicketScope ||
+      args.forceReconcile
+    const canReconcilePackages = packageScanHealthy && !phase2Failed
+    const canReconcileTickets = ticketScanHealthy && !phase2Failed
 
     let ingestion: VendorDeltaIngestionResult
     try {
       ingestion = await ingestVendorDelta({
         vendor: "upsky",
+        schemaVersion: upskySchemaVersion,
         exportedAtIso,
         portalMeta,
         packages: summaryPackages,
         tickets: enrichedTickets,
         calculatorCatalog: summaryCatalog,
         prevHashes: state.vendors.upsky.itemHashes,
-        summaryScanHealthy: canReconcile,
-        packageScanHealthy: canReconcile,
-        ticketScanHealthy: canReconcile,
-        packageScopeComplete: canReconcile && summaryPackages.length === 0,
-        ticketScopeComplete: canReconcile && enrichedTickets.length === 0,
-        reconcileWithFlight: true,
-        reconcileLandOnly: summaryPackages.some(
-          (p) => p.packageMode === "land_only"
-        ),
-        reconcileTickets: true,
+        summaryScanHealthy: canReconcilePackages || canReconcileTickets,
+        packageScanHealthy: canReconcilePackages,
+        ticketScanHealthy: canReconcileTickets,
+        explicitEmptyPackageScope,
+        explicitEmptyTicketScope,
+        packageScopeComplete:
+          canReconcilePackages && summaryPackages.length === 0,
+        ticketScopeComplete:
+          canReconcileTickets && enrichedTickets.length === 0,
+        reconcileWithFlight: canReconcilePackages,
+        reconcileLandOnly:
+          canReconcilePackages &&
+          summaryPackages.some((p) => p.packageMode === "land_only"),
+        reconcileTickets: canReconcileTickets,
         forceReconcile: args.forceReconcile,
         forceRevalidate: state.vendors.upsky.needsRevalidation,
         dropBreakerRatio: params.dropBreakerRatio,
@@ -2370,16 +2751,18 @@ async function runSingleVendorCycle(params: {
           state.vendors.upsky.consecutiveDropConfirmations,
         deadlineAtMs: params.deadlineAtMs,
         nowFn: params.nowFn,
-        activePackageRefs: canReconcile
+        onHeartbeat: params.onHeartbeat,
+        activePackageRefs: canReconcilePackages
           ? summaryPackages.map((p) => p.vendorExternalRef)
           : undefined,
-        activeTicketRefs: canReconcile
+        activeTicketRefs: canReconcileTickets
           ? enrichedTickets.map((t) => t.vendorExternalRef)
           : undefined,
         syncUrl,
         syncToken,
         chunkDelayMs: config.chunkDelayMs,
-        autoPublish,
+        autoPublishPackages,
+        autoPublishTickets,
         dryRun: args.dryRun,
         fetchImpl: params.fetchImpl,
         sleepFn: params.sleepFn,
@@ -2389,15 +2772,42 @@ async function runSingleVendorCycle(params: {
         },
       })
     } catch (err: unknown) {
-      if (err instanceof DeltaIngestionError && err.needsRevalidation) {
-        state.vendors.upsky.needsRevalidation = true
+      if (err instanceof DeltaIngestionError) {
+        if (err.needsRevalidation) {
+          state.vendors.upsky.needsRevalidation = true
+        }
+        state.vendors.upsky.lastFailureKind = "partial_chunk_failure"
         saveState(paths, state)
+        const msg = err.message
+        logger.log("error", "upsky.ingest_error", msg, {
+          postsSent: err.postsSent,
+          httpStatus: err.httpStatus,
+        })
+        return {
+          deepCache,
+          outcome: {
+            vendor: "upsky",
+            status: "error",
+            reason: msg,
+            failureKind: "partial_chunk_failure",
+            httpStatus: err.httpStatus,
+            partialIngestion: buildPartialIngestionFromError(err),
+            warnings: Array.from(new Set(upskyWarnings)),
+            discountCanaryDrifted: upskyCanaryDrifted,
+          },
+        }
       }
       const msg = err instanceof Error ? err.message : String(err)
       logger.log("error", "upsky.ingest_error", msg)
       return {
         deepCache,
-        outcome: { vendor: "upsky", status: "error", reason: msg },
+        outcome: {
+          vendor: "upsky",
+          status: "error",
+          reason: msg,
+          warnings: Array.from(new Set(upskyWarnings)),
+          discountCanaryDrifted: upskyCanaryDrifted,
+        },
       }
     }
 
@@ -2415,9 +2825,15 @@ async function runSingleVendorCycle(params: {
         ...(phase2Failed
           ? {
               reason:
-                state.vendors.upsky.cooldownReason ?? "UpSky Phase 2 error",
+                phase2Failure?.reason ??
+                state.vendors.upsky.cooldownReason ??
+                "UpSky Phase 2 error",
+              failureKind: phase2Failure?.failureKind ?? null,
+              httpStatus: phase2Failure?.httpStatus ?? null,
             }
           : {}),
+        warnings: Array.from(new Set(upskyWarnings)),
+        discountCanaryDrifted: upskyCanaryDrifted,
         summaryCounts: {
           packages: summaryPackages.length,
           tickets: enrichedTickets.length,
@@ -2428,161 +2844,271 @@ async function runSingleVendorCycle(params: {
     }
   }
 
-  if (vendor === "rahimia") {
-    let rahimiaPackages: AlRamlahVendorSyncPackageV2[] = []
-    let rahimiaTickets: AlRamlahVendorSyncTicketV2[] = []
-    let rahimiaCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
-    let rahimiaPortalMeta: AlRamlahVendorSyncPayloadV2["portalMeta"] | undefined
-    let rahimiaExportedAtIso = nowIso
+  if (vendor === "rahimia" || vendor === "skypass" || vendor === "kpt") {
+    let summaryPackages: AlRamlahVendorSyncPackageV2[] = []
+    let summaryTickets: AlRamlahVendorSyncTicketV2[] = []
+    let summaryCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
+    let summaryPortalMeta: AlRamlahVendorSyncPayloadV2["portalMeta"] | undefined
+    let summarySchemaVersion: VendorSyncSchemaVersion =
+      "al-ramlah-vendor-sync/v2"
+    let explicitEmptyPackageScope = false
+    let explicitEmptyTicketScope = false
+    let summaryExportedAtIso = nowIso
+    const summaryWarnings: string[] = []
+    let summaryCanaryDrifted = false
 
     try {
-      const p1 = await transport.fetchRahimiaSummary(todayPkt)
-      rahimiaPackages = p1.packages ?? []
-      rahimiaTickets = p1.tickets ?? []
-      rahimiaCatalog = p1.calculatorCatalog
-      rahimiaPortalMeta = p1.portalMeta
-      rahimiaExportedAtIso = p1.exportedAtIso || nowIso
+      let p1: AlRamlahVendorSyncPayloadV2
+      if (vendor === "rahimia") {
+        p1 = await transport.fetchRahimiaSummary(todayPkt, mcpCallOpts)
+      } else if (vendor === "skypass") {
+        if (!transport.fetchSkypassSummary) {
+          throw new Error("Transport does not implement fetchSkypassSummary.")
+        }
+        p1 = await transport.fetchSkypassSummary(todayPkt, mcpCallOpts)
+      } else {
+        if (!transport.fetchKptSummary) {
+          throw new Error("Transport does not implement fetchKptSummary.")
+        }
+        p1 = await transport.fetchKptSummary(todayPkt, mcpCallOpts)
+      }
+      summaryPackages = p1.packages ?? []
+      summaryTickets = p1.tickets ?? []
+      summaryCatalog = p1.calculatorCatalog
+      summaryPortalMeta = p1.portalMeta
+      summarySchemaVersion = p1.schemaVersion ?? "al-ramlah-vendor-sync/v2"
+      explicitEmptyPackageScope =
+        p1.reconciliation?.explicitEmptyPackageScope === true
+      explicitEmptyTicketScope =
+        p1.reconciliation?.explicitEmptyTicketScope === true
+      summaryExportedAtIso = p1.exportedAtIso || nowIso
+      const p1Warn = extractPayloadWarnings(p1)
+      summaryWarnings.push(...p1Warn.warnings)
+      if (p1Warn.discountCanaryDrifted) summaryCanaryDrifted = true
     } catch (err: unknown) {
-      const until = recordCooldownOnState(state, "rahimia", err, nowMs)
+      const classified = recordFailureOnState(state, vendor, err, nowMs)
       saveState(paths, state)
       const msg = err instanceof Error ? err.message : String(err)
-      logger.log("error", "rahimia.phase1_error", msg, {
-        cooldownUntilIso: until,
+      logger.log("error", `${vendor}.phase1_error`, msg, {
+        failureKind: classified.failureKind,
+        cooldownUntilIso: classified.cooldownUntilIso,
       })
       return {
         deepCache,
-        outcome: { vendor: "rahimia", status: "error", reason: msg },
+        outcome: {
+          vendor,
+          status: "error",
+          reason: msg,
+          failureKind: classified.failureKind,
+          httpStatus: classified.httpStatus,
+        },
       }
     }
 
-    if (rahimiaPackages.length === 0) {
+    // Spec 0068 BUG-12 + independent per-vertical health: proceed if EITHER packages or tickets are non-empty, explicitly empty-scoped, or force-reconciled
+    const packageScanHealthy =
+      summaryPackages.length > 0 ||
+      explicitEmptyPackageScope ||
+      args.forceReconcile
+    const ticketScanHealthy =
+      summaryTickets.length > 0 ||
+      explicitEmptyTicketScope ||
+      args.forceReconcile
+    if (!packageScanHealthy && !ticketScanHealthy) {
       logger.log(
         "warn",
-        "rahimia.summary_empty",
-        "Rahimia Phase 1 returned 0 packages; skipping reconciliation (possible auth expiry or empty feed)."
+        `${vendor}.summary_empty`,
+        `${vendor} Phase 1 returned 0 packages and 0 tickets; skipping reconciliation (possible auth expiry or empty feed).`
       )
       return {
         deepCache,
         outcome: {
-          vendor: "rahimia",
+          vendor,
           status: "skipped_empty",
-          reason: "Phase 1 returned 0 packages",
+          reason: "Phase 1 returned 0 packages and 0 tickets",
+          warnings: summaryWarnings,
+          discountCanaryDrifted: summaryCanaryDrifted,
         },
       }
     }
 
-    const preservedRahimiaHotelCount =
-      rahimiaCatalog?.hotels?.length ??
-      state.vendors.rahimia.lastSuccessSummaryCounts?.hotels ??
+    const preservedHotelCount =
+      summaryCatalog?.hotels?.length ??
+      state.vendors[vendor].lastSuccessSummaryCounts?.hotels ??
       0
-    state.vendors.rahimia.lastSummaryAtIso = nowIso
-    state.vendors.rahimia.lastSuccessSummaryCounts = {
-      packages: rahimiaPackages.length,
-      tickets: rahimiaTickets.length,
-      hotels: preservedRahimiaHotelCount,
+    state.vendors[vendor].lastSummaryAtIso = nowIso
+    state.vendors[vendor].lastSuccessSummaryCounts = {
+      packages: summaryPackages.length,
+      tickets: summaryTickets.length,
+      hotels: preservedHotelCount,
     }
     saveState(paths, state)
 
-    let rahimiaIngestion: VendorDeltaIngestionResult
+    let vendorIngestion: VendorDeltaIngestionResult
     try {
-      rahimiaIngestion = await ingestVendorDelta({
-        vendor: "rahimia",
-        exportedAtIso: rahimiaExportedAtIso,
-        portalMeta: rahimiaPortalMeta,
-        packages: rahimiaPackages,
-        tickets: rahimiaTickets,
-        calculatorCatalog: rahimiaCatalog,
-        prevHashes: state.vendors.rahimia.itemHashes,
-        summaryScanHealthy: true,
-        packageScanHealthy: true,
-        ticketScanHealthy: true,
-        packageScopeComplete: false,
-        ticketScopeComplete: rahimiaTickets.length === 0,
-        reconcileWithFlight: true,
-        reconcileLandOnly: rahimiaPackages.some(
-          (p) => p.packageMode === "land_only"
-        ),
-        reconcileTickets: true,
+      vendorIngestion = await ingestVendorDelta({
+        vendor,
+        schemaVersion: summarySchemaVersion,
+        exportedAtIso: summaryExportedAtIso,
+        portalMeta: summaryPortalMeta,
+        packages: summaryPackages,
+        tickets: summaryTickets,
+        calculatorCatalog: summaryCatalog,
+        prevHashes: state.vendors[vendor].itemHashes,
+        summaryScanHealthy: packageScanHealthy || ticketScanHealthy,
+        packageScanHealthy,
+        ticketScanHealthy,
+        explicitEmptyPackageScope,
+        explicitEmptyTicketScope,
+        packageScopeComplete: packageScanHealthy && summaryPackages.length === 0,
+        ticketScopeComplete: ticketScanHealthy && summaryTickets.length === 0,
+        reconcileWithFlight: packageScanHealthy,
+        reconcileLandOnly:
+          packageScanHealthy &&
+          summaryPackages.some((p) => p.packageMode === "land_only"),
+        reconcileTickets: ticketScanHealthy,
         forceReconcile: args.forceReconcile,
-        forceRevalidate: state.vendors.rahimia.needsRevalidation,
+        forceRevalidate: state.vendors[vendor].needsRevalidation,
         dropBreakerRatio: params.dropBreakerRatio,
         dropBreakerConfirmations: params.dropBreakerConfirmations,
         stageOnly: args.stageOnly,
         prevConsecutiveDropConfirmations:
-          state.vendors.rahimia.consecutiveDropConfirmations,
+          state.vendors[vendor].consecutiveDropConfirmations,
         deadlineAtMs: params.deadlineAtMs,
         nowFn: params.nowFn,
-        activePackageRefs: rahimiaPackages.map((p) => p.vendorExternalRef),
-        activeTicketRefs: rahimiaTickets.map((t) => t.vendorExternalRef),
+        onHeartbeat: params.onHeartbeat,
+        activePackageRefs: packageScanHealthy
+          ? summaryPackages.map((p) => p.vendorExternalRef)
+          : undefined,
+        activeTicketRefs: ticketScanHealthy
+          ? summaryTickets.map((t) => t.vendorExternalRef)
+          : undefined,
         syncUrl,
         syncToken,
         chunkDelayMs: config.chunkDelayMs,
-        autoPublish,
+        autoPublishPackages,
+        autoPublishTickets,
         dryRun: args.dryRun,
         fetchImpl: params.fetchImpl,
         sleepFn: params.sleepFn,
         onChunkCommitted: (nextHashes) => {
-          state.vendors.rahimia.itemHashes = nextHashes
+          state.vendors[vendor].itemHashes = nextHashes
           saveState(paths, state)
         },
       })
     } catch (err: unknown) {
-      if (err instanceof DeltaIngestionError && err.needsRevalidation) {
-        state.vendors.rahimia.needsRevalidation = true
+      if (err instanceof DeltaIngestionError) {
+        if (err.needsRevalidation) {
+          state.vendors[vendor].needsRevalidation = true
+        }
+        state.vendors[vendor].lastFailureKind = "partial_chunk_failure"
         saveState(paths, state)
+        const msg = err.message
+        logger.log("error", `${vendor}.ingest_error`, msg, {
+          postsSent: err.postsSent,
+          httpStatus: err.httpStatus,
+        })
+        return {
+          deepCache,
+          outcome: {
+            vendor,
+            status: "error",
+            reason: msg,
+            failureKind: "partial_chunk_failure",
+            httpStatus: err.httpStatus,
+            partialIngestion: buildPartialIngestionFromError(err),
+            warnings: Array.from(new Set(summaryWarnings)),
+            discountCanaryDrifted: summaryCanaryDrifted,
+          },
+        }
       }
       const msg = err instanceof Error ? err.message : String(err)
-      logger.log("error", "rahimia.ingest_error", msg)
+      logger.log("error", `${vendor}.ingest_error`, msg)
       return {
         deepCache,
-        outcome: { vendor: "rahimia", status: "error", reason: msg },
+        outcome: {
+          vendor,
+          status: "error",
+          reason: msg,
+          warnings: Array.from(new Set(summaryWarnings)),
+          discountCanaryDrifted: summaryCanaryDrifted,
+        },
       }
     }
 
-    state.vendors.rahimia.itemHashes = rahimiaIngestion.nextHashes
-    state.vendors.rahimia.consecutiveDropConfirmations =
-      rahimiaIngestion.nextConsecutiveDropConfirmations
-    state.vendors.rahimia.needsRevalidation = rahimiaIngestion.needsRevalidation
+    state.vendors[vendor].itemHashes = vendorIngestion.nextHashes
+    state.vendors[vendor].consecutiveDropConfirmations =
+      vendorIngestion.nextConsecutiveDropConfirmations
+    state.vendors[vendor].needsRevalidation = vendorIngestion.needsRevalidation
     saveState(paths, state)
 
     return {
       deepCache,
       outcome: {
-        vendor: "rahimia",
+        vendor,
         status: "synced",
+        warnings: Array.from(new Set(summaryWarnings)),
+        discountCanaryDrifted: summaryCanaryDrifted,
         summaryCounts: {
-          packages: rahimiaPackages.length,
-          tickets: rahimiaTickets.length,
-          hotels: preservedRahimiaHotelCount,
+          packages: summaryPackages.length,
+          tickets: summaryTickets.length,
+          hotels: preservedHotelCount,
         },
-        ingestion: rahimiaIngestion,
+        ingestion: vendorIngestion,
       },
     }
   } else if (vendor === "tfc") {
     let tfcPackages: AlRamlahVendorSyncPackageV2[] = []
     let tfcTickets: AlRamlahVendorSyncTicketV2[] = []
     let tfcCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
+    let tfcPortalMeta: AlRamlahVendorSyncPayloadV2["portalMeta"] | undefined
+    let tfcSchemaVersion: VendorSyncSchemaVersion = "al-ramlah-vendor-sync/v2"
+    let explicitEmptyPackageScope = false
+    let explicitEmptyTicketScope = false
     let tfcExportedAtIso = nowIso
+    const tfcWarnings: string[] = []
+    let tfcCanaryDrifted = false
 
     try {
-      const p1 = await transport.fetchTfcSummary(todayPkt)
+      const p1 = await transport.fetchTfcSummary(todayPkt, mcpCallOpts)
       tfcPackages = p1.packages ?? []
       tfcTickets = p1.tickets ?? []
       tfcCatalog = p1.calculatorCatalog
+      tfcPortalMeta = p1.portalMeta
+      tfcSchemaVersion = p1.schemaVersion ?? "al-ramlah-vendor-sync/v2"
+      explicitEmptyPackageScope =
+        p1.reconciliation?.explicitEmptyPackageScope === true
+      explicitEmptyTicketScope =
+        p1.reconciliation?.explicitEmptyTicketScope === true
       tfcExportedAtIso = p1.exportedAtIso || nowIso
+      const p1Warn = extractPayloadWarnings(p1)
+      tfcWarnings.push(...p1Warn.warnings)
+      if (p1Warn.discountCanaryDrifted) tfcCanaryDrifted = true
     } catch (err: unknown) {
-      const until = recordCooldownOnState(state, "tfc", err, nowMs)
+      const classified = recordFailureOnState(state, "tfc", err, nowMs)
       saveState(paths, state)
       const msg = err instanceof Error ? err.message : String(err)
-      logger.log("error", "tfc.phase1_error", msg, { cooldownUntilIso: until })
+      logger.log("error", "tfc.phase1_error", msg, {
+        failureKind: classified.failureKind,
+        cooldownUntilIso: classified.cooldownUntilIso,
+      })
       return {
         deepCache,
-        outcome: { vendor: "tfc", status: "error", reason: msg },
+        outcome: {
+          vendor: "tfc",
+          status: "error",
+          reason: msg,
+          failureKind: classified.failureKind,
+          httpStatus: classified.httpStatus,
+        },
       }
     }
 
-    const tfcHealthy = tfcPackages.length > 0 || tfcTickets.length > 0
-    if (!tfcHealthy) {
+    const packageScanHealthy =
+      tfcPackages.length > 0 || explicitEmptyPackageScope || args.forceReconcile
+    const ticketScanHealthy =
+      tfcTickets.length > 0 || explicitEmptyTicketScope || args.forceReconcile
+    if (!packageScanHealthy && !ticketScanHealthy) {
       logger.log(
         "warn",
         "tfc.summary_empty",
@@ -2594,6 +3120,8 @@ async function runSingleVendorCycle(params: {
           vendor: "tfc",
           status: "skipped_empty",
           reason: "Phase 1 returned 0 packages and 0 tickets",
+          warnings: tfcWarnings,
+          discountCanaryDrifted: tfcCanaryDrifted,
         },
       }
     }
@@ -2616,45 +3144,54 @@ async function runSingleVendorCycle(params: {
       catalogTtlHours: config.tfcCatalogTtlHours,
     })
     let tfcPhase2Failed = false
+    let tfcPhase2Failure: ClassifiedVendorFailure | null = null
     let tfcCatalogFetchedOk = false
 
     if (tfcPlan.shouldFetchCalculatorCatalog) {
       try {
-        const catRes = await transport.fetchTfcCalculatorCatalog()
+        const catRes = await transport.fetchTfcCalculatorCatalog(mcpCallOpts)
         tfcCatalog = catRes.calculatorCatalog
         tfcCatalogFetchedOk = true
       } catch (err: unknown) {
         tfcPhase2Failed = true
-        const until = recordCooldownOnState(state, "tfc", err, nowMs)
+        tfcPhase2Failure = recordFailureOnState(state, "tfc", err, nowMs)
         saveState(paths, state)
         logger.log(
           "warn",
           "tfc.phase2_catalog_error",
           err instanceof Error ? err.message : String(err),
-          { cooldownUntilIso: until }
+          {
+            failureKind: tfcPhase2Failure.failureKind,
+            cooldownUntilIso: tfcPhase2Failure.cooldownUntilIso,
+          }
         )
       }
     }
 
-    // Phase 1 fetchTfcSummary returns the full package & ticket set; decouple reconciliation from Phase 2 catalog TTL/failure (E-040)
-    const canReconcileTfc = tfcHealthy
+    // Phase 1 fetchTfcSummary returns full per-vertical snapshot; decouple reconciliation from Phase 2 catalog TTL/failure (E-040)
     let tfcIngestion: VendorDeltaIngestionResult
     try {
       tfcIngestion = await ingestVendorDelta({
         vendor: "tfc",
+        schemaVersion: tfcSchemaVersion,
         exportedAtIso: tfcExportedAtIso,
+        portalMeta: tfcPortalMeta,
         packages: tfcPackages,
         tickets: tfcTickets,
         calculatorCatalog: tfcCatalog,
         prevHashes: state.vendors.tfc.itemHashes,
-        summaryScanHealthy: canReconcileTfc,
-        packageScanHealthy: tfcHealthy,
-        ticketScanHealthy: tfcHealthy,
-        packageScopeComplete: canReconcileTfc && tfcPackages.length === 0,
-        ticketScopeComplete: canReconcileTfc && tfcTickets.length === 0,
-        reconcileWithFlight: true,
-        reconcileLandOnly: tfcPackages.some((p) => p.packageMode === "land_only"),
-        reconcileTickets: true,
+        summaryScanHealthy: packageScanHealthy || ticketScanHealthy,
+        packageScanHealthy,
+        ticketScanHealthy,
+        explicitEmptyPackageScope,
+        explicitEmptyTicketScope,
+        packageScopeComplete: packageScanHealthy && tfcPackages.length === 0,
+        ticketScopeComplete: ticketScanHealthy && tfcTickets.length === 0,
+        reconcileWithFlight: packageScanHealthy,
+        reconcileLandOnly:
+          packageScanHealthy &&
+          tfcPackages.some((p) => p.packageMode === "land_only"),
+        reconcileTickets: ticketScanHealthy,
         forceReconcile: args.forceReconcile,
         forceRevalidate: state.vendors.tfc.needsRevalidation,
         dropBreakerRatio: params.dropBreakerRatio,
@@ -2664,16 +3201,18 @@ async function runSingleVendorCycle(params: {
           state.vendors.tfc.consecutiveDropConfirmations,
         deadlineAtMs: params.deadlineAtMs,
         nowFn: params.nowFn,
-        activePackageRefs: canReconcileTfc
+        onHeartbeat: params.onHeartbeat,
+        activePackageRefs: packageScanHealthy
           ? tfcPackages.map((p) => p.vendorExternalRef)
           : undefined,
-        activeTicketRefs: canReconcileTfc
+        activeTicketRefs: ticketScanHealthy
           ? tfcTickets.map((t) => t.vendorExternalRef)
           : undefined,
         syncUrl,
         syncToken,
         chunkDelayMs: config.chunkDelayMs,
-        autoPublish,
+        autoPublishPackages,
+        autoPublishTickets,
         dryRun: args.dryRun,
         fetchImpl: params.fetchImpl,
         sleepFn: params.sleepFn,
@@ -2683,15 +3222,42 @@ async function runSingleVendorCycle(params: {
         },
       })
     } catch (err: unknown) {
-      if (err instanceof DeltaIngestionError && err.needsRevalidation) {
-        state.vendors.tfc.needsRevalidation = true
+      if (err instanceof DeltaIngestionError) {
+        if (err.needsRevalidation) {
+          state.vendors.tfc.needsRevalidation = true
+        }
+        state.vendors.tfc.lastFailureKind = "partial_chunk_failure"
         saveState(paths, state)
+        const msg = err.message
+        logger.log("error", "tfc.ingest_error", msg, {
+          postsSent: err.postsSent,
+          httpStatus: err.httpStatus,
+        })
+        return {
+          deepCache,
+          outcome: {
+            vendor: "tfc",
+            status: "error",
+            reason: msg,
+            failureKind: "partial_chunk_failure",
+            httpStatus: err.httpStatus,
+            partialIngestion: buildPartialIngestionFromError(err),
+            warnings: Array.from(new Set(tfcWarnings)),
+            discountCanaryDrifted: tfcCanaryDrifted,
+          },
+        }
       }
       const msg = err instanceof Error ? err.message : String(err)
       logger.log("error", "tfc.ingest_error", msg)
       return {
         deepCache,
-        outcome: { vendor: "tfc", status: "error", reason: msg },
+        outcome: {
+          vendor: "tfc",
+          status: "error",
+          reason: msg,
+          warnings: Array.from(new Set(tfcWarnings)),
+          discountCanaryDrifted: tfcCanaryDrifted,
+        },
       }
     }
 
@@ -2717,8 +3283,17 @@ async function runSingleVendorCycle(params: {
         vendor: "tfc",
         status: tfcPhase2Failed ? "error" : "synced",
         ...(tfcPhase2Failed
-          ? { reason: state.vendors.tfc.cooldownReason ?? "TFC Phase 2 error" }
+          ? {
+              reason:
+                tfcPhase2Failure?.reason ??
+                state.vendors.tfc.cooldownReason ??
+                "TFC Phase 2 error",
+              failureKind: tfcPhase2Failure?.failureKind ?? null,
+              httpStatus: tfcPhase2Failure?.httpStatus ?? null,
+            }
           : {}),
+        warnings: Array.from(new Set(tfcWarnings)),
+        discountCanaryDrifted: tfcCanaryDrifted,
         summaryCounts: {
           packages: tfcPackages.length,
           tickets: tfcTickets.length,
@@ -2758,6 +3333,7 @@ export async function executeVendorSyncCommand(
       transport,
       now: new Date(nowFn()),
       platform: deps.platform,
+      schedulerMode: deps.schedulerMode,
       execCommand: deps.execCommand,
     })
     const formatted = args.json
@@ -2814,13 +3390,14 @@ export async function executeVendorSyncCommand(
   }
 
   if (args.command === "schedule:status") {
-    const status = getScheduledTaskStatus({
+    const status = getRunnerScheduleStatus({
+      mode: deps.schedulerMode,
       platform: deps.platform,
       execCommand: deps.execCommand,
     })
     const msg = args.json
       ? JSON.stringify(status, null, 2)
-      : `[vendor:sync] Scheduled Task "${status.taskName}": ${status.installed ? `${status.status} (next=${status.nextRunTime ?? "n/a"}, last=${status.lastRunTime ?? "n/a"})` : status.status}`
+      : `[vendor:sync] Scheduler [${status.mode}] "${status.taskName}": ${status.installed ? `${status.status} (next=${status.nextRunTime ?? "n/a"}, last=${status.lastRunTime ?? "n/a"})` : status.status}`
     out(msg)
     return {
       ok: true,
@@ -2832,14 +3409,19 @@ export async function executeVendorSyncCommand(
   }
 
   if (args.command === "schedule:install") {
-    const status = installScheduledTask({
+    const status = installRunnerSchedule({
       webDir,
+      mode: deps.schedulerMode,
       platform: deps.platform,
       execCommand: deps.execCommand,
       confirmTargetHost: args.confirmTarget,
     })
-    logger.log("info", "schedule.installed", `Installed ${status.taskName}`)
-    const msg = `[vendor:sync] Installed Windows Scheduled Task "${status.taskName}" (every 45m).`
+    logger.log(
+      "info",
+      "schedule.installed",
+      `Installed [${status.mode}] ${status.taskName}`
+    )
+    const msg = `[vendor:sync] Configured ${status.mode} scheduler "${status.taskName}" (status=${status.status}).`
     out(msg)
     return {
       ok: true,
@@ -2851,18 +3433,19 @@ export async function executeVendorSyncCommand(
   }
 
   if (args.command === "schedule:uninstall") {
-    const res = uninstallScheduledTask({
+    const res = uninstallRunnerSchedule({
+      mode: deps.schedulerMode,
       platform: deps.platform,
       execCommand: deps.execCommand,
     })
     logger.log(
       "info",
       "schedule.uninstalled",
-      `Uninstalled ${res.status.taskName}`
+      `Uninstalled [${res.status.mode}] ${res.status.taskName}`
     )
     const msg = res.removed
-      ? `[vendor:sync] Removed Windows Scheduled Task "${res.status.taskName}".`
-      : `[vendor:sync] Scheduled task "${res.status.taskName}" was not installed.`
+      ? `[vendor:sync] Removed ${res.status.mode} scheduler "${res.status.taskName}".`
+      : `[vendor:sync] Scheduler [${res.status.mode}] "${res.status.taskName}" was not installed.`
     out(msg)
     return {
       ok: true,
@@ -2898,9 +3481,6 @@ export async function executeVendorSyncCommand(
   // Command is "run" or "bootstrap"
   const { config } = loadOrInitConfig(paths)
   const initialNow = new Date(nowFn())
-  const runDeadlineAtMs = args.scheduled
-    ? initialNow.getTime() + SCHEDULED_SOFT_DEADLINE_MS
-    : undefined
 
   if (!config.enabled && !args.manual) {
     const msg =
@@ -2957,6 +3537,10 @@ export async function executeVendorSyncCommand(
     throw err
   }
 
+  const onHeartbeat = (): void => {
+    lockHandle.renew(nowFn())
+  }
+
   try {
     if (args.scheduled) {
       const clampedRandom = Math.min(0.999999, Math.max(0, randomFn()))
@@ -2969,6 +3553,7 @@ export async function executeVendorSyncCommand(
         )
         await sleepFn(jitterMs)
       }
+      onHeartbeat()
 
       const afterJitterNow = new Date(nowFn())
       const refreshedConfig = loadOrInitConfig(paths).config
@@ -3003,7 +3588,11 @@ export async function executeVendorSyncCommand(
       }
     }
 
+    // Spec 0068 AC-4: Compute 34m scheduled soft deadline AFTER startup jitter
     const startNowMs = nowFn()
+    const runDeadlineAtMs = args.scheduled
+      ? startNowMs + SCHEDULED_SOFT_DEADLINE_MS
+      : undefined
     const startClock = getPktClock(new Date(startNowMs))
     const migration = migrateLegacyVendorSyncStore(
       paths,
@@ -3044,6 +3633,7 @@ export async function executeVendorSyncCommand(
     let liveVendorConfigs: Partial<
       Record<RunnerVendorKey, LiveVendorSyncConfigEntry>
     > = {}
+    let hasLiveConfig = false
     let liveSyncSettings: LiveVendorSyncSettings | undefined
     let liveServerPktNowIso: string | null = null
     let liveInventoryRevision: number | null = null
@@ -3071,11 +3661,13 @@ export async function executeVendorSyncCommand(
 
     if (requiresLiveCfg) {
       try {
+        onHeartbeat()
         const envelope = await fetchLiveVendorSyncConfigEnvelope({
           syncUrl,
           syncToken,
           fetchImpl: deps.fetchImpl,
         })
+        hasLiveConfig = true
         liveVendorConfigs = envelope.vendors
         liveSyncSettings = envelope.syncSettings
         liveServerPktNowIso = envelope.serverPktNowIso ?? null
@@ -3087,6 +3679,7 @@ export async function executeVendorSyncCommand(
           {
             vendorCount: Object.keys(liveVendorConfigs).length,
             globalEnabled: liveSyncSettings?.globalEnabled ?? null,
+            cadenceMinutes: liveSyncSettings?.cadenceMinutes ?? null,
             serverPktNowIso: liveServerPktNowIso,
             inventoryRevision: liveInventoryRevision,
           }
@@ -3169,21 +3762,33 @@ export async function executeVendorSyncCommand(
     const { state } = loadOrInitState(paths)
     let deepCache = loadDeepCache(paths)
     let jinnahCache = loadJinnahPackagesCache(paths)
+    const defaultCandidateVendors: RunnerVendorKey[] = Array.from(
+      RUNNER_VENDOR_KEYS
+    )
     const candidateVendors: RunnerVendorKey[] = args.vendor
       ? [args.vendor]
-      : ["upsky", "rahimia", "tfc", "saer", "jinnah"]
+      : defaultCandidateVendors
     const disabledVendorSet = new Set<RunnerVendorKey>(
       config.disabledVendors ?? []
     )
-    const selectedVendors: RunnerVendorKey[] = []
+    const enabledVendors: RunnerVendorKey[] = []
     for (const candidate of candidateVendors) {
       const disabledByConfig = disabledVendorSet.has(candidate)
-      const disabledByLiveConfig =
-        liveVendorConfigs[candidate]?.isActive === false
+      // Spec 0068 AC-4: fail-closed when live /config loaded and liveVendorConfigs[v]?.isActive !== true
+      const disabledByLiveConfig = hasLiveConfig
+        ? liveVendorConfigs[candidate]?.isActive !== true
+        : liveVendorConfigs[candidate]?.isActive === false
+      const unsupportedByMockTransport =
+        !args.vendor &&
+        !hasLiveConfig &&
+        ((candidate === "skypass" && !transport.fetchSkypassSummary) ||
+          (candidate === "kpt" && !transport.fetchKptSummary))
       if (disabledByConfig || disabledByLiveConfig) {
         const disableSource = disabledByConfig
           ? "config.disabledVendors"
-          : "liveConfig.isActive=false"
+          : liveVendorConfigs[candidate] === undefined
+            ? "liveConfig.missing(fail_closed)"
+            : "liveConfig.isActive=false"
         logger.log(
           "info",
           "vendor.skipped_disabled",
@@ -3199,10 +3804,13 @@ export async function executeVendorSyncCommand(
         )
         continue
       }
-      selectedVendors.push(candidate)
+      if (unsupportedByMockTransport) {
+        continue
+      }
+      enabledVendors.push(candidate)
     }
 
-    if (selectedVendors.length === 0) {
+    if (enabledVendors.length === 0) {
       const msg =
         "[vendor:sync] All target vendors are disabled (skippedReason=vendor_disabled); exiting with 0 MCP calls."
       out(msg)
@@ -3215,6 +3823,29 @@ export async function executeVendorSyncCommand(
         cyclesExecuted: 0,
       }
     }
+
+    // Spec 0068 AC-4: Rotate scheduled vendor order via persisted roundRobinCursor so tail vendors never starve
+    let selectedVendors: RunnerVendorKey[] = enabledVendors
+    if (!args.vendor && enabledVendors.length > 1) {
+      const cursorMod =
+        ((state.roundRobinCursor % RUNNER_VENDOR_KEYS.length) +
+          RUNNER_VENDOR_KEYS.length) %
+        RUNNER_VENDOR_KEYS.length
+      const rotatedCanonical: RunnerVendorKey[] = [
+        ...RUNNER_VENDOR_KEYS.slice(cursorMod),
+        ...RUNNER_VENDOR_KEYS.slice(0, cursorMod),
+      ]
+      const enabledSet = new Set(enabledVendors)
+      selectedVendors = rotatedCanonical.filter((v) => enabledSet.has(v))
+    }
+
+    const cadenceMs =
+      args.scheduled &&
+      typeof liveSyncSettings?.cadenceMinutes === "number" &&
+      Number.isFinite(liveSyncSettings.cadenceMinutes) &&
+      liveSyncSettings.cadenceMinutes > 0
+        ? liveSyncSettings.cadenceMinutes * 60_000
+        : null
 
     const commissionPkr =
       deps.upskyCommissionDeductionPkr ??
@@ -3235,6 +3866,7 @@ export async function executeVendorSyncCommand(
     let jinnahPhase1OptionRefs: Record<string, string[]> = {}
     let jinnahSweepCompletedInRun = false
     for (const vendor of selectedVendors) {
+      onHeartbeat()
       const cycleNowMs = nowFn()
       const cycleDate = new Date(cycleNowMs)
       if (
@@ -3252,10 +3884,61 @@ export async function executeVendorSyncCommand(
         logger.log(
           "warn",
           "run.soft_deadline_reached",
-          `Soft 38m scheduled deadline reached before starting ${vendor}; deferring remaining vendors to next cycle.`
+          `Soft 34m scheduled deadline reached before starting ${vendor}; deferring remaining vendors to next cycle.`
         )
         break
       }
+
+      // Honor transient_reload 4m deferral on scheduled runs
+      const deferredUntilIso = state.vendors[vendor].deferredUntilIso
+      if (args.scheduled && deferredUntilIso) {
+        const deferredUntilMs = Date.parse(deferredUntilIso)
+        if (Number.isFinite(deferredUntilMs) && deferredUntilMs > cycleNowMs) {
+          logger.log(
+            "info",
+            "vendor.skipped_deferred",
+            `Deferring ${vendor} until ${deferredUntilIso} (transient_reload backoff).`,
+            { vendor, deferredUntilIso }
+          )
+          out(
+            `[vendor:sync] ${vendor}: skipped (transient_reload deferred until ${deferredUntilIso})`
+          )
+          continue
+        }
+        state.vendors[vendor].deferredUntilIso = null
+      }
+
+      // Honor server syncSettings.cadenceMinutes on scheduled runs
+      if (cadenceMs !== null && state.vendors[vendor].lastRunAtIso) {
+        const lastRunMs = Date.parse(state.vendors[vendor].lastRunAtIso!)
+        if (
+          Number.isFinite(lastRunMs) &&
+          cycleNowMs - lastRunMs < cadenceMs
+        ) {
+          logger.log(
+            "info",
+            "vendor.skipped_cadence",
+            `Skipping ${vendor}: elapsed ${Math.round((cycleNowMs - lastRunMs) / 1000)}s < cadence ${Math.round(cadenceMs / 1000)}s.`,
+            {
+              vendor,
+              lastRunAtIso: state.vendors[vendor].lastRunAtIso,
+              cadenceMinutes: liveSyncSettings?.cadenceMinutes,
+            }
+          )
+          out(
+            `[vendor:sync] ${vendor}: skipped (cadence ${liveSyncSettings?.cadenceMinutes}m not elapsed)`
+          )
+          continue
+        }
+      }
+
+      const vendorLiveCfg = liveVendorConfigs[vendor]
+      const vendorAutoPublishPackages = hasLiveConfig
+        ? (vendorLiveCfg?.autoPublishPackages ?? true)
+        : config.autoPublish
+      const vendorAutoPublishTickets = hasLiveConfig
+        ? (vendorLiveCfg?.autoPublishTickets ?? true)
+        : config.autoPublish
 
       const cycleClock = getPktClock(cycleDate)
       const res = await runSingleVendorCycle({
@@ -3274,6 +3957,9 @@ export async function executeVendorSyncCommand(
         nowMs: cycleNowMs,
         nowFn,
         deadlineAtMs: runDeadlineAtMs,
+        onHeartbeat,
+        autoPublishPackages: vendorAutoPublishPackages,
+        autoPublishTickets: vendorAutoPublishTickets,
         fetchImpl: deps.fetchImpl,
         sleepFn,
         upskyCommissionDeductionPkr: commissionPkr,
@@ -3283,6 +3969,23 @@ export async function executeVendorSyncCommand(
         saerPhase2Only: false,
         jinnahPhase2Only: false,
       })
+
+      // Update per-vendor run metadata and advance roundRobinCursor past this vendor
+      const vendorIdx = RUNNER_VENDOR_KEYS.indexOf(vendor)
+      if (!args.vendor && vendorIdx >= 0) {
+        state.roundRobinCursor = (vendorIdx + 1) % RUNNER_VENDOR_KEYS.length
+      }
+      if (res.outcome.status !== "skipped_cooldown") {
+        state.vendors[vendor].lastRunAtIso = cycleDate.toISOString()
+      }
+      if (res.outcome.status === "synced") {
+        state.vendors[vendor].deferredUntilIso = null
+        state.vendors[vendor].lastFailureKind = res.outcome.discountCanaryDrifted
+          ? "discount_canary"
+          : null
+      }
+      saveState(paths, state)
+
       if (shouldReportTelemetry) {
         const finishedMs = nowFn()
         await postVendorSyncRunTelemetry({
@@ -3372,6 +4075,7 @@ export async function executeVendorSyncCommand(
           }
         )
         await sleepFn(breatherMs)
+        onHeartbeat()
 
         const waveNow = new Date(nowFn())
         if (
@@ -3392,7 +4096,7 @@ export async function executeVendorSyncCommand(
           logger.log(
             "warn",
             "bootstrap.soft_deadline_reached",
-            "Soft 38m scheduled deadline reached during bootstrap; pausing remaining waves."
+            "Soft 34m scheduled deadline reached during bootstrap; pausing remaining waves."
           )
           break
         }
@@ -3415,6 +4119,13 @@ export async function executeVendorSyncCommand(
             nowMs: waveNow.getTime(),
             nowFn,
             deadlineAtMs: runDeadlineAtMs,
+            onHeartbeat,
+            autoPublishPackages: hasLiveConfig
+              ? (liveVendorConfigs.saer?.autoPublishPackages ?? true)
+              : config.autoPublish,
+            autoPublishTickets: hasLiveConfig
+              ? (liveVendorConfigs.saer?.autoPublishTickets ?? true)
+              : config.autoPublish,
             fetchImpl: deps.fetchImpl,
             sleepFn,
             upskyCommissionDeductionPkr: commissionPkr,
@@ -3477,6 +4188,13 @@ export async function executeVendorSyncCommand(
             nowMs: waveNow.getTime(),
             nowFn,
             deadlineAtMs: runDeadlineAtMs,
+            onHeartbeat,
+            autoPublishPackages: hasLiveConfig
+              ? (liveVendorConfigs.jinnah?.autoPublishPackages ?? true)
+              : config.autoPublish,
+            autoPublishTickets: hasLiveConfig
+              ? (liveVendorConfigs.jinnah?.autoPublishTickets ?? true)
+              : config.autoPublish,
             fetchImpl: deps.fetchImpl,
             sleepFn,
             upskyCommissionDeductionPkr: commissionPkr,

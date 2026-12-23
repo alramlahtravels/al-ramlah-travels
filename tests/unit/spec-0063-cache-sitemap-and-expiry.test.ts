@@ -23,6 +23,12 @@ const cacheMockState = vi.hoisted(() => ({
     sql: string
     params: unknown[]
   }>,
+  updateCalls: [] as Array<{
+    table: unknown
+    values: Record<string, unknown>
+    sql: string
+    params: unknown[]
+  }>,
   revalidatePathCalls: [] as Array<{ path: string; type?: string }>,
   revalidateTagCalls: [] as Array<{ tag: string; profile: unknown }>,
   afterCallbacks: [] as Array<() => unknown>,
@@ -285,6 +291,22 @@ vi.mock("@/db", () => {
     db: {
       select: () => ({
         from: (table: unknown) => makeSelectChain(table),
+      }),
+      update: (table: unknown) => ({
+        set: (values: Record<string, unknown>) => ({
+          where: (cond: SQL) => {
+            const compiled = pgDialect.sqlToQuery(cond)
+            cacheMockState.updateCalls.push({
+              table,
+              values,
+              sql: compiled.sql,
+              params: compiled.params,
+            })
+            return {
+              returning: async () => [],
+            }
+          },
+        }),
       }),
       delete: (table: unknown) => ({
         where: (cond: SQL) => {
@@ -715,13 +737,24 @@ describe("Spec 0063 (AC-4 & AC-5): Cross-Lambda Revision Cache, Revalidation, Si
   })
 
   // covers: AC-5
-  it("compiles vendor_sync_items 14-day purge SQL excluding dismissed and published rows", async () => {
+  it("compiles vendor_sync_items 30-day retention SQL (nulls removed_upstream payloadJson, deletes unlinked quarantined, preserves staged/dismissed/published)", async () => {
     const now = new Date("2026-12-21T10:00:00.000Z")
+    cacheMockState.updateCalls.length = 0
+    cacheMockState.deleteCalls.length = 0
     await runPiiAndMediaRetentionPurge({
       scopedOnly: false,
       now,
     })
 
+    // Spec 0068 AC-4: 30d removed_upstream rows keep tombstones with payloadJson nulled
+    const syncPayloadNullUpdate = cacheMockState.updateCalls.find(
+      (c) => c.table === schema.vendorSyncItems
+    )
+    expect(syncPayloadNullUpdate).toBeDefined()
+    expect(syncPayloadNullUpdate?.values.payloadJson).toBeNull()
+    expect(syncPayloadNullUpdate?.params).toContain("removed_upstream")
+
+    // Spec 0068 AC-4: only unlinked 30d quarantined rows are deleted (never staged, dismissed, or published)
     const syncDelete = cacheMockState.deleteCalls.find(
       (c) => c.table === schema.vendorSyncItems
     )
@@ -729,7 +762,6 @@ describe("Spec 0063 (AC-4 & AC-5): Cross-Lambda Revision Cache, Revalidation, Si
     const sqlLower = syncDelete!.sql.toLowerCase()
     const params = syncDelete!.params
 
-    // 14-day cutoff bound on last_synced_at
     const cutoffMatch = /"last_synced_at"\s*<\s*\$(\d+)/i.exec(syncDelete!.sql)
     expect(cutoffMatch).not.toBeNull()
     const cutoffParam = params[Number(cutoffMatch![1]) - 1]
@@ -737,31 +769,16 @@ describe("Spec 0063 (AC-4 & AC-5): Cross-Lambda Revision Cache, Revalidation, Si
       cutoffParam instanceof Date
         ? cutoffParam.getTime()
         : Date.parse(String(cutoffParam))
-    expect(cutoffMs).toBe(now.getTime() - 14 * 86_400_000)
+    expect(cutoffMs).toBe(now.getTime() - 30 * 86_400_000)
 
-    // Outer guard explicitly excludes "dismissed"
-    const neDismissedMatch = /"status"\s*<>\s*\$(\d+)/i.exec(syncDelete!.sql)
-    expect(neDismissedMatch).not.toBeNull()
-    expect(params[Number(neDismissedMatch![1]) - 1]).toBe("dismissed")
-
-    // First branch targets "staged"
-    const eqStagedMatch = /"status"\s*=\s*\$(\d+)/i.exec(syncDelete!.sql)
-    expect(eqStagedMatch).not.toBeNull()
-    expect(params[Number(eqStagedMatch![1]) - 1]).toBe("staged")
-
-    // Second (unlinked) branch restricts strictly to removed_upstream and quarantined
-    const inStatusesMatch = /"status"\s+in\s*\(\$(\d+),\s*\$(\d+)\)/i.exec(
-      syncDelete!.sql
-    )
-    expect(inStatusesMatch).not.toBeNull()
-    expect([
-      params[Number(inStatusesMatch![1]) - 1],
-      params[Number(inStatusesMatch![2]) - 1],
-    ]).toEqual(["removed_upstream", "quarantined"])
+    expect(params).toContain("quarantined")
+    expect(params).not.toContain("staged")
+    expect(params).not.toContain("dismissed")
     expect(params).not.toContain("published")
 
     // Unlinked null guards present
     expect(sqlLower).toContain('"published_package_id" is null')
+    expect(sqlLower).toContain('"published_departure_id" is null')
     expect(sqlLower).toContain('"published_ticket_id" is null')
   })
 
@@ -835,6 +852,8 @@ describe("Spec 0063 (AC-4 & AC-5): Cross-Lambda Revision Cache, Revalidation, Si
       todayPkt: "2026-12-22",
       closedDepartures: 1,
       closedTickets: 2,
+      deactivatedPackages: 0,
+      expiredCatalogRates: 0,
       bumpedRevision: 42,
     })
     expect(sweep1.getBumped()).toBe(1)
@@ -853,14 +872,16 @@ describe("Spec 0063 (AC-4 & AC-5): Cross-Lambda Revision Cache, Revalidation, Si
     expect(depUpdate!.whereParams[Number(depDateMatch![1]) - 1]).toBe(
       "2026-12-22"
     )
-    const depStatusMatch = /"status"\s+in\s*\(\$(\d+),\s*\$(\d+)\)/i.exec(
-      depUpdate!.whereSql
-    )
+    const depStatusMatch =
+      /"status"\s+in\s*\(\$(\d+),\s*\$(\d+),\s*\$(\d+)\)/i.exec(
+        depUpdate!.whereSql
+      )
     expect(depStatusMatch).not.toBeNull()
     expect([
       depUpdate!.whereParams[Number(depStatusMatch![1]) - 1],
       depUpdate!.whereParams[Number(depStatusMatch![2]) - 1],
-    ]).toEqual(["open", "filling_fast"])
+      depUpdate!.whereParams[Number(depStatusMatch![3]) - 1],
+    ]).toEqual(["open", "filling_fast", "sold_out"])
 
     const tktUpdate = sweep1.updates.find(
       (u) => u.table === schema.groupTickets
@@ -896,6 +917,8 @@ describe("Spec 0063 (AC-4 & AC-5): Cross-Lambda Revision Cache, Revalidation, Si
       todayPkt: "2026-12-22",
       closedDepartures: 0,
       closedTickets: 0,
+      deactivatedPackages: 0,
+      expiredCatalogRates: 0,
       bumpedRevision: null,
     })
     expect(sweep2.getBumped()).toBe(0)

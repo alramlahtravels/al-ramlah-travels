@@ -571,7 +571,7 @@ describe("Slice 71 (Spec 0051): GSC 404 Recovery, Hotel Canonicalization, Facet 
     )
     expect(roadNoise.isPlaceholder).toBe(false)
     expect(roadNoise.primaryCandidateName).toBe("Al Kiswah Towers")
-    expect(roadNoise.canonicalKey).toBe("kiswah")
+    expect(roadNoise.canonicalKey).toBe("kiswah-tower")
 
     for (const placeholderSlug of ["any-hotel-in-markazia", "that-hotel"]) {
       const parsed = canonicalizeHotelName(

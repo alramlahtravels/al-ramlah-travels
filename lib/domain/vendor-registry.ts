@@ -1,31 +1,46 @@
 /**
- * Canonical Single-Source 5-Vendor Registry (`Spec 0065`, `AC-2`).
+ * Canonical Single-Source 7-Vendor Registry (`Spec 0068`, `AC-1`, `AC-2`).
  *
  * Pure isomorphic leaf module (zero Node, DB, or server-only imports) safe for
  * Server Components, Client Components, Server Actions, Edge, scripts, and tests.
- * All vendor identities, prefix/suffix masking regexes, SQL `REGEXP_REPLACE`
- * patterns, commission capability checks, and `E-111` resale-failover mappings
- * derive from `VENDOR_REGISTRY`.
+ * All vendor identities, governance defaults, prefix/suffix masking regexes,
+ * SQL `REGEXP_REPLACE` patterns, commission capability checks, canonical stop/flight
+ * tokens, and `E-111` scoped resale-failover mappings derive from `VENDOR_REGISTRY`.
  */
 
 export type CanonicalVendorKey =
   | "upsky"
+  | "rahimia"
+  | "skypass"
+  | "kpttravels"
+  | "jinnah"
   | "saer"
   | "tfctours"
-  | "jinnah"
-  | "rahimia"
+
 export type CanonicalRunnerVendorKey =
   | "upsky"
+  | "rahimia"
+  | "skypass"
+  | "kpt"
+  | "jinnah"
   | "saer"
   | "tfc"
-  | "jinnah"
-  | "rahimia"
+
 export type SyncVendorAdapter =
   | "upsky_mcp"
+  | "rahimia_mcp"
+  | "skypass_mcp"
+  | "kpt_mcp"
+  | "jinnah_mcp"
   | "saer_mcp"
   | "tfc_mcp"
-  | "jinnah_mcp"
-  | "rahimia_mcp"
+
+export type ResoldStagingScope = "umrah_package" | "group_ticket"
+
+export type SeatFulfillmentModeKey =
+  | "held_allotment"
+  | "prepaid_unheld"
+  | "on_request"
 
 export interface VendorRegistryEntry {
   readonly key: CanonicalVendorKey
@@ -46,8 +61,16 @@ export interface VendorRegistryEntry {
   readonly defaultPriceBasis: "b2b_net" | "commission_gross" | "public_retail"
   readonly supportsCommissionDeduction: boolean
   readonly defaultCommissionDeductionPkr: number
+  readonly seatFulfillmentMode: SeatFulfillmentModeKey
+  readonly bankSettlementReady: boolean
+  readonly holdPolicySummary: string | null
+  readonly requiresPortal2fa: boolean
+  readonly defaultAutoPublishPackages: boolean
+  readonly defaultAutoPublishTickets: boolean
+  readonly defaultSeedIsActive: boolean
   readonly defaultUmrahMarkupPkr: number
   readonly defaultTicketMarkupPkr: number
+  readonly resoldStagingScopes: readonly ResoldStagingScope[]
   readonly prefixTokens: readonly string[]
   readonly resoldUpstreamAliases: readonly string[]
 }
@@ -72,10 +95,18 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     defaultPriceBasis: "commission_gross",
     supportsCommissionDeduction: true,
     defaultCommissionDeductionPkr: 22_000,
+    seatFulfillmentMode: "held_allotment",
+    bankSettlementReady: true,
+    holdPolicySummary: null,
+    requiresPortal2fa: false,
+    defaultAutoPublishPackages: true,
+    defaultAutoPublishTickets: true,
+    defaultSeedIsActive: true,
     defaultUmrahMarkupPkr: 20_000,
     defaultTicketMarkupPkr: 4_000,
+    resoldStagingScopes: [],
     prefixTokens: ["upk", "upsky", "up", "ug", "upv"],
-    resoldUpstreamAliases: ["upsky"],
+    resoldUpstreamAliases: ["upsky", "portal_6a47f347cb7e30814815e0c6"],
   },
   {
     key: "rahimia",
@@ -96,10 +127,83 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     defaultPriceBasis: "b2b_net",
     supportsCommissionDeduction: false,
     defaultCommissionDeductionPkr: 0,
+    seatFulfillmentMode: "held_allotment",
+    bankSettlementReady: true,
+    holdPolicySummary: null,
+    requiresPortal2fa: false,
+    defaultAutoPublishPackages: true,
+    defaultAutoPublishTickets: true,
+    defaultSeedIsActive: false,
     defaultUmrahMarkupPkr: 20_000,
     defaultTicketMarkupPkr: 4_000,
+    resoldStagingScopes: [],
     prefixTokens: ["rhm", "rahimia"],
     resoldUpstreamAliases: ["ecrm", "rahimia"],
+  },
+  {
+    key: "skypass",
+    runnerKey: "skypass",
+    adapter: "skypass_mcp",
+    slug: "skypass",
+    name: "SkyPass Travels",
+    shortLabel: "SkyPass MCP",
+    codePrefix: "SKY",
+    defaultPort: 8794,
+    mcpDirName: "skypass-mcp",
+    mcpHomeDirName: ".skypass-mcp",
+    tokenHeader: "x-skypass-token",
+    healthName: "skypass-mcp",
+    exportMethod: "exportAlramlah",
+    supplierTier: "direct",
+    priorityRank: 16,
+    defaultPriceBasis: "b2b_net",
+    supportsCommissionDeduction: false,
+    defaultCommissionDeductionPkr: 0,
+    seatFulfillmentMode: "held_allotment",
+    bankSettlementReady: true,
+    holdPolicySummary: null,
+    requiresPortal2fa: false,
+    defaultAutoPublishPackages: false,
+    defaultAutoPublishTickets: true,
+    defaultSeedIsActive: false,
+    defaultUmrahMarkupPkr: 20_000,
+    defaultTicketMarkupPkr: 4_000,
+    resoldStagingScopes: [],
+    prefixTokens: ["sky", "skypass"],
+    resoldUpstreamAliases: ["skypass", "portal_6a47f3cfcb7e30814815e0c8"],
+  },
+  {
+    key: "kpttravels",
+    runnerKey: "kpt",
+    adapter: "kpt_mcp",
+    slug: "kpttravels",
+    name: "KPT Travels",
+    shortLabel: "KPT Travels MCP",
+    codePrefix: "KPT",
+    defaultPort: 8793,
+    mcpDirName: "kpttravels-mcp",
+    mcpHomeDirName: ".kpttravels-mcp",
+    tokenHeader: "x-kpt-token",
+    healthName: "kpttravels-mcp",
+    exportMethod: "exportAlramlah",
+    supplierTier: "direct",
+    priorityRank: 18,
+    defaultPriceBasis: "b2b_net",
+    supportsCommissionDeduction: false,
+    defaultCommissionDeductionPkr: 0,
+    seatFulfillmentMode: "held_allotment",
+    bankSettlementReady: true,
+    holdPolicySummary:
+      "Requires 24-hour trusted-device portal 2FA verification before issuing seats.",
+    requiresPortal2fa: true,
+    defaultAutoPublishPackages: true,
+    defaultAutoPublishTickets: true,
+    defaultSeedIsActive: false,
+    defaultUmrahMarkupPkr: 20_000,
+    defaultTicketMarkupPkr: 4_000,
+    resoldStagingScopes: [],
+    prefixTokens: ["kpt", "kpttravels"],
+    resoldUpstreamAliases: ["kpt", "kpttravels"],
   },
   {
     key: "jinnah",
@@ -118,12 +222,21 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     supplierTier: "direct",
     priorityRank: 20,
     defaultPriceBasis: "public_retail",
-    supportsCommissionDeduction: true,
+    supportsCommissionDeduction: false,
     defaultCommissionDeductionPkr: 0,
+    seatFulfillmentMode: "on_request",
+    bankSettlementReady: true,
+    holdPolicySummary:
+      "On-request seat confirmation directly with Jinnah Travels ticketing desk.",
+    requiresPortal2fa: false,
+    defaultAutoPublishPackages: true,
+    defaultAutoPublishTickets: true,
+    defaultSeedIsActive: true,
     defaultUmrahMarkupPkr: 0,
     defaultTicketMarkupPkr: 0,
+    resoldStagingScopes: [],
     prefixTokens: ["jnh", "jinnah", "fup"],
-    resoldUpstreamAliases: [],
+    resoldUpstreamAliases: ["jinnah"],
   },
   {
     key: "saer",
@@ -139,15 +252,24 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     tokenHeader: "x-saer-token",
     healthName: "saer-mcp",
     exportMethod: "exportAlramlah",
-    supplierTier: "direct",
-    priorityRank: 25,
+    supplierTier: "consolidator",
+    priorityRank: 35,
     defaultPriceBasis: "b2b_net",
     supportsCommissionDeduction: false,
     defaultCommissionDeductionPkr: 0,
+    seatFulfillmentMode: "prepaid_unheld",
+    bankSettlementReady: true,
+    holdPolicySummary:
+      "Prepaid unheld consolidator allotment; verify live seat balance and settle promptly.",
+    requiresPortal2fa: false,
+    defaultAutoPublishPackages: true,
+    defaultAutoPublishTickets: true,
+    defaultSeedIsActive: true,
     defaultUmrahMarkupPkr: 20_000,
     defaultTicketMarkupPkr: 4_000,
+    resoldStagingScopes: ["group_ticket"],
     prefixTokens: ["sar", "saer"],
-    resoldUpstreamAliases: [],
+    resoldUpstreamAliases: ["saer"],
   },
   {
     key: "tfctours",
@@ -168,10 +290,18 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     defaultPriceBasis: "b2b_net",
     supportsCommissionDeduction: false,
     defaultCommissionDeductionPkr: 0,
+    seatFulfillmentMode: "held_allotment",
+    bankSettlementReady: true,
+    holdPolicySummary: null,
+    requiresPortal2fa: false,
+    defaultAutoPublishPackages: true,
+    defaultAutoPublishTickets: true,
+    defaultSeedIsActive: true,
     defaultUmrahMarkupPkr: 20_000,
     defaultTicketMarkupPkr: 4_000,
+    resoldStagingScopes: ["umrah_package", "group_ticket"],
     prefixTokens: ["tfc", "tfctours"],
-    resoldUpstreamAliases: [],
+    resoldUpstreamAliases: ["tfc", "tfctours"],
   },
 ])
 
@@ -180,6 +310,9 @@ export const CANONICAL_VENDOR_KEYS: readonly CanonicalVendorKey[] =
 
 export const CANONICAL_RUNNER_VENDOR_KEYS: readonly CanonicalRunnerVendorKey[] =
   Object.freeze(VENDOR_REGISTRY.map((entry) => entry.runnerKey))
+
+export const CANONICAL_SYNC_VENDOR_ADAPTERS: readonly SyncVendorAdapter[] =
+  Object.freeze(VENDOR_REGISTRY.map((entry) => entry.adapter))
 
 export const VENDOR_BY_KEY: Readonly<
   Record<CanonicalVendorKey, VendorRegistryEntry>
@@ -207,19 +340,22 @@ export const VENDOR_BY_ADAPTER: Readonly<
 )
 
 /**
- * Maps resold `upstreamSource` aliases (e.g. `"upsky"`, `"ecrm"`, `"rahimia"`) to
- * the canonical direct supplier adapter (`upsky_mcp`, `rahimia_mcp`) for `E-111`
- * deduplication and automatic reseller failover.
+ * Maps resold `upstreamSource` aliases (including SAER portal hashes like
+ * `"portal_6a47f347cb7e30814815e0c6"` and `"portal_6a47f3cfcb7e30814815e0c8"`,
+ * plus `"upsky"`, `"ecrm"`, `"rahimia"`, `"skypass"`, `"kpt"`, `"kpttravels"`,
+ * `"jinnah"`) strictly to their canonical **direct** supplier adapter for
+ * scoped `E-111` `backup_standby` deduplication and automatic reseller failover.
  */
 export const RESOLD_UPSTREAM_DIRECT_ADAPTER_MAP: Readonly<
   Record<string, SyncVendorAdapter>
 > = Object.freeze(
   Object.fromEntries(
-    VENDOR_REGISTRY.flatMap((entry) =>
-      entry.resoldUpstreamAliases.map((alias) => [
-        alias.trim().toLowerCase(),
-        entry.adapter,
-      ])
+    VENDOR_REGISTRY.filter((entry) => entry.supplierTier === "direct").flatMap(
+      (entry) =>
+        entry.resoldUpstreamAliases.map((alias) => [
+          alias.trim().toLowerCase(),
+          entry.adapter,
+        ])
     )
   )
 )
@@ -251,8 +387,32 @@ function lookupVendorEntry(
 }
 
 /**
+ * Returns the full `VendorRegistryEntry` for any canonical `key`, `runnerKey`,
+ * `adapter`, `slug`, `codePrefix`, or MCP directory/health name, or `null`.
+ */
+export function findVendorRegistryEntry(
+  raw: string | null | undefined
+): VendorRegistryEntry | null {
+  return lookupVendorEntry(raw)
+}
+
+/**
+ * Returns `true` when the supplier adapter applies scoped `E-111` resold
+ * `backup_standby` staging for the given item vertical (`umrah_package` vs `group_ticket`).
+ */
+export function hasResoldStagingScope(
+  adapterOrSlug: string | null | undefined,
+  itemKind: ResoldStagingScope
+): boolean {
+  const entry = lookupVendorEntry(adapterOrSlug)
+  if (!entry) return false
+  return entry.resoldStagingScopes.includes(itemKind)
+}
+
+/**
  * Maps a `VendorAdapter` value (including `"manual"`) to its canonical payload
- * vendor key (`"upsky" | "saer" | "tfctours" | "jinnah" | "rahimia"`), or `null`.
+ * vendor key (`"upsky" | "rahimia" | "skypass" | "kpttravels" | "jinnah" | "saer" | "tfctours"`),
+ * or `null`.
  */
 export function adapterToVendorKey(
   adapter: string | null | undefined
@@ -260,9 +420,9 @@ export function adapterToVendorKey(
   if (typeof adapter !== "string") return null
   const normalized = adapter.trim().toLowerCase()
   if (normalized === "manual") return null
-  const entry = (VENDOR_BY_ADAPTER as Readonly<Record<string, VendorRegistryEntry>>)[
-    normalized
-  ]
+  const entry = (
+    VENDOR_BY_ADAPTER as Readonly<Record<string, VendorRegistryEntry>>
+  )[normalized]
   return entry ? entry.key : null
 }
 
@@ -278,7 +438,7 @@ export function resolveVendorAdapter(
 
 /**
  * Normalizes any CLI/config/adapter/prefix vendor token into a
- * `CanonicalRunnerVendorKey` (`"upsky" | "saer" | "tfc" | "jinnah" | "rahimia"`).
+ * `CanonicalRunnerVendorKey` (`"upsky" | "rahimia" | "skypass" | "kpt" | "jinnah" | "saer" | "tfc"`).
  */
 export function normalizeRunnerVendorKey(
   raw: string | null | undefined
@@ -288,7 +448,7 @@ export function normalizeRunnerVendorKey(
 
 /**
  * Returns `true` when the given adapter, vendor key, runner key, or slug
- * supports configurable supplier commission deduction (`upsky`, `jinnah`).
+ * supports configurable supplier commission deduction (`upsky`).
  */
 export function supportsSupplierCommission(
   adapterOrSlug: string | null | undefined
@@ -307,10 +467,94 @@ export function getVendorAdapterLabel(
   if (typeof adapter !== "string") return "Manual"
   const trimmed = adapter.trim()
   if (!trimmed || trimmed.toLowerCase() === "manual") return "Manual"
-  const entry = (VENDOR_BY_ADAPTER as Readonly<Record<string, VendorRegistryEntry>>)[
-    trimmed.toLowerCase()
-  ]
+  const entry = (
+    VENDOR_BY_ADAPTER as Readonly<Record<string, VendorRegistryEntry>>
+  )[trimmed.toLowerCase()]
   return entry ? `${entry.shortLabel} (:${entry.defaultPort})` : trimmed
+}
+
+/**
+ * Builds the colon-free stop token used at fixed final position in both
+ * 9-field `canonical_flight_key` and 8-field `canonical_ticket_key` (`Spec 0068`, `AC-2`):
+ * - `"0S"` when `stopsCount <= 0`
+ * - `"${stopsCount}S-${viaAirportCode}"` when `stopsCount > 0` and 3-letter IATA hub is known (e.g. `"1S-DXB"`)
+ * - `"${stopsCount}S"` when `stopsCount > 0` without a valid 3-letter hub
+ */
+export function buildStopToken(
+  stopsCount?: number | null,
+  viaAirportCode?: string | null
+): string {
+  const stops =
+    typeof stopsCount === "number" && Number.isFinite(stopsCount) && stopsCount > 0
+      ? Math.min(3, Math.floor(stopsCount))
+      : 0
+  if (stops === 0) return "0S"
+  const via = (viaAirportCode ?? "").trim().toUpperCase()
+  if (/^[A-Z]{3}$/.test(via)) {
+    return `${stops}S-${via}`
+  }
+  return `${stops}S`
+}
+
+/**
+ * Normalizes single-leg and multi-leg flight numbers (`Spec 0068`, `AC-2`):
+ * - Splits multi-leg chains on `/`, `+`, `,`, or `;`
+ * - Strips whitespace/hyphens/punctuation per leg
+ * - Strips leading zeros on numeric suffix (`"SV-0739"` -> `"SV739"`, `"9P 0501"` -> `"9P501"`)
+ * - Prepends `airlineIataCode` (or first-leg carrier prefix) to bare numeric legs
+ *   (`"739"` + `"SV"` -> `"SV739"`, `"FZ 392+827"` and `"FZ 392 / FZ 0827"` -> `"FZ392+FZ827"`)
+ * - Joins legs with `"+"`
+ */
+export function normalizeCanonicalFlightCodeToken(
+  raw: string | null | undefined,
+  airlineIataCode?: string | null
+): string {
+  if (typeof raw !== "string") return ""
+  const trimmed = raw.trim()
+  if (!trimmed) return ""
+
+  const rawAirline = (airlineIataCode ?? "").trim().toUpperCase()
+  const cleanAirline = /^[A-Z0-9]{2,3}$/.test(rawAirline) ? rawAirline : ""
+
+  const compactLegs = trimmed
+    .split(/[/+,;]+/)
+    .map((part) => part.trim().toUpperCase().replace(/[\s\-:._]+/g, ""))
+    .filter(Boolean)
+
+  if (compactLegs.length === 0) return ""
+
+  let firstLegCarrier = ""
+  for (const leg of compactLegs) {
+    const carrierMatch = /^([A-Z]{2,3}|[A-Z][0-9]|[0-9][A-Z])[0-9]/.exec(leg)
+    if (carrierMatch?.[1]) {
+      firstLegCarrier = carrierMatch[1]
+      break
+    }
+  }
+  const effectiveCarrier = firstLegCarrier || cleanAirline
+
+  const normalizedLegs: string[] = []
+  for (const leg of compactLegs) {
+    if (/^[0-9]+$/.test(leg)) {
+      const strippedDigits = leg.replace(/^0+([0-9]+)$/, "$1")
+      normalizedLegs.push(
+        effectiveCarrier ? `${effectiveCarrier}${strippedDigits}` : strippedDigits
+      )
+    } else if (
+      /^([A-Z]{2,3}|[A-Z][0-9]|[0-9][A-Z])0*([0-9][A-Z0-9]*)$/.test(leg)
+    ) {
+      normalizedLegs.push(
+        leg.replace(
+          /^([A-Z]{2,3}|[A-Z][0-9]|[0-9][A-Z])0*([0-9][A-Z0-9]*)$/,
+          "$1$2"
+        )
+      )
+    } else {
+      normalizedLegs.push(leg)
+    }
+  }
+
+  return normalizedLegs.join("+")
 }
 
 const SAFE_PREFIX_TOKEN_RE = /^[a-z0-9]+$/
@@ -328,9 +572,12 @@ const SQL_PREFIX_CANONICAL_ORDER: readonly string[] = [
   "up",
   "ug",
   "upv",
+  "sky",
+  "skypass",
+  "kpt",
+  "kpttravels",
 ]
-// `tfctours-` is subsumed by `tfc` for batch/ticket codes in SQL search masking
-// while keeping the canonical 13-token `REGEXP_REPLACE` pattern intact.
+// `tfctours-` is subsumed by `tfc` for batch/ticket codes in SQL search masking.
 const SQL_PREFIX_OMITTED_ALIASES = new Set<string>(["tfctours"])
 
 function collectValidatedPrefixTokens(): string[] {
@@ -365,7 +612,7 @@ const SQL_PREFIX_TOKENS: readonly string[] = Object.freeze(
 
 /**
  * Generates a fresh case-insensitive RegExp matching leading vendor prefixes
- * (e.g. `sar-`, `upk-`, `tfc-`, `jnh-`, `rhm-`, `rahimia-`, `fup-`, `up-`, `ug-`, `upv-`).
+ * (e.g. `sar-`, `upk-`, `tfc-`, `jnh-`, `rhm-`, `sky-`, `kpt-`, ...).
  */
 export function getVendorPrefixRegex(): RegExp {
   return new RegExp(`^(?:${ALL_PREFIX_TOKENS.join("|")})-`, "i")
@@ -388,7 +635,7 @@ export function getVendorBatchPrefixRegex(): RegExp {
 
 /**
  * Generates the PostgreSQL `REGEXP_REPLACE` pattern string for masking vendor
- * prefixes in staff SQL search predicates (`^(sar|upk|tfc|jnh|saer|upsky|jinnah|rhm|rahimia|fup|up|ug|upv)-`).
+ * prefixes in staff SQL search predicates.
  * Every token is compile-time constant and validated against `/^[a-z0-9]+$/`.
  */
 export function getVendorSqlPrefixPattern(): string {
@@ -419,6 +666,15 @@ const VENDOR_SCRUB_PATTERNS: Readonly<
     "rahimia\\s+group(?:\\s+of\\s+travels)?",
     "rahimiagroup(?:\\.(?:pk|com))?",
   ],
+  skypass: [
+    "skypass(?:\\s+travels?(?:\\s*(?:&|and)\\s*tours)?)?",
+    "skypass(?:\\.(?:pk|com))?",
+  ],
+  kpttravels: [
+    "kahror\\s+pacca(?:\\s+travels?(?:\\s*(?:&|and)\\s*tours)?)?",
+    "kpt(?:\\s+travels?(?:\\s*(?:&|and)\\s*tours)?)?",
+    "kpttravels?(?:\\.(?:pk|com))?",
+  ],
 }
 
 const CANONICAL_VENDOR_SCRUB_ORDER: readonly CanonicalVendorKey[] = [
@@ -427,6 +683,8 @@ const CANONICAL_VENDOR_SCRUB_ORDER: readonly CanonicalVendorKey[] = [
   "tfctours",
   "jinnah",
   "rahimia",
+  "skypass",
+  "kpttravels",
 ]
 
 const CANONICAL_VENDOR_SCRUB_SOURCE = (() => {

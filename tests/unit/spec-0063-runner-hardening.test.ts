@@ -14,7 +14,7 @@ import {
   evaluateDropBreaker,
   executeVendorSyncCommand,
   fitPackageToChunkBudget,
-  hashCanonicalItem,
+  hashCanonicalItemWithMode,
   ingestVendorDelta,
   invokeMcpEndpoint,
   loadDeepCache,
@@ -790,7 +790,7 @@ describe("Spec 0063 (AC-1 & AC-2): Runner Lock Ownership, Polling, Fail-Closed C
     })
     expect(delta1.changedPackages).toHaveLength(1)
     expect(delta1.packageHashesByRef[oversized.vendorExternalRef]).toBe(
-      hashCanonicalItem(expectedFitted)
+      hashCanonicalItemWithMode(expectedFitted, "pub")
     )
     expect(delta1.warnings.some((w) => w.includes("truncated hotelOptions"))).toBe(true)
 
@@ -869,12 +869,14 @@ describe("Spec 0063 (AC-1 & AC-2): Runner Lock Ownership, Polling, Fail-Closed C
   // covers: AC-2
   it("keeps live itemHashes clean on stageOnly=true so a subsequent live run still pushes all items", async () => {
     const pkg = makePackage("FLT-STAGE-1", "2027-01-22")
-    const postedAutoPublishHeaders: string[] = []
+    const postedPkgHeaders: string[] = []
+    const postedTktHeaders: string[] = []
     const postedUrls: string[] = []
     const mockFetch: typeof fetch = async (url, init) => {
       const headers = (init?.headers ?? {}) as Record<string, string>
       postedUrls.push(String(url))
-      postedAutoPublishHeaders.push(headers["x-auto-publish"] ?? "")
+      postedPkgHeaders.push(headers["x-auto-publish-packages"] ?? "")
+      postedTktHeaders.push(headers["x-auto-publish-tickets"] ?? "")
       return new Response(JSON.stringify({ success: true }), { status: 200 })
     }
 
@@ -893,7 +895,10 @@ describe("Spec 0063 (AC-1 & AC-2): Runner Lock Ownership, Polling, Fail-Closed C
     })
     expect(stageRes.postsSent).toBe(1)
     expect(stageRes.autoPublish).toBe(false)
-    expect(stageRes.nextHashes.packages).toEqual({})
+    // Spec 0068 AC-4: stageOnly commits mode-prefixed stg:sha256:* hashes so live mode (pub:sha256:*) still pushes all items
+    expect(stageRes.nextHashes.packages[pkg.vendorExternalRef]).toMatch(
+      /^stg:sha256:/
+    )
 
     const liveRes = await ingestVendorDelta({
       vendor: "saer",
@@ -911,12 +916,12 @@ describe("Spec 0063 (AC-1 & AC-2): Runner Lock Ownership, Polling, Fail-Closed C
     expect(liveRes.postsSent).toBe(1)
     expect(liveRes.autoPublish).toBe(true)
     expect(liveRes.nextHashes.packages[pkg.vendorExternalRef]).toMatch(
-      /^sha256:/
+      /^pub:sha256:/
     )
-    expect(postedAutoPublishHeaders).toEqual(["0", "1"])
-    expect(new URL(postedUrls[0]!).searchParams.get("autoPublish")).toBe(
-      "false"
-    )
+    // Spec 0068 AC-4: stageOnly sends per-vertical x-auto-publish-{packages,tickets}: "0" without query string; live omits headers so server respects DB flags
+    expect(postedPkgHeaders).toEqual(["0", ""])
+    expect(postedTktHeaders).toEqual(["0", ""])
+    expect(new URL(postedUrls[0]!).searchParams.has("autoPublish")).toBe(false)
     expect(new URL(postedUrls[1]!).searchParams.has("autoPublish")).toBe(false)
   })
 
@@ -956,7 +961,7 @@ describe("Spec 0063 (AC-1 & AC-2): Runner Lock Ownership, Polling, Fail-Closed C
     expect(posted.hotelOptions!.length).toBeLessThan(oversized.hotelOptions!.length)
     expect(posted.hotelOptions!.length).toBe(expectedFitted.hotelOptions!.length)
     expect(res.nextHashes.packages[oversized.vendorExternalRef]).toBe(
-      hashCanonicalItem(posted)
+      hashCanonicalItemWithMode(posted, "pub")
     )
   })
 

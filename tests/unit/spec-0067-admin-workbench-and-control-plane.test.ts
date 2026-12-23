@@ -2566,6 +2566,8 @@ describe("Spec 0067 AC-2: Drift approval gate, supplier PNR, pre-approval reassi
   })
 
   it("evaluateApplicationVendorDrift filters closed/expired/sold-out competing offers in SQL before limit (M2)", async () => {
+    // Spec 0068 AC-2: competing live_db backup offers require an active supplier
+    mockState.suppliers[1]!.isActive = true
     const staleDeps: MockDepartureRow[] = Array.from({ length: 30 }, (_, idx) => ({
       id: `dddddddd-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`,
       packageId: PKG_B_ID,

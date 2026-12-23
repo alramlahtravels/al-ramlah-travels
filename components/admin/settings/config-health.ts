@@ -3,6 +3,7 @@ import {
   BRAND_SOCIAL_URLS,
   BRAND_WEBSITE_URL,
 } from "@/lib/constants/brand"
+import { VENDOR_REGISTRY } from "@/lib/domain/vendor-registry"
 
 export type ConfigSubsystemStatus = "ready" | "partial" | "missing"
 
@@ -101,6 +102,121 @@ export interface ConfigHealthDbSummary {
   vendorSyncGlobalEnabled?: boolean
   vendorSyncAlertCount?: number
   vendorSyncLatestRunAt?: string | null
+  vendorSyncWindowStartPkt?: string
+  vendorSyncWindowEndPkt?: string
+  vendorSyncCadenceMinutes?: number
+  nowMs?: number
+}
+
+export interface VendorSyncRunnerStaleness {
+  isStale: boolean
+  inActiveWindow: boolean
+  activeElapsedMs: number
+  thresholdMs: number
+  reason: string | null
+}
+
+const PKT_OFFSET_MS = 5 * 3_600_000
+const MS_PER_DAY = 86_400_000
+
+function parsePktHmMinutes(
+  raw: string | undefined,
+  fallbackMinutes: number
+): number {
+  if (!raw) return fallbackMinutes
+  const m = /^(\d{1,2}):(\d{2})$/.exec(raw.trim())
+  if (!m) return fallbackMinutes
+  const h = Number.parseInt(m[1]!, 10)
+  const min = Number.parseInt(m[2]!, 10)
+  if (min < 0 || min > 59) return fallbackMinutes
+  if (h === 24 && min === 0) return 24 * 60
+  if (h < 0 || h > 23) return fallbackMinutes
+  return h * 60 + min
+}
+
+/**
+ * Evaluates whether the drip vendor sync runner heartbeat is stale (`Spec 0068`, `AC-5`).
+ * Computes elapsed time strictly against active-window time:
+ *   `now - Math.max(latestRunAtMs, todayWindowStartPktMs) > 2 * cadenceMinutes * 60_000`
+ * preventing false alarms at `09:01 PKT` immediately after overnight quiet hours.
+ */
+export function evaluateVendorSyncRunnerStaleness(params: {
+  globalEnabled: boolean
+  latestRunAtIso: string | null | undefined
+  windowStartPkt?: string
+  windowEndPkt?: string
+  cadenceMinutes?: number
+  nowMs?: number
+}): VendorSyncRunnerStaleness {
+  const nowMs = params.nowMs ?? Date.now()
+  const cadence = Math.max(
+    15,
+    Math.min(720, Math.round(params.cadenceMinutes ?? 45))
+  )
+  const thresholdMs = 2 * cadence * 60_000
+
+  const startMinutes = parsePktHmMinutes(params.windowStartPkt, 9 * 60)
+  const endMinutes = parsePktHmMinutes(params.windowEndPkt, 23 * 60)
+
+  const pktNowMs = nowMs + PKT_OFFSET_MS
+  const pktDayIndex = Math.floor(pktNowMs / MS_PER_DAY)
+  const pktMidnightUtcMs = pktDayIndex * MS_PER_DAY - PKT_OFFSET_MS
+  const currentPktMinutes = Math.floor(
+    (((pktNowMs % MS_PER_DAY) + MS_PER_DAY) % MS_PER_DAY) / 60_000
+  )
+
+  let inActiveWindow = false
+  let todayWindowStartPktMs = pktMidnightUtcMs + startMinutes * 60_000
+  if (startMinutes < endMinutes) {
+    inActiveWindow =
+      currentPktMinutes >= startMinutes && currentPktMinutes < endMinutes
+  } else if (startMinutes > endMinutes) {
+    inActiveWindow =
+      currentPktMinutes >= startMinutes || currentPktMinutes < endMinutes
+    if (currentPktMinutes < endMinutes) {
+      todayWindowStartPktMs =
+        pktMidnightUtcMs - MS_PER_DAY + startMinutes * 60_000
+    }
+  }
+
+  if (!params.globalEnabled || !inActiveWindow) {
+    return {
+      isStale: false,
+      inActiveWindow,
+      activeElapsedMs: 0,
+      thresholdMs,
+      reason: null,
+    }
+  }
+
+  const parsedLatestMs = params.latestRunAtIso
+    ? Date.parse(params.latestRunAtIso)
+    : NaN
+  const baselineMs = Number.isFinite(parsedLatestMs)
+    ? Math.max(parsedLatestMs, todayWindowStartPktMs)
+    : todayWindowStartPktMs
+  const activeElapsedMs = Math.max(0, nowMs - baselineMs)
+  const isStale = activeElapsedMs > thresholdMs
+
+  if (!isStale) {
+    return {
+      isStale: false,
+      inActiveWindow,
+      activeElapsedMs,
+      thresholdMs,
+      reason: null,
+    }
+  }
+
+  const elapsedMin = Math.round(activeElapsedMs / 60_000)
+  const thresholdMin = Math.round(thresholdMs / 60_000)
+  return {
+    isStale: true,
+    inActiveWindow,
+    activeElapsedMs,
+    thresholdMs,
+    reason: `Runner heartbeat stale: ${elapsedMin}m active-window elapsed exceeds 2× cadence (${thresholdMin}m).`,
+  }
 }
 
 /**
@@ -308,6 +424,19 @@ export function evaluateSystemConfigHealth(
     hasRealValue(sourceEnv.VENDOR_SYNC_TOKEN) &&
     (sourceEnv.VENDOR_SYNC_TOKEN?.trim().length ?? 0) >= 24
 
+  const runnerStaleness =
+    dbSummary.vendorSyncGlobalEnabled === true &&
+    dbSummary.vendorSyncLatestRunAt !== undefined
+      ? evaluateVendorSyncRunnerStaleness({
+          globalEnabled: true,
+          latestRunAtIso: dbSummary.vendorSyncLatestRunAt,
+          windowStartPkt: dbSummary.vendorSyncWindowStartPkt,
+          windowEndPkt: dbSummary.vendorSyncWindowEndPkt,
+          cadenceMinutes: dbSummary.vendorSyncCadenceMinutes,
+          nowMs: dbSummary.nowMs,
+        })
+      : null
+
   const vendorSyncChecks: ConfigCheckItem[] = [
     {
       key: "VENDOR_SYNC_TOKEN",
@@ -341,10 +470,22 @@ export function evaluateSystemConfigHealth(
           },
         ]
       : []),
+    ...(runnerStaleness !== null
+      ? [
+          {
+            key: "VENDOR_SYNC_RUNNER_FRESH",
+            label: "Drip Sync Runner Heartbeat Fresh (<= 2x cadence)",
+            configured: !runnerStaleness.isStale,
+            requiredInProd: false,
+          },
+        ]
+      : []),
   ]
 
   const vendorSyncAlertCount = dbSummary.vendorSyncAlertCount ?? 0
   const hasVendorSyncAlerts = vendorSyncAlertCount > 0
+  const isRunnerStale = runnerStaleness?.isStale === true
+  const hasVendorSyncIssue = hasVendorSyncAlerts || isRunnerStale
   const vendorSyncLatestRunNote = dbSummary.vendorSyncLatestRunAt
     ? ` Latest run: ${dbSummary.vendorSyncLatestRunAt}.`
     : ""
@@ -355,16 +496,18 @@ export function evaluateSystemConfigHealth(
   const vendorSyncAlertNote = hasVendorSyncAlerts
     ? ` ${vendorSyncAlertCount} active cooldown, drop-breaker, or failure alert(s) require attention in Studio.`
     : ""
+  const vendorSyncStaleNote =
+    isRunnerStale && runnerStaleness?.reason ? ` ${runnerStaleness.reason}` : ""
   const vendorSyncStatus: ConfigSubsystemStatus =
-    vendorSyncTokenConfigured && !hasVendorSyncAlerts
+    vendorSyncTokenConfigured && !hasVendorSyncIssue
       ? "ready"
-      : vendorSyncChecks.some((c) => c.configured) || hasVendorSyncAlerts
+      : vendorSyncChecks.some((c) => c.configured) || hasVendorSyncIssue
         ? "partial"
         : "missing"
-  const vendorSyncReady = vendorSyncTokenConfigured && !hasVendorSyncAlerts
+  const vendorSyncReady = vendorSyncTokenConfigured && !hasVendorSyncIssue
   const vendorSyncSummaryNote = vendorSyncTokenConfigured
-    ? `VENDOR_SYNC_TOKEN active for automated /api/admin/vendor-sync ingestion.${vendorSyncPauseNote}${vendorSyncAlertNote}${vendorSyncLatestRunNote}`
-    : `Set VENDOR_SYNC_TOKEN (>=24 chars) to enable headless /api/admin/vendor-sync ingestion.${vendorSyncPauseNote}${vendorSyncAlertNote}${vendorSyncLatestRunNote}`
+    ? `VENDOR_SYNC_TOKEN active for automated /api/admin/vendor-sync ingestion.${vendorSyncPauseNote}${vendorSyncAlertNote}${vendorSyncStaleNote}${vendorSyncLatestRunNote}`
+    : `Set VENDOR_SYNC_TOKEN (>=24 chars) to enable headless /api/admin/vendor-sync ingestion.${vendorSyncPauseNote}${vendorSyncAlertNote}${vendorSyncStaleNote}${vendorSyncLatestRunNote}`
 
   const sentryDsnConfigured =
     (hasRealValue(sourceEnv.NEXT_PUBLIC_SENTRY_DSN) &&
@@ -547,8 +690,7 @@ export function evaluateSystemConfigHealth(
     {
       id: "vendor_sync",
       title: "Multi-Vendor MCP Sync",
-      description:
-        "External UpSky, Rahimia Group, Jinnah Travels, SAER.PK & TFC ingestion token & supplier adapter status",
+      description: `External ${VENDOR_REGISTRY.map((entry) => entry.name).join(", ")} ingestion token & supplier adapter status`,
       status: vendorSyncStatus,
       ready: vendorSyncReady,
       checks: vendorSyncChecks,
