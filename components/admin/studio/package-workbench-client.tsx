@@ -52,6 +52,7 @@ import {
   type StudioBuilderPackage,
   type StudioHotelOption,
 } from "@/components/admin/studio/package-builder-sheet"
+import { VENDOR_REGISTRY } from "@/lib/domain/vendor-registry"
 import type { AdminFlightHotelOptionDto } from "@/lib/umrah/flight-matrix-engine"
 import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert"
@@ -113,6 +114,12 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { toast } from "@/components/ui/toast"
 import { cn } from "@/lib/utils"
+
+const STUDIO_SYNC_VENDORS_LABEL = (() => {
+  const names = VENDOR_REGISTRY.map((entry) => entry.name)
+  if (names.length <= 1) return names[0] ?? ""
+  return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`
+})()
 
 export interface StudioHotelRecord
   extends Omit<StudioHotelOption, "starRating" | "distanceMeters"> {
@@ -2809,8 +2816,8 @@ export function PackageWorkbenchClient({
               No Umrah Packages Loaded Yet
             </EmptyTitle>
             <EmptyDescription className="text-xs">
-              Create a manual Umrah package or sync live flights from UpSky,
-              Rahimia Group, Jinnah Travels, SAER.PK, and The Flight Centre.
+              Create a manual Umrah package or sync live flights from{" "}
+              {STUDIO_SYNC_VENDORS_LABEL}.
             </EmptyDescription>
           </EmptyHeader>
           {isSuperAdmin && (
@@ -2841,7 +2848,7 @@ export function PackageWorkbenchClient({
             <EmptyDescription className="text-xs">
               {hasActiveFilters
                 ? "Switch status (Active / Hidden / All) or clear active search and gateway filters."
-                : "Create a manual Umrah package or sync live flights from UpSky, Rahimia Group, Jinnah Travels, SAER.PK, and The Flight Centre."}
+                : `Create a manual Umrah package or sync live flights from ${STUDIO_SYNC_VENDORS_LABEL}.`}
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>

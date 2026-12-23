@@ -1375,6 +1375,7 @@ export function ApplicationDossier({
     bedAndSeatCount: application.bedAndSeatCount,
     source: application.source,
     includeFlights: application.includeFlights,
+    includeHotels: application.includeHotels,
     packageMode:
       application.groupPackage?.packageMode ??
       staffInquirySnapshot?.packageMode ??
@@ -3181,7 +3182,7 @@ export function ApplicationDossier({
                   <span className="font-mono">{manifest.totalPassports}</span>{" "}
                   Passports
                 </Badge>
-                {!manifest.isTicketBooking && (
+                {manifest.hasHotelBeds && (
                   <Badge
                     variant="outline"
                     className="border-primary/25 bg-primary/5 text-xs font-bold text-primary tabular-nums"
@@ -3190,7 +3191,7 @@ export function ApplicationDossier({
                     {manifest.hotelBeds === 1 ? "Bed" : "Beds"}
                   </Badge>
                 )}
-                {!manifest.isLandOnly ? (
+                {manifest.isTicketBooking ? (
                   <Badge
                     variant="outline"
                     className="border-status-info-border bg-status-info-bg text-xs font-bold text-status-info tabular-nums"
@@ -3198,9 +3199,19 @@ export function ApplicationDossier({
                     <span className="font-mono">
                       {manifest.flightOrCoachSeats}
                     </span>{" "}
-                    {manifest.isTicketBooking
-                      ? "Flight Seats"
-                      : "Flight/Coach Seats"}
+                    Flight Seats
+                  </Badge>
+                ) : application.includeFlights && !manifest.isLandOnly ? (
+                  <Badge
+                    variant="outline"
+                    className="border-status-info-border bg-status-info-bg text-xs font-bold text-status-info tabular-nums"
+                  >
+                    <span className="font-mono">
+                      {manifest.flightOrCoachSeats}
+                    </span>{" "}
+                    {application.includeTransport || manifest.hasHotelBeds
+                      ? "Flight/Coach Seats"
+                      : "Flight Seats"}
                   </Badge>
                 ) : application.includeTransport ? (
                   <Badge
@@ -3223,7 +3234,7 @@ export function ApplicationDossier({
               </div>
             </div>
 
-            {manifest.isTicketBooking ? (
+            {!manifest.hasHotelBeds ? (
               <div className="grid grid-cols-3 gap-3 text-center text-xs">
                 <div className="rounded-md bg-secondary p-2.5">
                   <span className="block text-muted-foreground">
@@ -3288,11 +3299,16 @@ export function ApplicationDossier({
             )}
 
             <p className="mt-2 text-xs text-muted-foreground">
-              {manifest.isTicketBooking
+              {manifest.isTicketBooking ||
+              (!manifest.hasHotelBeds && application.includeFlights)
                 ? "* Note: Adults & Children occupy confirmed airline seats. Infants travel on lap (0 flight seats) and require an individual infant passport/ticket."
-                : manifest.isLandOnly
-                  ? "* Note: Hotel Beds count Adults + Children w/ Bed. Children w/o Bed share parents' bed (0 hotel beds; coach seat applies if ground transport is included). Infants occupy 0 beds and 0 seats (passport/visa only)."
-                  : "* Note: Hotel Beds count Adults + Children w/ Bed. Flight/Coach Seats count Adults + Children w/ Bed + Children w/o Bed. Infants require individual visa and infant air ticket (0 hotel beds, 0 seats)."}
+                : !manifest.hasHotelBeds && application.includeTransport
+                  ? "* Note: Adults & Children occupy confirmed coach/vehicle seats. Infants occupy 0 seats and require an individual passport."
+                  : !manifest.hasHotelBeds
+                    ? "* Note: Each Adult, Child, and Infant requires an individual passport for visa processing (no hotel bed allocation requested)."
+                    : manifest.isLandOnly
+                      ? "* Note: Hotel Beds count Adults + Children w/ Bed. Children w/o Bed share parents' bed (0 hotel beds; coach seat applies if ground transport is included). Infants occupy 0 beds and 0 seats (passport/visa only)."
+                      : "* Note: Hotel Beds count Adults + Children w/ Bed. Flight/Coach Seats count Adults + Children w/ Bed + Children w/o Bed. Infants require individual visa and infant air ticket (0 hotel beds, 0 seats)."}
             </p>
           </div>
         </CardContent>

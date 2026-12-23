@@ -120,9 +120,85 @@ function isRenderableHotelImage(raw: string | null | undefined): boolean {
 
 export type CatalogHotelRecord = HotelData
 
+export interface SyncedHotelNightlyRateSummary {
+  currency: "SAR" | "PKR"
+  supplierName: string
+  supplierCodePrefix: string
+  roePkrPerSar: number | null
+  sharing: number | null
+  quad: number | null
+  triple: number | null
+  double: number | null
+  room: number | null
+  primaryNet: number | null
+  secondaryNet: number | null
+  lastSyncedAt: string
+}
+
 interface DuplicateAnalysis {
   duplicateHotelIds: Set<string>
   matchPartnersById: Map<string, Set<string>>
+}
+
+function extractNumericTokens(tokens: readonly string[]): Set<string> {
+  const nums = new Set<string>()
+  for (const tok of tokens) {
+    if (/^\d+$/.test(tok)) {
+      nums.add(tok)
+    } else {
+      const matches = tok.match(/\d+/g)
+      if (matches) {
+        for (const m of matches) {
+          nums.add(m)
+        }
+      }
+    }
+  }
+  return nums
+}
+
+function numericTokenSetsEqual(
+  a: ReadonlySet<string>,
+  b: ReadonlySet<string>
+): boolean {
+  if (a.size !== b.size) return false
+  for (const val of a) {
+    if (!b.has(val)) return false
+  }
+  return true
+}
+
+function normalizedLevenshteinSimilarity(a: string, b: string): number {
+  if (!a || !b) return 0
+  if (a === b) return 1
+  const maxLen = Math.max(a.length, b.length)
+  if (maxLen === 0) return 1
+  if (Math.abs(a.length - b.length) / maxLen > 0.25) return 0
+
+  const lenA = a.length
+  const lenB = b.length
+  let prev = new Array<number>(lenB + 1)
+  let curr = new Array<number>(lenB + 1)
+  for (let j = 0; j <= lenB; j++) {
+    prev[j] = j
+  }
+
+  for (let i = 1; i <= lenA; i++) {
+    curr[0] = i
+    const chA = a.charCodeAt(i - 1)
+    for (let j = 1; j <= lenB; j++) {
+      const cost = chA === b.charCodeAt(j - 1) ? 0 : 1
+      const del = prev[j]! + 1
+      const ins = curr[j - 1]! + 1
+      const sub = prev[j - 1]! + cost
+      curr[j] = Math.min(del, ins, sub)
+    }
+    const tmp = prev
+    prev = curr
+    curr = tmp
+  }
+
+  return 1 - prev[lenB]! / maxLen
 }
 
 function computePotentialDuplicateHotels(
@@ -133,7 +209,14 @@ function computePotentialDuplicateHotels(
 
   const byCity: Record<
     "makkah" | "madinah",
-    Array<{ id: string; tokens: string[] }>
+    Array<{
+      id: string
+      canonicalKey: string
+      tokens: string[]
+      tokenSet: Set<string>
+      numericTokens: Set<string>
+      joined: string
+    }>
   > = {
     makkah: [],
     madinah: [],
@@ -143,30 +226,50 @@ function computePotentialDuplicateHotels(
     if (!hotel.id) continue
     const canonical = canonicalizeHotelName(hotel.city, hotel.name)
     if (canonical.tokens.length === 0) continue
-    byCity[hotel.city].push({ id: hotel.id, tokens: canonical.tokens })
+    byCity[hotel.city].push({
+      id: hotel.id,
+      canonicalKey: canonical.canonicalKey,
+      tokens: canonical.tokens,
+      tokenSet: new Set(canonical.tokens),
+      numericTokens: extractNumericTokens(canonical.tokens),
+      joined: canonical.tokens.join(" "),
+    })
   }
 
   for (const cityList of [byCity.makkah, byCity.madinah]) {
     for (let i = 0; i < cityList.length; i++) {
       const a = cityList[i]!
-      const setA = new Set(a.tokens)
-      const firstA = a.tokens[0] ?? ""
 
       for (let j = i + 1; j < cityList.length; j++) {
         const b = cityList[j]!
-        const firstB = b.tokens[0] ?? ""
-        const shareDistinctiveFirst = firstA.length >= 4 && firstA === firstB
 
-        let isPotentialDuplicate = shareDistinctiveFirst
+        // Strict numeric-token parity prevents flagging numbered branches (e.g. "Hiba Hijrah 1" vs "6")
+        if (!numericTokenSetsEqual(a.numericTokens, b.numericTokens)) {
+          continue
+        }
+
+        const sameCanonicalKey = Boolean(
+          a.canonicalKey && a.canonicalKey === b.canonicalKey
+        )
+
+        let isPotentialDuplicate = sameCanonicalKey
         if (!isPotentialDuplicate) {
-          const setB = new Set(b.tokens)
           let intersection = 0
-          for (const tok of setA) {
-            if (setB.has(tok)) intersection += 1
+          for (const tok of a.tokenSet) {
+            if (b.tokenSet.has(tok)) intersection += 1
           }
-          const union = setA.size + setB.size - intersection
+          const union = a.tokenSet.size + b.tokenSet.size - intersection
           const jaccard = union > 0 ? intersection / union : 0
-          isPotentialDuplicate = jaccard >= 0.5
+
+          if (jaccard >= 0.65) {
+            isPotentialDuplicate = true
+          } else if (Math.min(a.joined.length, b.joined.length) >= 5) {
+            const charSimilarity = normalizedLevenshteinSimilarity(
+              a.joined,
+              b.joined
+            )
+            isPotentialDuplicate = charSimilarity >= 0.82
+          }
         }
 
         if (isPotentialDuplicate) {
@@ -504,11 +607,13 @@ function MergeHotelDialogBody({
 
 interface HotelsClientProps {
   initialHotels: CatalogHotelRecord[]
+  syncedRatesByHotelId?: Record<string, SyncedHotelNightlyRateSummary>
   canManageCatalog?: boolean
 }
 
 export function HotelsClient({
   initialHotels,
+  syncedRatesByHotelId,
   canManageCatalog = false,
 }: HotelsClientProps) {
   const router = useRouter()
@@ -1229,66 +1334,173 @@ export function HotelsClient({
                         ))}
                       </div>
 
-                      {canManageCatalog && (
-                        <div className="flex flex-col gap-2 rounded-lg bg-secondary/45 p-2.5 text-xs">
-                          <div className="flex items-center justify-between border-b border-border/50 pb-1 font-semibold text-foreground">
-                            <span className="flex items-center gap-1 text-gold-text">
-                              <Coins className="size-3.5" aria-hidden="true" />
-                              <span>Rates (SAR / Night)</span>
-                            </span>
-                            {hotel.roomPriceSar ? (
-                              <span className="font-normal text-muted-foreground tabular-nums">
-                                {"Room: SAR "}
-                                <span className="font-mono font-semibold text-foreground tabular-nums">
-                                  {hotel.roomPriceSar}
+                      {canManageCatalog &&
+                        (() => {
+                          const syncedRate = hotel.id
+                            ? syncedRatesByHotelId?.[hotel.id]
+                            : undefined
+                          const hasManualRates = Boolean(
+                            hotel.roomPriceSar ||
+                              hotel.sharingPriceSar ||
+                              hotel.quadPriceSar ||
+                              hotel.triplePriceSar ||
+                              hotel.doublePriceSar
+                          )
+                          const useSyncedPrimary =
+                            !hasManualRates && Boolean(syncedRate)
+                          const displayCurrency = useSyncedPrimary
+                            ? syncedRate!.currency
+                            : "SAR"
+                          const syncedSameCurrency =
+                            syncedRate && syncedRate.currency === "SAR"
+                              ? syncedRate
+                              : undefined
+
+                          const hasSyncedTierBreakdown = Boolean(
+                            syncedRate &&
+                              (syncedRate.sharing ||
+                                syncedRate.quad ||
+                                syncedRate.triple ||
+                                syncedRate.double)
+                          )
+
+                          const roomVal = hotel.roomPriceSar
+                            ? hotel.roomPriceSar
+                            : useSyncedPrimary
+                              ? (syncedRate?.room ??
+                                (!hasSyncedTierBreakdown
+                                  ? syncedRate?.secondaryNet
+                                  : null) ??
+                                null)
+                              : (syncedSameCurrency?.room ?? null)
+                          const shareVal = hotel.sharingPriceSar
+                            ? hotel.sharingPriceSar
+                            : useSyncedPrimary
+                              ? (syncedRate?.sharing ??
+                                (!hasSyncedTierBreakdown
+                                  ? syncedRate?.primaryNet
+                                  : null) ??
+                                null)
+                              : (syncedSameCurrency?.sharing ?? null)
+                          const quadVal = hotel.quadPriceSar
+                            ? hotel.quadPriceSar
+                            : useSyncedPrimary
+                              ? (syncedRate?.quad ?? null)
+                              : (syncedSameCurrency?.quad ?? null)
+                          const tripleVal = hotel.triplePriceSar
+                            ? hotel.triplePriceSar
+                            : useSyncedPrimary
+                              ? (syncedRate?.triple ?? null)
+                              : (syncedSameCurrency?.triple ?? null)
+                          const doubleVal = hotel.doublePriceSar
+                            ? hotel.doublePriceSar
+                            : useSyncedPrimary
+                              ? (syncedRate?.double ?? null)
+                              : (syncedSameCurrency?.double ?? null)
+
+                          const anySyncedValueShown =
+                            useSyncedPrimary ||
+                            Boolean(
+                              syncedSameCurrency &&
+                                ((!hotel.roomPriceSar &&
+                                  syncedSameCurrency.room) ||
+                                  (!hotel.sharingPriceSar &&
+                                    syncedSameCurrency.sharing) ||
+                                  (!hotel.quadPriceSar &&
+                                    syncedSameCurrency.quad) ||
+                                  (!hotel.triplePriceSar &&
+                                    syncedSameCurrency.triple) ||
+                                  (!hotel.doublePriceSar &&
+                                    syncedSameCurrency.double))
+                            )
+
+                          return (
+                            <div className="flex flex-col gap-2 rounded-lg bg-secondary/45 p-2.5 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-border/50 pb-1 font-semibold text-foreground">
+                                <span className="flex flex-wrap items-center gap-1.5 text-gold-text">
+                                  <Coins
+                                    className="size-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  <span>{`Rates (${displayCurrency} / Night)`}</span>
+                                  {anySyncedValueShown && syncedRate && (
+                                    <Badge
+                                      variant="outline"
+                                      title={`Synced from ${syncedRate.supplierName} (${syncedRate.supplierCodePrefix})`}
+                                      className="h-4 border-gold-border/70 bg-accent/40 px-1.5 text-[10px] font-semibold text-gold-text"
+                                    >
+                                      {`Synced · ${syncedRate.supplierCodePrefix}`}
+                                    </Badge>
+                                  )}
                                 </span>
-                              </span>
-                            ) : null}
-                          </div>
-                          <div className="grid grid-cols-4 gap-1.5 text-center text-xs">
-                            <div className="flex flex-col gap-0.5 rounded bg-background p-1.5">
-                              <span className="font-sans text-xs text-muted-foreground">
-                                Share
-                              </span>
-                              <span className="font-mono font-bold text-foreground tabular-nums">
-                                {hotel.sharingPriceSar
-                                  ? `${hotel.sharingPriceSar}`
-                                  : "-"}
-                              </span>
+                                {roomVal ? (
+                                  <span className="font-normal text-muted-foreground tabular-nums">
+                                    {`Room: ${displayCurrency} `}
+                                    <span className="font-mono font-semibold text-foreground tabular-nums">
+                                      {roomVal.toLocaleString("en-PK")}
+                                    </span>
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className="grid grid-cols-4 gap-1.5 text-center text-xs">
+                                <div className="flex flex-col gap-0.5 rounded bg-background p-1.5">
+                                  <span className="font-sans text-xs text-muted-foreground">
+                                    Share
+                                  </span>
+                                  <span className="font-mono font-bold text-foreground tabular-nums">
+                                    {shareVal
+                                      ? shareVal.toLocaleString("en-PK")
+                                      : "-"}
+                                  </span>
+                                </div>
+                                <div className="flex flex-col gap-0.5 rounded bg-background p-1.5">
+                                  <span className="font-sans text-xs text-muted-foreground">
+                                    Quad
+                                  </span>
+                                  <span className="font-mono font-bold text-foreground tabular-nums">
+                                    {quadVal
+                                      ? quadVal.toLocaleString("en-PK")
+                                      : "-"}
+                                  </span>
+                                </div>
+                                <div className="flex flex-col gap-0.5 rounded bg-background p-1.5">
+                                  <span className="font-sans text-xs text-muted-foreground">
+                                    Triple
+                                  </span>
+                                  <span className="font-mono font-bold text-foreground tabular-nums">
+                                    {tripleVal
+                                      ? tripleVal.toLocaleString("en-PK")
+                                      : "-"}
+                                  </span>
+                                </div>
+                                <div className="flex flex-col gap-0.5 rounded bg-background p-1.5">
+                                  <span className="font-sans text-xs text-muted-foreground">
+                                    Double
+                                  </span>
+                                  <span className="font-mono font-bold text-foreground tabular-nums">
+                                    {doubleVal
+                                      ? doubleVal.toLocaleString("en-PK")
+                                      : "-"}
+                                  </span>
+                                </div>
+                              </div>
+                              {hasManualRates &&
+                                syncedRate &&
+                                syncedRate.currency === "PKR" &&
+                                syncedRate.primaryNet && (
+                                  <p className="text-[10px] text-muted-foreground">
+                                    Synced ({syncedRate.supplierCodePrefix}): PKR{" "}
+                                    <span className="font-mono font-semibold text-foreground tabular-nums">
+                                      {syncedRate.primaryNet.toLocaleString(
+                                        "en-PK"
+                                      )}
+                                    </span>{" "}
+                                    / night
+                                  </p>
+                                )}
                             </div>
-                            <div className="flex flex-col gap-0.5 rounded bg-background p-1.5">
-                              <span className="font-sans text-xs text-muted-foreground">
-                                Quad
-                              </span>
-                              <span className="font-mono font-bold text-foreground tabular-nums">
-                                {hotel.quadPriceSar
-                                  ? `${hotel.quadPriceSar}`
-                                  : "-"}
-                              </span>
-                            </div>
-                            <div className="flex flex-col gap-0.5 rounded bg-background p-1.5">
-                              <span className="font-sans text-xs text-muted-foreground">
-                                Triple
-                              </span>
-                              <span className="font-mono font-bold text-foreground tabular-nums">
-                                {hotel.triplePriceSar
-                                  ? `${hotel.triplePriceSar}`
-                                  : "-"}
-                              </span>
-                            </div>
-                            <div className="flex flex-col gap-0.5 rounded bg-background p-1.5">
-                              <span className="font-sans text-xs text-muted-foreground">
-                                Double
-                              </span>
-                              <span className="font-mono font-bold text-foreground tabular-nums">
-                                {hotel.doublePriceSar
-                                  ? `${hotel.doublePriceSar}`
-                                  : "-"}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      )}
+                          )
+                        })()}
                     </div>
                   </div>
 

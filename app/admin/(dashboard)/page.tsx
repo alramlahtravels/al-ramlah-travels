@@ -33,12 +33,12 @@ export default async function AdminDashboardPage({
     return null
   }
   const params = await searchParams
+  const isSuperAdmin = session.user.role === "super_admin"
 
   const overview = await queryAdminOverviewMetrics({
     range: params.range || "all",
+    isSuperAdmin,
   })
-
-  const isSuperAdmin = session.user.role === "super_admin"
 
   return (
     <div className="flex flex-col gap-6">

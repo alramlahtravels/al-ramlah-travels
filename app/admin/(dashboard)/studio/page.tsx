@@ -13,16 +13,20 @@ import { db } from "@/db"
 import * as schema from "@/db/schema"
 import { requireAdminPageSession } from "@/lib/auth-guard"
 import { getTodayPktIso } from "@/lib/seo/public-queries"
+import { VENDOR_REGISTRY } from "@/lib/domain/vendor-registry"
 import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
 import { StudioHubClient } from "@/components/admin/hubs/studio-hub-client"
 import type { GroupTicketRecord } from "@/components/admin/studio/group-tickets-workbench-client"
 import type { StudioPackageRecord } from "@/components/admin/studio/package-workbench-client"
 import type { SupplierStudioSummary } from "@/components/admin/studio/vendor-sync-inbox-client"
 
+const STUDIO_VENDOR_NAMES_LABEL = VENDOR_REGISTRY.map(
+  (entry) => entry.name
+).join(", ")
+
 export const metadata = {
   title: "Inventory & Pricing Studio | Al Ramlah Travels Admin",
-  description:
-    "Manage auto-published Umrah flights, hotel combination matrices, group air tickets, and supplier markup rules across SAER.PK, UpSky, The Flight Centre, and Jinnah Travels.",
+  description: `Manage auto-published Umrah flights, hotel combination matrices, group air tickets, and supplier markup rules across ${STUDIO_VENDOR_NAMES_LABEL}.`,
 }
 
 interface AdminStudioPageProps {
@@ -184,6 +188,12 @@ export default async function AdminStudioPage({
             autoUpdatePublishedOnSync:
               schema.suppliers.autoUpdatePublishedOnSync,
             autoPublishNewItems: schema.suppliers.autoPublishNewItems,
+            autoPublishPackages: schema.suppliers.autoPublishPackages,
+            autoPublishTickets: schema.suppliers.autoPublishTickets,
+            supplierTier: schema.suppliers.supplierTier,
+            seatFulfillmentMode: schema.suppliers.seatFulfillmentMode,
+            requiresPortal2fa: schema.suppliers.requiresPortal2fa,
+            holdPolicySummary: schema.suppliers.holdPolicySummary,
             isActive: schema.suppliers.isActive,
             updatedAt: schema.suppliers.updatedAt,
           })
@@ -394,6 +404,12 @@ export default async function AdminStudioPage({
         commissionDeductionPkr: sup.commissionDeductionPkr,
         autoUpdatePublishedOnSync: sup.autoUpdatePublishedOnSync,
         autoPublishNewItems: sup.autoPublishNewItems,
+        autoPublishPackages: sup.autoPublishPackages,
+        autoPublishTickets: sup.autoPublishTickets,
+        supplierTier: sup.supplierTier,
+        seatFulfillmentMode: sup.seatFulfillmentMode,
+        requiresPortal2fa: sup.requiresPortal2fa,
+        holdPolicySummary: sup.holdPolicySummary,
         isActive: sup.isActive,
         liveFlightsCount: pkgAgg?.live ?? 0,
         totalFlightsCount: pkgAgg?.total ?? 0,

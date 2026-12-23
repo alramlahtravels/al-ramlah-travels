@@ -7372,11 +7372,47 @@ export async function ingestVendorSyncPayloadTx(
     }
   }
 
+  // Auto-supersede resold reseller/consolidator rows to `backup_standby` whenever an active
+  // direct originator publishes/updates live inventory (`Spec 0068` / `Spec 0071` E-111 cutover).
+  // Strictly scoped by `resoldStagingScopes`: tickets -> `saer_mcp` & `tfc_mcp`;
+  // Umrah packages -> `tfc_mcp` ONLY (never touching SAER's Umrah packages).
+  let autoSupersededStandbyPackages = 0
+  let autoSupersededStandbyTickets = 0
+  const directVendorEntry =
+    findVendorRegistryEntry(supplier.vendorAdapter) ??
+    findVendorRegistryEntry(payload.vendor)
+  if (
+    supplier.isActive !== false &&
+    directVendorEntry &&
+    directVendorEntry.supplierTier === "direct" &&
+    directVendorEntry.resoldUpstreamAliases.length > 0
+  ) {
+    const directUpstreamAliases = [...directVendorEntry.resoldUpstreamAliases]
+    if (autoPublishedTickets > 0 || autoUpdatedTickets > 0) {
+      const ticketSupersedeResult = await supersedeResoldGroupTicketsTx(tx, {
+        upstreamSources: directUpstreamAliases,
+        skipRevisionBump: true,
+      })
+      autoSupersededStandbyTickets =
+        ticketSupersedeResult.switchedToStandbyTickets
+    }
+    if (autoPublishedPackages > 0 || autoUpdatedPackages > 0) {
+      const packageSupersedeResult = await supersedeResoldUmrahPackagesTx(tx, {
+        upstreamSources: directUpstreamAliases,
+        skipRevisionBump: true,
+      })
+      autoSupersededStandbyPackages =
+        packageSupersedeResult.switchedToStandbyPackages
+    }
+  }
+
   const liveInventoryMutated =
     autoPublishedPackages > 0 ||
     autoUpdatedPackages > 0 ||
     autoPublishedTickets > 0 ||
     autoUpdatedTickets > 0 ||
+    autoSupersededStandbyPackages > 0 ||
+    autoSupersededStandbyTickets > 0 ||
     liveClosedMissingPackages > 0 ||
     closedMissingDepartures > 0 ||
     liveClosedMissingTickets > 0 ||
@@ -9000,22 +9036,71 @@ export interface SupersedeResoldTfcResult {
 }
 
 /**
- * Transitions previously auto-published, non-curated TFC-resold Umrah packages
- * (default `upstreamSources: ["ecrm"]`) to `visibility_mode = 'backup_standby'` while
- * keeping them published and open for instant read-time failover whenever direct suppliers
- * sell out or go inactive (`Spec 0065` `E-111` + `Spec 0068` `AC-2`).
+ * Transitions previously auto-published, non-curated resold Umrah packages across
+ * suppliers with `umrah_package` `resoldStagingScopes` (currently `tfc_mcp` ONLY —
+ * never touching `saer_mcp` packages) to `visibility_mode = 'backup_standby'` while
+ * keeping them published and open for instant read-time failover whenever direct
+ * originators sell out or go inactive (`Spec 0065` `E-111` + `Spec 0068` `AC-2`).
  */
-export async function supersedeResoldTfcEcrmPackagesTx(
+export async function supersedeResoldUmrahPackagesTx(
   tx: TransactionClient,
-  options?: { upstreamSources?: string[] }
+  options?: {
+    vendorAdapters?: SyncVendorAdapter[]
+    upstreamSources?: string[]
+    skipRevisionBump?: boolean
+  }
 ): Promise<SupersedeResoldTfcResult> {
-  const normalizedSources = Array.from(
-    new Set(
-      (options?.upstreamSources ?? ["ecrm"])
-        .map((s) => normalizeUpstreamSourceKey(s))
-        .filter(Boolean)
+  const candidateAdapters: SyncVendorAdapter[] =
+    options?.vendorAdapters && options.vendorAdapters.length > 0
+      ? options.vendorAdapters.filter((adapter) =>
+          hasResoldStagingScope(adapter, "umrah_package")
+        )
+      : VENDOR_REGISTRY.filter((entry) =>
+          hasResoldStagingScope(entry.adapter, "umrah_package")
+        ).map((entry) => entry.adapter)
+
+  if (candidateAdapters.length === 0) {
+    return {
+      supersededSyncItems: 0,
+      switchedToStandbyPackages: 0,
+      closedDepartures: 0,
+      deactivatedPackages: 0,
+    }
+  }
+
+  let normalizedSources: string[]
+  if (options?.upstreamSources) {
+    normalizedSources = Array.from(
+      new Set(
+        options.upstreamSources
+          .map((s) => normalizeUpstreamSourceKey(s))
+          .filter(Boolean)
+      )
     )
-  )
+  } else {
+    const requiredDirectAdapters: VendorAdapter[] = Array.from(
+      new Set<VendorAdapter>(Object.values(RESOLD_UPSTREAM_DIRECT_ADAPTER_MAP))
+    )
+    const activeDirectRows =
+      requiredDirectAdapters.length > 0
+        ? await tx
+            .select({ vendorAdapter: schema.suppliers.vendorAdapter })
+            .from(schema.suppliers)
+            .where(
+              and(
+                inArray(schema.suppliers.vendorAdapter, requiredDirectAdapters),
+                eq(schema.suppliers.isActive, true)
+              )
+            )
+        : []
+    const activeDirectSet = new Set(
+      activeDirectRows.map((r) => r.vendorAdapter)
+    )
+    normalizedSources = Object.entries(RESOLD_UPSTREAM_DIRECT_ADAPTER_MAP)
+      .filter(([, adapter]) => activeDirectSet.has(adapter))
+      .map(([src]) => normalizeUpstreamSourceKey(src))
+  }
+
   if (normalizedSources.length === 0) {
     return {
       supersededSyncItems: 0,
@@ -9025,18 +9110,27 @@ export async function supersedeResoldTfcEcrmPackagesTx(
     }
   }
 
-  const tfcSuppliers = await tx
+  const scopedSuppliers = await tx
     .select({
       id: schema.suppliers.id,
       vendorAdapter: schema.suppliers.vendorAdapter,
     })
     .from(schema.suppliers)
-    .where(eq(schema.suppliers.vendorAdapter, "tfc_mcp"))
+    .where(
+      candidateAdapters.length === 1
+        ? eq(schema.suppliers.vendorAdapter, candidateAdapters[0]!)
+        : inArray(schema.suppliers.vendorAdapter, candidateAdapters)
+    )
 
-  const tfcSupplierIds = tfcSuppliers
-    .filter((s) => hasResoldStagingScope(s.vendorAdapter, "umrah_package"))
+  const candidateAdapterSet = new Set<VendorAdapter>(candidateAdapters)
+  const scopedSupplierIds = scopedSuppliers
+    .filter(
+      (s) =>
+        candidateAdapterSet.has(s.vendorAdapter) &&
+        hasResoldStagingScope(s.vendorAdapter, "umrah_package")
+    )
     .map((s) => s.id)
-  if (tfcSupplierIds.length === 0) {
+  if (scopedSupplierIds.length === 0) {
     return {
       supersededSyncItems: 0,
       switchedToStandbyPackages: 0,
@@ -9057,13 +9151,21 @@ export async function supersedeResoldTfcEcrmPackagesTx(
     .from(schema.vendorSyncItems)
     .where(
       and(
-        inArray(schema.vendorSyncItems.supplierId, tfcSupplierIds),
+        inArray(schema.vendorSyncItems.supplierId, scopedSupplierIds),
         eq(schema.vendorSyncItems.itemKind, "umrah_package"),
         eq(schema.vendorSyncItems.status, "published")
       )
     )
 
+  const scopedSupplierIdSet = new Set(scopedSupplierIds)
   const matchingSyncRows = candidateSyncRows.filter((row) => {
+    if (
+      row.supplierId !== undefined &&
+      row.supplierId !== null &&
+      !scopedSupplierIdSet.has(row.supplierId)
+    ) {
+      return false
+    }
     const src = normalizeUpstreamSourceKey(row.upstreamSource)
     return (
       row.status === "published" &&
@@ -9088,16 +9190,19 @@ export async function supersedeResoldTfcEcrmPackagesTx(
         .filter((id): id is string => typeof id === "string" && id.length > 0)
     )
   )
+  const packageIdSet = new Set(packageIds)
 
-  const packageRows = await tx
-    .select({
-      id: schema.groupPackages.id,
-      isCuratedInStudio: schema.groupPackages.isCuratedInStudio,
-      multiHotelOptions: schema.groupPackages.multiHotelOptions,
-      visibilityMode: schema.groupPackages.visibilityMode,
-    })
-    .from(schema.groupPackages)
-    .where(inArray(schema.groupPackages.id, packageIds))
+  const packageRows = (
+    await tx
+      .select({
+        id: schema.groupPackages.id,
+        isCuratedInStudio: schema.groupPackages.isCuratedInStudio,
+        multiHotelOptions: schema.groupPackages.multiHotelOptions,
+        visibilityMode: schema.groupPackages.visibilityMode,
+      })
+      .from(schema.groupPackages)
+      .where(inArray(schema.groupPackages.id, packageIds))
+  ).filter((pkg) => packageIdSet.has(pkg.id))
 
   const isCuratedPackage = (pkg: {
     isCuratedInStudio: boolean
@@ -9132,11 +9237,13 @@ export async function supersedeResoldTfcEcrmPackagesTx(
         .filter((id): id is string => typeof id === "string" && id.length > 0)
     )
   )
+  const targetPackageIdSet = new Set(targetPackageIds)
 
   // Protect packages that also have other non-resold published sync items attached
   const allPublishedRefRows = await tx
     .select({
       id: schema.vendorSyncItems.id,
+      status: schema.vendorSyncItems.status,
       publishedPackageId: schema.vendorSyncItems.publishedPackageId,
     })
     .from(schema.vendorSyncItems)
@@ -9149,7 +9256,18 @@ export async function supersedeResoldTfcEcrmPackagesTx(
 
   const packagesWithOtherPublishedItems = new Set<string>()
   for (const row of allPublishedRefRows) {
-    if (!syncIdSet.has(row.id) && row.publishedPackageId) {
+    if (
+      row.status !== undefined &&
+      row.status !== null &&
+      row.status !== "published"
+    ) {
+      continue
+    }
+    if (
+      !syncIdSet.has(row.id) &&
+      row.publishedPackageId &&
+      targetPackageIdSet.has(row.publishedPackageId)
+    ) {
       packagesWithOtherPublishedItems.add(row.publishedPackageId)
     }
   }
@@ -9179,8 +9297,10 @@ export async function supersedeResoldTfcEcrmPackagesTx(
           )
         )
     }
-    clearGlobalFlightMatrixCacheDirect()
-    await bumpInventoryRevisionTx(tx)
+    if (!options?.skipRevisionBump) {
+      clearGlobalFlightMatrixCacheDirect()
+      await bumpInventoryRevisionTx(tx)
+    }
   }
 
   return {
@@ -9189,6 +9309,23 @@ export async function supersedeResoldTfcEcrmPackagesTx(
     closedDepartures: 0,
     deactivatedPackages: 0,
   }
+}
+
+/**
+ * Transitions previously auto-published, non-curated TFC-resold Umrah packages
+ * (default `upstreamSources: ["ecrm"]`) to `visibility_mode = 'backup_standby'` while
+ * keeping them published and open for instant read-time failover whenever direct suppliers
+ * sell out or go inactive (`Spec 0065` `E-111` + `Spec 0068` `AC-2`).
+ */
+export async function supersedeResoldTfcEcrmPackagesTx(
+  tx: TransactionClient,
+  options?: { upstreamSources?: string[]; skipRevisionBump?: boolean }
+): Promise<SupersedeResoldTfcResult> {
+  return supersedeResoldUmrahPackagesTx(tx, {
+    vendorAdapters: ["tfc_mcp"],
+    upstreamSources: options?.upstreamSources ?? ["ecrm"],
+    skipRevisionBump: options?.skipRevisionBump,
+  })
 }
 
 export interface SupersedeResoldGroupTicketsResult {
@@ -9206,6 +9343,7 @@ export async function supersedeResoldGroupTicketsTx(
   options?: {
     vendorAdapters?: SyncVendorAdapter[]
     upstreamSources?: string[]
+    skipRevisionBump?: boolean
   }
 ): Promise<SupersedeResoldGroupTicketsResult> {
   const candidateAdapters: SyncVendorAdapter[] =
@@ -9272,7 +9410,14 @@ export async function supersedeResoldGroupTicketsTx(
     .from(schema.suppliers)
     .where(inArray(schema.suppliers.vendorAdapter, candidateAdapters))
 
-  const scopedSupplierIds = scopedSuppliers.map((s) => s.id)
+  const candidateAdapterSet = new Set<VendorAdapter>(candidateAdapters)
+  const scopedSupplierIds = scopedSuppliers
+    .filter(
+      (s) =>
+        candidateAdapterSet.has(s.vendorAdapter) &&
+        hasResoldStagingScope(s.vendorAdapter, "group_ticket")
+    )
+    .map((s) => s.id)
   if (scopedSupplierIds.length === 0) {
     return {
       supersededSyncItems: 0,
@@ -9283,6 +9428,7 @@ export async function supersedeResoldGroupTicketsTx(
   const candidateSyncRows = await tx
     .select({
       id: schema.vendorSyncItems.id,
+      supplierId: schema.vendorSyncItems.supplierId,
       upstreamSource: schema.vendorSyncItems.upstreamSource,
       status: schema.vendorSyncItems.status,
       publishedTicketId: schema.vendorSyncItems.publishedTicketId,
@@ -9296,7 +9442,15 @@ export async function supersedeResoldGroupTicketsTx(
       )
     )
 
+  const scopedSupplierIdSet = new Set(scopedSupplierIds)
   const matchingSyncRows = candidateSyncRows.filter((row) => {
+    if (
+      row.supplierId !== undefined &&
+      row.supplierId !== null &&
+      !scopedSupplierIdSet.has(row.supplierId)
+    ) {
+      return false
+    }
     const src = normalizeUpstreamSourceKey(row.upstreamSource)
     return (
       row.status === "published" &&
@@ -9318,6 +9472,7 @@ export async function supersedeResoldGroupTicketsTx(
         .filter((id): id is string => typeof id === "string" && id.length > 0)
     )
   )
+  const ticketIdSet = new Set(ticketIds)
 
   const ticketRows = await tx
     .select({
@@ -9328,7 +9483,9 @@ export async function supersedeResoldGroupTicketsTx(
     .where(inArray(schema.groupTickets.id, ticketIds))
 
   const ticketIdsToStandby = ticketRows
-    .filter((t) => t.visibilityMode !== "backup_standby")
+    .filter(
+      (t) => ticketIdSet.has(t.id) && t.visibilityMode !== "backup_standby"
+    )
     .map((t) => t.id)
 
   const now = new Date()
@@ -9342,8 +9499,10 @@ export async function supersedeResoldGroupTicketsTx(
         })
         .where(inArray(schema.groupTickets.id, batch))
     }
-    clearGlobalFlightMatrixCacheDirect()
-    await bumpInventoryRevisionTx(tx)
+    if (!options?.skipRevisionBump) {
+      clearGlobalFlightMatrixCacheDirect()
+      await bumpInventoryRevisionTx(tx)
+    }
   }
 
   return {

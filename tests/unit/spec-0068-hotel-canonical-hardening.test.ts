@@ -210,12 +210,13 @@ describe("Spec 0068 AC-3: Cross-Vendor Hotel Canonicalization & Entity Resolutio
     expect(isQaPlaceholderHotelName("Madinah Markazia")).toBe(true)
 
     // Real hotels containing Markazia alongside an actual brand name stay allowed
+    // and strip the Markazia zone stopword so they collapse onto the core hotel key.
     const realMarkaziaHotel = canonicalizeHotelName(
       "madinah",
       "Arjwan Al Madinah Markazia"
     )
     expect(realMarkaziaHotel.isPlaceholder).toBe(false)
-    expect(realMarkaziaHotel.canonicalKey).toBe("arjwan-markazia")
+    expect(realMarkaziaHotel.canonicalKey).toBe("arjwan")
   })
 
   it("normalizes KPT/SAER/SkyPass spelling typos into matching canonical keys", () => {
@@ -398,5 +399,228 @@ describe("Spec 0068 AC-3: Cross-Vendor Hotel Canonicalization & Entity Resolutio
       accessType: "walking",
     })
     expect(fairmontDb.distanceMeters).toBe(0)
+  })
+
+  it("collapses all 8 production duplicate pairs, matches stale DB canonical_keys, normalizes hyphenated numbers (Ajiyal -2), and keeps Makkah Hotel unblocked + Fairmont 0m preserved", () => {
+    const productionDuplicatePairs: ReadonlyArray<{
+      readonly label: string
+      readonly city: "makkah" | "madinah"
+      readonly incomingName: string
+      readonly existingName: string
+      readonly staleDbCanonicalKey: string
+      readonly expectedCanonicalKey: string
+    }> = [
+      {
+        label: "Abraj Taibah Silver vs Abraj Tabah Silver",
+        city: "madinah",
+        incomingName: "Abraj Taibah Silver",
+        existingName: "Abraj Tabah Silver",
+        staleDbCanonicalKey: "abraj-tabah-silver",
+        expectedCanonicalKey: "abraj-taibah-silver",
+      },
+      {
+        label: "Mathar Al Jewar Makkah vs Mather Al Jiwar",
+        city: "makkah",
+        incomingName: "Mather Al Jiwar",
+        existingName: "Mathar Al Jewar Makkah",
+        staleDbCanonicalKey: "mathar-al-jewar",
+        expectedCanonicalKey: "mather-jewar",
+      },
+      {
+        label: "Rua Khair vs Rou Khair",
+        city: "madinah",
+        incomingName: "Rua Khair",
+        existingName: "Rou Khair",
+        staleDbCanonicalKey: "rou-khair",
+        expectedCanonicalKey: "rua-khair",
+      },
+      {
+        label: "Anwar Al Rayan Makkah vs Anwar Al Rayan",
+        city: "makkah",
+        incomingName: "Anwar Al Rayan",
+        existingName: "Anwar Al Rayan Makkah",
+        staleDbCanonicalKey: "anwar-al-rayan",
+        expectedCanonicalKey: "anwar-rayan",
+      },
+      {
+        label: "Al Kiswah Tower vs Al Kiswah Towers Hotel",
+        city: "makkah",
+        incomingName: "Al Kiswah Tower",
+        existingName: "Al Kiswah Towers Hotel",
+        staleDbCanonicalKey: "al-kiswah-towers-hotel",
+        expectedCanonicalKey: "kiswah-tower",
+      },
+      {
+        label: "Rawafed Al Asmiah Hotel vs Rawafed Al Asmiah Shuttle Hotel",
+        city: "makkah",
+        incomingName: "Rawafed Al Asmiah Hotel",
+        existingName: "Rawafed Al Asmiah Shuttle Hotel",
+        staleDbCanonicalKey: "rawafed-asmiah-shuttle",
+        expectedCanonicalKey: "rawafed-asmiah",
+      },
+      {
+        label: "Arjwan Al Madinah /SIMILER MARKAZIA vs Arjwan Al Madinah",
+        city: "madinah",
+        incomingName: "Arjwan Al Madinah /SIMILER MARKAZIA",
+        existingName: "Arjwan Al Madinah",
+        staleDbCanonicalKey: "arjwan-markazia",
+        expectedCanonicalKey: "arjwan",
+      },
+      {
+        label: "Manazil Al Marjan vs Manazil Al Marjhaan",
+        city: "madinah",
+        incomingName: "Manazil Al Marjan",
+        existingName: "Manazil Al Marjhaan",
+        staleDbCanonicalKey: "manazil-marjhaan",
+        expectedCanonicalKey: "manazil-marjan",
+      },
+    ]
+
+    for (const pair of productionDuplicatePairs) {
+      const incoming = canonicalizeHotelName(pair.city, pair.incomingName)
+      const existing = canonicalizeHotelName(pair.city, pair.existingName)
+      expect(incoming.isPlaceholder, pair.label).toBe(false)
+      expect(existing.isPlaceholder, pair.label).toBe(false)
+      expect(incoming.canonicalKey, pair.label).toBe(pair.expectedCanonicalKey)
+      expect(existing.canonicalKey, pair.label).toBe(pair.expectedCanonicalKey)
+
+      // Match must succeed even when DB holds an older stale canonical_key
+      const match = findBestCanonicalHotelMatch(
+        pair.city,
+        incoming,
+        [
+          {
+            id: `h-${pair.expectedCanonicalKey}`,
+            city: pair.city,
+            canonicalKey: pair.staleDbCanonicalKey,
+            name: pair.existingName,
+          },
+        ],
+        []
+      )
+      expect(match, `${pair.label} (stale key=${pair.staleDbCanonicalKey})`).toEqual({
+        hotelId: `h-${pair.expectedCanonicalKey}`,
+        matchTier: "canonical_key",
+      })
+    }
+
+    // Additional stale DB canonical_key variants from production audit (#333)
+    expect(
+      findBestCanonicalHotelMatch(
+        "makkah",
+        canonicalizeHotelName("makkah", "Rawafed Al Asmiah Shuttle Hotel"),
+        [
+          {
+            id: "h-rawafed-stale",
+            city: "makkah",
+            canonicalKey: "rawafed-al-asmiah",
+            name: "Rawafed Al Asmiah Hotel",
+          },
+        ],
+        []
+      )
+    ).toEqual({ hotelId: "h-rawafed-stale", matchTier: "canonical_key" })
+
+    expect(
+      findBestCanonicalHotelMatch(
+        "madinah",
+        canonicalizeHotelName("madinah", "Manazil Al Marjhaan Al Madina"),
+        [
+          {
+            id: "h-marjan-stale",
+            city: "madinah",
+            canonicalKey: "manazil-al-marjan",
+            name: "Manazil Al Marjan Al Madinah",
+          },
+        ],
+        []
+      )
+    ).toEqual({ hotelId: "h-marjan-stale", matchTier: "canonical_key" })
+
+    // Split on '/' BEFORE OR_SIMILAR_RE strips '/SIMILER'
+    const arjwanSlash = canonicalizeHotelName(
+      "madinah",
+      "ARJWAN AL MADINAH /SIMILER MARKAZIA"
+    )
+    expect(arjwanSlash.orSimilar).toBe(true)
+    expect(arjwanSlash.displayName).toBe("Arjwan Al Madinah")
+    expect(arjwanSlash.primaryCandidateName).toBe("Arjwan Al Madinah")
+    expect(arjwanSlash.canonicalKey).toBe("arjwan")
+
+    // Expanded transliteration coverage
+    for (const [city, left, right, expected] of [
+      ["madinah", "Abraj Taiba Silver", "Abraj Taybah Silver", "abraj-taibah-silver"],
+      ["madinah", "Roua Khair", "Roaa Khair", "rua-khair"],
+      ["makkah", "Al Zehbi Grand", "Al Zahbi Grand", "zahbi-grand"],
+      ["madinah", "Dar Al Hijrah", "Dar Al Hijra", "dar-hijrah"],
+      ["makkah", "Al Qasar Royal", "Al Qasr Royal", "qasr-royal"],
+    ] as const) {
+      expect(canonicalizeHotelName(city, left).canonicalKey).toBe(expected)
+      expect(canonicalizeHotelName(city, right).canonicalKey).toBe(expected)
+    }
+
+    // Hyphenated number normalization in cleanHotelPhrase (`Ajiyal -2` -> `Ajiyal 2`)
+    const ajiyalHyphen = canonicalizeHotelName("madinah", "Ajiyal -2")
+    const ajyalClean = canonicalizeHotelName("madinah", "Ajyal 2")
+    const ajiyalTaiba = canonicalizeHotelName("madinah", "Ajiyal Taiba")
+    expect(ajiyalHyphen.isPlaceholder).toBe(false)
+    expect(ajiyalHyphen.displayName).toBe("Ajiyal 2")
+    expect(ajiyalHyphen.canonicalKey).toBe("ajyal-2")
+    expect(ajyalClean.canonicalKey).toBe("ajyal-2")
+    expect(
+      findBestCanonicalHotelMatch(
+        "madinah",
+        ajiyalHyphen,
+        [
+          {
+            id: "h-ajyal-2",
+            city: "madinah",
+            canonicalKey: "ajiyal-2",
+            name: "Ajiyal -2",
+          },
+          {
+            id: "h-ajyal-taiba",
+            city: "madinah",
+            canonicalKey: "ajyal-taibah",
+            name: "Ajiyal Taiba",
+          },
+        ],
+        []
+      )
+    ).toEqual({ hotelId: "h-ajyal-2", matchTier: "canonical_key" })
+    expect(
+      findBestCanonicalHotelMatch(
+        "madinah",
+        ajiyalTaiba,
+        [
+          {
+            id: "h-ajyal-2",
+            city: "madinah",
+            canonicalKey: "ajyal-2",
+            name: "Ajyal 2",
+          },
+        ],
+        []
+      )
+    ).toBeNull()
+
+    // Makkah Hotel stays unblocked while Makkah Shuttle Hotel remains a placeholder
+    const makkahHotel = canonicalizeHotelName("makkah", "Makkah Hotel")
+    expect(makkahHotel.isPlaceholder).toBe(false)
+    expect(makkahHotel.canonicalKey).toBe("makkah-hotel")
+    expect(
+      canonicalizeHotelName("makkah", "Makkah Shuttle Hotel").isPlaceholder
+    ).toBe(true)
+
+    // Fairmont 0m remains valid in DB catalog schema
+    const fairmont = hotelSchema.parse({
+      name: "Fairmont Makkah Clock Royal Tower",
+      city: "makkah",
+      starRating: 5,
+      distanceMeters: 0,
+      distanceLabel: "0m Haram Courtyard",
+      accessType: "walking",
+    })
+    expect(fairmont.distanceMeters).toBe(0)
   })
 })

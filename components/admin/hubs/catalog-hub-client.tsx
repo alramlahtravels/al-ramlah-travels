@@ -6,6 +6,8 @@ import {
   Building2,
   FileCheck,
   Car,
+  ChevronLeft,
+  ChevronRight,
   Compass,
   Plane,
   Coins,
@@ -74,6 +76,7 @@ import {
 import {
   HotelsClient,
   type CatalogHotelRecord,
+  type SyncedHotelNightlyRateSummary,
 } from "@/components/admin/catalog/hotels-client"
 import {
   VisaClient,
@@ -104,13 +107,18 @@ import type {
   TestimonialData,
   FaqData,
 } from "@/components/admin/catalog/content-dialogs"
+import type { VendorCatalogRatesJson } from "@/db/schema/jsonb-parsers"
 import type {
+  SeatFulfillmentMode,
+  SupplierTier,
   VendorAdapter,
   VendorCatalogRateKind,
 } from "@/db/schema/suppliers"
 import { upsertSupplier } from "@/app/actions/catalog"
+import { toggleSupplierSyncFlagsAction } from "@/app/actions/vendor-sync"
 import {
   VENDOR_BY_ADAPTER,
+  VENDOR_REGISTRY,
   getVendorAdapterLabel,
   supportsSupplierCommission,
 } from "@/lib/domain/vendor-registry"
@@ -123,6 +131,13 @@ export interface SupplierRecord {
   slug: string
   codePrefix: string
   vendorAdapter: VendorAdapter
+  supplierTier?: SupplierTier
+  seatFulfillmentMode?: SeatFulfillmentMode
+  requiresPortal2fa?: boolean
+  holdPolicySummary?: string | null
+  autoPublishPackages?: boolean
+  autoPublishTickets?: boolean
+  autoPublishNewItems?: boolean
   umrahMarkupMode: "fixed_pkr" | "percent"
   umrahMarkupValue: number
   ticketMarkupMode: "fixed_pkr" | "percent"
@@ -156,6 +171,12 @@ export interface WholesaleBenchmarkRecord {
   primaryNetPkr: number
   secondaryNetPkr: number | null
   tertiaryNetPkr: number | null
+  currency?: "PKR" | "SAR"
+  roePkrPerSar?: number | null
+  validFrom?: string | null
+  validUntil?: string | null
+  mealPlan?: string | null
+  ratesJsonb?: VendorCatalogRatesJson | null
   includesTransport: boolean | null
   lastSyncedAt: string
 }
@@ -216,6 +237,7 @@ export function resolveCatalogTab(rawTab?: string | null): {
 export interface CatalogHubClientProps {
   initialTab?: string
   hotels: CatalogHotelRecord[]
+  syncedHotelRatesByHotelId?: Record<string, SyncedHotelNightlyRateSummary>
   visaRates: VisaRateData[]
   sarToPkrRate?: number
   vehicles: VehicleData[]
@@ -236,14 +258,22 @@ export interface CatalogHubClientProps {
 
 const ADAPTER_LABELS: Record<SupplierRecord["vendorAdapter"], string> = {
   manual: "Manual Inventory",
-  upsky_mcp: getVendorAdapterLabel("upsky_mcp"),
-  saer_mcp: getVendorAdapterLabel("saer_mcp"),
-  tfc_mcp: getVendorAdapterLabel("tfc_mcp"),
-  jinnah_mcp: getVendorAdapterLabel("jinnah_mcp"),
-  rahimia_mcp: getVendorAdapterLabel("rahimia_mcp"),
-  skypass_mcp: getVendorAdapterLabel("skypass_mcp"),
-  kpt_mcp: getVendorAdapterLabel("kpt_mcp"),
+  ...(Object.fromEntries(
+    VENDOR_REGISTRY.map((entry) => [
+      entry.adapter,
+      getVendorAdapterLabel(entry.adapter),
+    ])
+  ) as Record<Exclude<SupplierRecord["vendorAdapter"], "manual">, string>),
 }
+
+const ADAPTER_FILTER_ITEMS: Array<{ value: string; label: string }> = [
+  { value: "all", label: "All Adapters" },
+  { value: "manual", label: "Manual" },
+  ...VENDOR_REGISTRY.map((entry) => ({
+    value: entry.adapter,
+    label: entry.shortLabel,
+  })),
+]
 
 function getCommissionVendorName(
   adapter: SupplierRecord["vendorAdapter"]
@@ -326,6 +356,7 @@ const TAB_CONFIG: Array<{
 export function CatalogHubClient({
   initialTab = "hotels",
   hotels,
+  syncedHotelRatesByHotelId,
   visaRates,
   sarToPkrRate = 75,
   vehicles,
@@ -531,6 +562,7 @@ export function CatalogHubClient({
           {activeTab === "hotels" && (
             <HotelsClient
               initialHotels={hotels}
+              syncedRatesByHotelId={syncedHotelRatesByHotelId}
               canManageCatalog={isSuperAdmin}
             />
           )}
@@ -694,6 +726,20 @@ function SupplierFormBody({
   const supportsCommissionInput = supportsSupplierCommission(vendorAdapter)
   const [autoUpdatePublishedOnSync, setAutoUpdatePublishedOnSync] =
     React.useState(supplier?.autoUpdatePublishedOnSync ?? true)
+  const [autoPublishPackages, setAutoPublishPackages] = React.useState(
+    supplier
+      ? typeof supplier.autoPublishPackages === "boolean"
+        ? supplier.autoPublishPackages
+        : supplier.autoPublishNewItems !== false
+      : true
+  )
+  const [autoPublishTickets, setAutoPublishTickets] = React.useState(
+    supplier
+      ? typeof supplier.autoPublishTickets === "boolean"
+        ? supplier.autoPublishTickets
+        : supplier.autoPublishNewItems !== false
+      : true
+  )
   const [contactPerson, setContactPerson] = React.useState(
     supplier?.contactPerson ?? ""
   )
@@ -749,6 +795,8 @@ function SupplierFormBody({
           ? Math.max(0, commissionDeductionPkr)
           : 0,
         autoUpdatePublishedOnSync,
+        autoPublishPackages,
+        autoPublishTickets,
         contactPerson: contactPerson.trim() || null,
         whatsappNumber: whatsappNumber.trim() || null,
         phone: phone.trim() || null,
@@ -757,9 +805,32 @@ function SupplierFormBody({
       })
 
       if (res.success && res.supplier) {
+        const savedSupplier = res.supplier
+        const needsSplitFlagSync =
+          savedSupplier.autoPublishPackages !== autoPublishPackages ||
+          savedSupplier.autoPublishTickets !== autoPublishTickets
+        if (needsSplitFlagSync) {
+          const flagRes = await toggleSupplierSyncFlagsAction({
+            supplierId: savedSupplier.id,
+            autoPublishPackages,
+            autoPublishTickets,
+          })
+          if (!flagRes.success) {
+            const msg =
+              flagRes.error ||
+              "Supplier saved, but failed to update split auto-publish flags."
+            setFormError(msg)
+            toast.add({
+              title: "Auto-publish flags not saved",
+              description: msg,
+              type: "error",
+            })
+            return
+          }
+        }
         toast.add({
           title: supplier ? "Supplier updated" : "Supplier created",
-          description: res.supplier.name,
+          description: savedSupplier.name,
           type: "success",
         })
         onSaved()
@@ -855,12 +926,18 @@ function SupplierFormBody({
               const nextAdapter = e.target
                 .value as SupplierRecord["vendorAdapter"]
               setVendorAdapter(nextAdapter)
-              if (nextAdapter === "upsky_mcp") {
-                setCommissionDeductionPkr((prev) => (prev > 0 ? prev : 22000))
-              } else if (supportsSupplierCommission(nextAdapter)) {
-                if (!supplier || supplier.vendorAdapter !== nextAdapter) {
-                  setCommissionDeductionPkr(0)
-                }
+              const registryEntry =
+                nextAdapter !== "manual"
+                  ? VENDOR_BY_ADAPTER[nextAdapter]
+                  : undefined
+              if (!supplier && registryEntry) {
+                setAutoPublishPackages(registryEntry.defaultAutoPublishPackages)
+                setAutoPublishTickets(registryEntry.defaultAutoPublishTickets)
+              }
+              if (registryEntry?.supportsCommissionDeduction) {
+                setCommissionDeductionPkr((prev) =>
+                  prev > 0 ? prev : registryEntry.defaultCommissionDeductionPkr
+                )
               } else {
                 setCommissionDeductionPkr(0)
               }
@@ -870,21 +947,11 @@ function SupplierFormBody({
             <NativeSelectOption value="manual">
               Manual Inventory
             </NativeSelectOption>
-            <NativeSelectOption value="upsky_mcp">
-              UpSky MCP (:8788)
-            </NativeSelectOption>
-            <NativeSelectOption value="saer_mcp">
-              SAER.PK MCP (:8789)
-            </NativeSelectOption>
-            <NativeSelectOption value="tfc_mcp">
-              TFC Tours MCP (:8790)
-            </NativeSelectOption>
-            <NativeSelectOption value="jinnah_mcp">
-              Jinnah Travels MCP (:8791)
-            </NativeSelectOption>
-            <NativeSelectOption value="rahimia_mcp">
-              Rahimia Group MCP (:8792)
-            </NativeSelectOption>
+            {VENDOR_REGISTRY.map((entry) => (
+              <NativeSelectOption key={entry.adapter} value={entry.adapter}>
+                {getVendorAdapterLabel(entry.adapter)}
+              </NativeSelectOption>
+            ))}
           </NativeSelect>
         </div>
 
@@ -1046,6 +1113,48 @@ function SupplierFormBody({
               id="sup-auto-update"
               checked={autoUpdatePublishedOnSync}
               onCheckedChange={setAutoUpdatePublishedOnSync}
+            />
+          </div>
+
+          <div className="flex items-center justify-between rounded-lg bg-secondary/50 px-3 py-2">
+            <div className="flex flex-col gap-0.5 pr-2">
+              <Label
+                htmlFor="sup-auto-publish-packages"
+                className="cursor-pointer text-xs font-medium"
+              >
+                Auto-publish new Umrah packages
+              </Label>
+              <span className="text-[11px] text-muted-foreground">
+                {autoPublishPackages
+                  ? "New Umrah packages publish live on sync"
+                  : "New Umrah packages wait in Studio Staged Queue"}
+              </span>
+            </div>
+            <Switch
+              id="sup-auto-publish-packages"
+              checked={autoPublishPackages}
+              onCheckedChange={setAutoPublishPackages}
+            />
+          </div>
+
+          <div className="flex items-center justify-between rounded-lg bg-secondary/50 px-3 py-2">
+            <div className="flex flex-col gap-0.5 pr-2">
+              <Label
+                htmlFor="sup-auto-publish-tickets"
+                className="cursor-pointer text-xs font-medium"
+              >
+                Auto-publish new Group Tickets
+              </Label>
+              <span className="text-[11px] text-muted-foreground">
+                {autoPublishTickets
+                  ? "New group tickets publish live on sync"
+                  : "New group tickets wait in Studio Staged Queue"}
+              </span>
+            </div>
+            <Switch
+              id="sup-auto-publish-tickets"
+              checked={autoPublishTickets}
+              onCheckedChange={setAutoPublishTickets}
             />
           </div>
 
@@ -1255,15 +1364,7 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
 
         <div className="flex flex-wrap items-center gap-2">
           <Select
-            items={[
-              { value: "all", label: "All Adapters" },
-              { value: "manual", label: "Manual" },
-              { value: "upsky_mcp", label: "UpSky MCP" },
-              { value: "saer_mcp", label: "SAER.PK MCP" },
-              { value: "tfc_mcp", label: "TFC Tours MCP" },
-              { value: "jinnah_mcp", label: "Jinnah Travels MCP" },
-              { value: "rahimia_mcp", label: "Rahimia Group MCP" },
-            ]}
+            items={ADAPTER_FILTER_ITEMS}
             value={adapterFilter}
             onValueChange={(v) => {
               if (v !== null) setAdapterFilter(v)
@@ -1277,13 +1378,11 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
             </SelectTrigger>
             <SelectContent>
               <SelectGroup>
-                <SelectItem value="all">All Adapters</SelectItem>
-                <SelectItem value="manual">Manual</SelectItem>
-                <SelectItem value="upsky_mcp">UpSky MCP</SelectItem>
-                <SelectItem value="saer_mcp">SAER.PK MCP</SelectItem>
-                <SelectItem value="tfc_mcp">TFC Tours MCP</SelectItem>
-                <SelectItem value="jinnah_mcp">Jinnah Travels MCP</SelectItem>
-                <SelectItem value="rahimia_mcp">Rahimia Group MCP</SelectItem>
+                {ADAPTER_FILTER_ITEMS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
               </SelectGroup>
             </SelectContent>
           </Select>
@@ -1328,6 +1427,64 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
         {filteredSuppliers.map((s) => {
           const waHref = toWaMeUrl(s.whatsappNumber)
+          const registryEntry =
+            s.vendorAdapter !== "manual"
+              ? VENDOR_BY_ADAPTER[s.vendorAdapter]
+              : undefined
+          const supplierTier = s.supplierTier ?? registryEntry?.supplierTier
+          const seatFulfillmentMode =
+            s.seatFulfillmentMode ?? registryEntry?.seatFulfillmentMode
+          const requiresPortal2fa =
+            s.requiresPortal2fa ?? registryEntry?.requiresPortal2fa ?? false
+          const holdPolicySummary =
+            s.holdPolicySummary !== undefined
+              ? s.holdPolicySummary
+              : (registryEntry?.holdPolicySummary ?? null)
+          const pkgAutoPublish =
+            typeof s.autoPublishPackages === "boolean"
+              ? s.autoPublishPackages
+              : s.autoPublishNewItems !== false
+          const tktAutoPublish =
+            typeof s.autoPublishTickets === "boolean"
+              ? s.autoPublishTickets
+              : s.autoPublishNewItems !== false
+          const autoPublishSummary =
+            pkgAutoPublish && tktAutoPublish
+              ? "Packages & Tickets: Auto-Publish"
+              : !pkgAutoPublish && !tktAutoPublish
+                ? "Packages & Tickets: Staged"
+                : `Packages: ${pkgAutoPublish ? "Auto-Publish" : "Staged"} · Tickets: ${tktAutoPublish ? "Auto-Publish" : "Staged"}`
+          const autoPublishToneClass =
+            pkgAutoPublish && tktAutoPublish
+              ? "text-status-success"
+              : !pkgAutoPublish && !tktAutoPublish
+                ? "text-status-warning"
+                : "text-gold-text"
+          const tierLabel =
+            supplierTier === "direct"
+              ? "Direct"
+              : supplierTier === "consolidator"
+                ? "Consolidator"
+                : supplierTier === "reseller"
+                  ? "Reseller"
+                  : null
+          const tierBadgeClass =
+            supplierTier === "direct"
+              ? "border-status-success-border bg-status-success-bg text-status-success"
+              : supplierTier === "consolidator"
+                ? "border-status-info-border bg-status-info-bg text-status-info"
+                : "border-border bg-secondary text-muted-foreground"
+          const fulfillmentLabel =
+            seatFulfillmentMode === "prepaid_unheld"
+              ? "Prepaid / Unheld"
+              : seatFulfillmentMode === "on_request"
+                ? "On-Request"
+                : null
+          const fulfillmentBadgeClass =
+            seatFulfillmentMode === "prepaid_unheld"
+              ? "border-status-warning-border bg-status-warning-bg text-status-warning"
+              : "border-status-info-border bg-status-info-bg text-status-info"
+
           return (
             <div
               key={s.id}
@@ -1335,39 +1492,82 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
             >
               <div>
                 {/* Card Header */}
-                <div className="flex items-start justify-between gap-2 border-b border-border/60 pb-3">
-                  <div className="flex items-center gap-2">
-                    <div className="flex size-9 items-center justify-center rounded-lg bg-accent/60 font-mono text-sm font-bold text-gold-text">
-                      {s.codePrefix}
+                <div className="flex flex-col gap-2 border-b border-border/60 pb-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent/60 font-mono text-sm font-bold text-gold-text">
+                        {s.codePrefix}
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold text-foreground">
+                          {s.name}
+                        </h3>
+                        <p className="font-mono text-[11px] text-muted-foreground">
+                          @{s.slug}
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <h3 className="text-sm font-semibold text-foreground">
-                        {s.name}
-                      </h3>
-                      <p className="font-mono text-[11px] text-muted-foreground">
-                        @{s.slug}
-                      </p>
-                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleActive(s)}
+                      title="Click to toggle active status"
+                      className={cn(
+                        "shrink-0 cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none",
+                        s.isActive
+                          ? "border-status-success-border bg-status-success-bg text-status-success hover:bg-status-success-bg/80"
+                          : "border-border bg-muted text-muted-foreground hover:bg-muted/80"
+                      )}
+                    >
+                      {s.isActive ? "Active" : "Inactive"}
+                    </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => handleToggleActive(s)}
-                    title="Click to toggle active status"
-                    className={cn(
-                      "cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none",
-                      s.isActive
-                        ? "border-status-success-border bg-status-success-bg text-status-success hover:bg-status-success-bg/80"
-                        : "border-border bg-muted text-muted-foreground hover:bg-muted/80"
-                    )}
-                  >
-                    {s.isActive ? "Active" : "Inactive"}
-                  </button>
+                  {(tierLabel || fulfillmentLabel || requiresPortal2fa) && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {tierLabel && (
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "h-5 px-1.5 text-[10px] font-semibold",
+                            tierBadgeClass
+                          )}
+                        >
+                          {tierLabel}
+                        </Badge>
+                      )}
+                      {fulfillmentLabel && (
+                        <Badge
+                          variant="outline"
+                          title={holdPolicySummary ?? undefined}
+                          className={cn(
+                            "h-5 px-1.5 text-[10px] font-semibold",
+                            fulfillmentBadgeClass
+                          )}
+                        >
+                          {fulfillmentLabel}
+                        </Badge>
+                      )}
+                      {requiresPortal2fa && (
+                        <Badge
+                          variant="outline"
+                          title={
+                            holdPolicySummary ??
+                            "Portal requires 2FA verification before issuing seats."
+                          }
+                          className="h-5 gap-1 border-status-warning-border bg-status-warning-bg px-1.5 text-[10px] font-semibold text-status-warning"
+                        >
+                          <ShieldAlert className="size-2.5" aria-hidden="true" />
+                          <span>2FA</span>
+                        </Badge>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Adapter & Markup Rules */}
-                <div className="space-y-2 py-3 text-xs">
-                  <div className="flex items-center justify-between">
+                <div className="flex flex-col gap-2 py-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-muted-foreground">Adapter:</span>
                     <Badge
                       variant="outline"
@@ -1381,7 +1581,7 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
                     </Badge>
                   </div>
 
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-muted-foreground">Umrah Markup:</span>
                     <span className="font-mono text-xs font-bold text-gold-text tabular-nums">
                       {s.umrahMarkupMode === "percent"
@@ -1390,7 +1590,7 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-muted-foreground">
                       Ticket Markup:
                     </span>
@@ -1402,7 +1602,7 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
                   </div>
 
                   {supportsSupplierCommission(s.vendorAdapter) && (
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-muted-foreground">
                         {`${getCommissionVendorName(s.vendorAdapter)} Deduction:`}
                       </span>
@@ -1419,10 +1619,24 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-muted-foreground">Auto-Update:</span>
                     <span className="text-[11px] font-semibold text-foreground">
                       {s.autoUpdatePublishedOnSync ? "Enabled" : "Manual Only"}
+                    </span>
+                  </div>
+
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="shrink-0 text-muted-foreground">
+                      New Items:
+                    </span>
+                    <span
+                      className={cn(
+                        "text-right text-[11px] font-semibold",
+                        autoPublishToneClass
+                      )}
+                    >
+                      {autoPublishSummary}
                     </span>
                   </div>
 
@@ -1527,15 +1741,115 @@ const BENCHMARK_KIND_PILLS: Array<{
   { value: "transport_route", label: "Transport Route" },
 ]
 
+const BENCHMARKS_PAGE_SIZE = 50
+
 const BENCHMARK_KIND_LABELS: Record<VendorCatalogRateKind, string> = {
   hotel_nightly: "Hotel Nightly",
   umrah_visa: "Umrah Visa",
   transport_route: "Transport Route",
 }
 
-function formatBenchmarkPkr(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) return "—"
-  return `PKR ${Math.round(value).toLocaleString("en-PK")}`
+function positiveFiniteNumber(value: number | null | undefined): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return null
+  }
+  return value
+}
+
+function pickLowestPositiveSarFromRatesJson(
+  rates: VendorCatalogRatesJson | null | undefined
+): number | null {
+  if (!rates) return null
+  const vals = [
+    rates.sharing,
+    rates.quint,
+    rates.quad,
+    rates.triple,
+    rates.double,
+    rates.room,
+    rates.hexa,
+  ].filter(
+    (v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0
+  )
+  return vals.length > 0 ? Math.min(...vals) : null
+}
+
+function formatBenchmarkSlotRate(
+  row: WholesaleBenchmarkRecord,
+  slot: "primary" | "secondary" | "tertiary"
+): { primaryLabel: string; pkrHint: string | null } {
+  const rawVal =
+    slot === "primary"
+      ? row.primaryNetPkr
+      : slot === "secondary"
+        ? row.secondaryNetPkr
+        : row.tertiaryNetPkr
+  const currency: "PKR" | "SAR" = row.currency === "SAR" ? "SAR" : "PKR"
+  const roe = positiveFiniteNumber(row.roePkrPerSar)
+
+  if (currency === "PKR") {
+    if (rawVal === null || !Number.isFinite(rawVal)) {
+      return { primaryLabel: "—", pkrHint: null }
+    }
+    return {
+      primaryLabel: `PKR ${Math.round(rawVal).toLocaleString("en-PK")}`,
+      pkrHint: null,
+    }
+  }
+
+  let nativeSar: number | null = null
+  const rates = row.ratesJsonb
+  if (rates) {
+    if (row.rateKind === "hotel_nightly") {
+      if (slot === "primary") {
+        nativeSar = pickLowestPositiveSarFromRatesJson(rates)
+      } else if (slot === "secondary") {
+        if (rawVal !== null && Number.isFinite(rawVal) && rawVal > 0 && roe) {
+          nativeSar = Math.round(rawVal / roe)
+        } else {
+          nativeSar =
+            positiveFiniteNumber(rates.room) ??
+            positiveFiniteNumber(rates.double)
+        }
+      } else if (rawVal !== null && Number.isFinite(rawVal) && rawVal > 0 && roe) {
+        nativeSar = Math.round(rawVal / roe)
+      }
+    } else if (row.rateKind === "umrah_visa") {
+      if (slot === "primary") {
+        nativeSar = positiveFiniteNumber(rates.adultNetSar)
+      } else if (slot === "secondary") {
+        nativeSar = positiveFiniteNumber(rates.childNetSar)
+      } else {
+        nativeSar = positiveFiniteNumber(rates.infantNetSar)
+      }
+    } else if (row.rateKind === "transport_route" && slot === "primary") {
+      nativeSar = positiveFiniteNumber(rates.netSar)
+    }
+  }
+
+  if (nativeSar !== null) {
+    const pkrEq =
+      rawVal !== null && Number.isFinite(rawVal) && rawVal > 0
+        ? Math.round(rawVal)
+        : roe
+          ? Math.round(nativeSar * roe)
+          : null
+    return {
+      primaryLabel: `SAR ${Math.round(nativeSar).toLocaleString("en-PK")}`,
+      pkrHint:
+        pkrEq !== null ? `≈ PKR ${pkrEq.toLocaleString("en-PK")}` : null,
+    }
+  }
+
+  if (rawVal === null || !Number.isFinite(rawVal)) {
+    return { primaryLabel: "—", pkrHint: null }
+  }
+  return {
+    primaryLabel: `SAR ${Math.round(rawVal).toLocaleString("en-PK")}`,
+    pkrHint: roe
+      ? `≈ PKR ${Math.round(rawVal * roe).toLocaleString("en-PK")}`
+      : null,
+  }
 }
 
 function formatBenchmarkPktTime(iso: string): string {
@@ -1559,6 +1873,7 @@ function WholesaleBenchmarksTab({
     React.useState<BenchmarkKindFilter>("all")
   const [supplierFilter, setSupplierFilter] = React.useState<string>("all")
   const [searchQuery, setSearchQuery] = React.useState("")
+  const [currentPage, setCurrentPage] = React.useState(1)
 
   const supplierOptions = React.useMemo(() => {
     const map = new Map<string, { id: string; label: string }>()
@@ -1603,10 +1918,27 @@ function WholesaleBenchmarksTab({
         row.vendorRef.toLowerCase().includes(q) ||
         (row.hotelName ?? "").toLowerCase().includes(q) ||
         (row.city ?? "").toLowerCase().includes(q) ||
-        (row.routeOrVehicle ?? "").toLowerCase().includes(q)
+        (row.routeOrVehicle ?? "").toLowerCase().includes(q) ||
+        (row.mealPlan ?? "").toLowerCase().includes(q)
       )
     })
   }, [benchmarks, kindFilter, supplierFilter, searchQuery])
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredBenchmarks.length / BENCHMARKS_PAGE_SIZE)
+  )
+  const safePage = Math.min(currentPage, totalPages)
+  const pageStartIdx = (safePage - 1) * BENCHMARKS_PAGE_SIZE
+  const paginatedBenchmarks = filteredBenchmarks.slice(
+    pageStartIdx,
+    pageStartIdx + BENCHMARKS_PAGE_SIZE
+  )
+  const showingFrom = filteredBenchmarks.length === 0 ? 0 : pageStartIdx + 1
+  const showingTo = Math.min(
+    pageStartIdx + BENCHMARKS_PAGE_SIZE,
+    filteredBenchmarks.length
+  )
 
   return (
     <div className="flex flex-col gap-4">
@@ -1627,7 +1959,10 @@ function WholesaleBenchmarksTab({
                   size="xs"
                   variant={active ? "default" : "ghost"}
                   aria-pressed={active}
-                  onClick={() => setKindFilter(pill.value)}
+                  onClick={() => {
+                    setKindFilter(pill.value)
+                    setCurrentPage(1)
+                  }}
                   className={cn(
                     "h-7 cursor-pointer gap-1.5 px-2.5 text-xs font-semibold",
                     active
@@ -1653,7 +1988,10 @@ function WholesaleBenchmarksTab({
             <NativeSelect
               aria-label="Filter wholesale benchmarks by supplier"
               value={supplierFilter}
-              onChange={(e) => setSupplierFilter(e.target.value)}
+              onChange={(e) => {
+                setSupplierFilter(e.target.value)
+                setCurrentPage(1)
+              }}
               className="w-52 [&_select]:h-9 [&_select]:cursor-pointer [&_select]:bg-background [&_select]:text-xs [&_select]:font-medium"
             >
               <NativeSelectOption value="all">
@@ -1678,7 +2016,10 @@ function WholesaleBenchmarksTab({
           <InputGroupInput
             aria-label="Search wholesale benchmarks"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value)
+              setCurrentPage(1)
+            }}
             placeholder="Search hotel, route, supplier, ref…"
             className="text-xs"
           />
@@ -1686,7 +2027,10 @@ function WholesaleBenchmarksTab({
             <InputGroupAddon align="inline-end">
               <InputGroupButton
                 aria-label="Clear wholesale benchmarks search"
-                onClick={() => setSearchQuery("")}
+                onClick={() => {
+                  setSearchQuery("")
+                  setCurrentPage(1)
+                }}
               >
                 <X className="size-3.5" aria-hidden="true" />
               </InputGroupButton>
@@ -1715,22 +2059,30 @@ function WholesaleBenchmarksTab({
           </EmptyHeader>
         </Empty>
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
             <span>
               Showing{" "}
               <strong className="font-mono text-foreground tabular-nums">
-                {filteredBenchmarks.length}
+                {showingFrom.toLocaleString("en-PK")}
+              </strong>{" "}
+              to{" "}
+              <strong className="font-mono text-foreground tabular-nums">
+                {showingTo.toLocaleString("en-PK")}
               </strong>{" "}
               of{" "}
               <strong className="font-mono text-foreground tabular-nums">
-                {benchmarks.length}
+                {filteredBenchmarks.length.toLocaleString("en-PK")}
               </strong>{" "}
-              wholesale benchmark rate(s) (most recently synced, capped at 500)
+              filtered benchmark rate(s) (
+              <span className="font-mono tabular-nums">
+                {benchmarks.length.toLocaleString("en-PK")}
+              </span>{" "}
+              loaded)
             </span>
             <span>
-              Strictly internal net PKR references. Never exposed to Staff or
-              public pages.
+              Strictly internal net SAR/PKR references. Never exposed to Staff
+              or public pages.
             </span>
           </div>
 
@@ -1761,7 +2113,7 @@ function WholesaleBenchmarksTab({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredBenchmarks.map((row) => {
+                {paginatedBenchmarks.map((row) => {
                   const cityOrRoute =
                     row.routeOrVehicle ||
                     (row.city
@@ -1770,9 +2122,21 @@ function WholesaleBenchmarksTab({
                         ? row.hotelCity.charAt(0).toUpperCase() +
                           row.hotelCity.slice(1)
                         : "—")
+                  const primaryRate = formatBenchmarkSlotRate(row, "primary")
+                  const secondaryRate = formatBenchmarkSlotRate(
+                    row,
+                    "secondary"
+                  )
+                  const tertiaryRate = formatBenchmarkSlotRate(row, "tertiary")
+                  const currencyLabel = row.currency === "SAR" ? "SAR" : "PKR"
+                  const validityRange =
+                    row.validFrom || row.validUntil
+                      ? `${row.validFrom ?? "Open"} → ${row.validUntil ?? "Open"}`
+                      : null
+
                   return (
                     <TableRow key={row.id}>
-                      <TableCell className="px-3 py-2.5 align-top">
+                      <TableCell className="max-w-[180px] whitespace-normal break-words px-3 py-2.5 align-top">
                         <div className="flex flex-col gap-0.5">
                           <Badge className="w-fit bg-primary font-mono text-[10px] font-bold text-primary-foreground">
                             {row.supplierCodePrefix}
@@ -1783,21 +2147,31 @@ function WholesaleBenchmarksTab({
                         </div>
                       </TableCell>
                       <TableCell className="px-3 py-2.5 align-top">
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            "whitespace-nowrap text-[10px] font-semibold",
-                            row.rateKind === "hotel_nightly"
-                              ? "border-gold-border bg-accent/40 text-gold-text"
-                              : row.rateKind === "umrah_visa"
-                                ? "border-status-info-border bg-status-info-bg text-status-info"
-                                : "border-border bg-secondary text-foreground"
-                          )}
-                        >
-                          {BENCHMARK_KIND_LABELS[row.rateKind]}
-                        </Badge>
+                        <div className="flex flex-col gap-1">
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "w-fit whitespace-nowrap text-[10px] font-semibold",
+                              row.rateKind === "hotel_nightly"
+                                ? "border-gold-border bg-accent/40 text-gold-text"
+                                : row.rateKind === "umrah_visa"
+                                  ? "border-status-info-border bg-status-info-bg text-status-info"
+                                  : "border-border bg-secondary text-foreground"
+                            )}
+                          >
+                            {BENCHMARK_KIND_LABELS[row.rateKind]}
+                          </Badge>
+                          <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                            {currencyLabel}
+                            {currencyLabel === "SAR" &&
+                            typeof row.roePkrPerSar === "number" &&
+                            row.roePkrPerSar > 0
+                              ? ` · ROE ${row.roePkrPerSar}`
+                              : ""}
+                          </span>
+                        </div>
                       </TableCell>
-                      <TableCell className="px-3 py-2.5 align-top">
+                      <TableCell className="max-w-[300px] whitespace-normal break-words px-3 py-2.5 align-top">
                         <div className="flex flex-col gap-0.5">
                           <span className="font-semibold text-foreground">
                             {row.title}
@@ -1807,22 +2181,57 @@ function WholesaleBenchmarksTab({
                               Linked hotel: {row.hotelName}
                             </span>
                           )}
+                          {(row.mealPlan || validityRange) && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px] text-muted-foreground">
+                              {row.mealPlan && (
+                                <span className="rounded bg-secondary px-1.5 py-0.5 font-medium text-foreground">
+                                  {row.mealPlan}
+                                </span>
+                              )}
+                              {validityRange && (
+                                <span className="font-mono tabular-nums">
+                                  {validityRange}
+                                </span>
+                              )}
+                            </div>
+                          )}
                           <span className="font-mono text-[10px] text-muted-foreground">
                             {row.vendorRef}
                           </span>
                         </div>
                       </TableCell>
-                      <TableCell className="px-3 py-2.5 align-top text-foreground">
+                      <TableCell className="max-w-[200px] whitespace-normal break-words px-3 py-2.5 align-top text-foreground">
                         {cityOrRoute}
                       </TableCell>
                       <TableCell className="px-3 py-2.5 text-right align-top font-mono font-semibold text-primary tabular-nums">
-                        {formatBenchmarkPkr(row.primaryNetPkr)}
+                        <div className="flex flex-col items-end gap-0.5">
+                          <span>{primaryRate.primaryLabel}</span>
+                          {primaryRate.pkrHint && (
+                            <span className="text-[10px] font-normal text-muted-foreground">
+                              {primaryRate.pkrHint}
+                            </span>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell className="px-3 py-2.5 text-right align-top font-mono text-foreground tabular-nums">
-                        {formatBenchmarkPkr(row.secondaryNetPkr)}
+                        <div className="flex flex-col items-end gap-0.5">
+                          <span>{secondaryRate.primaryLabel}</span>
+                          {secondaryRate.pkrHint && (
+                            <span className="text-[10px] font-normal text-muted-foreground">
+                              {secondaryRate.pkrHint}
+                            </span>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell className="px-3 py-2.5 text-right align-top font-mono text-foreground tabular-nums">
-                        {formatBenchmarkPkr(row.tertiaryNetPkr)}
+                        <div className="flex flex-col items-end gap-0.5">
+                          <span>{tertiaryRate.primaryLabel}</span>
+                          {tertiaryRate.pkrHint && (
+                            <span className="text-[10px] font-normal text-muted-foreground">
+                              {tertiaryRate.pkrHint}
+                            </span>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell className="px-3 py-2.5 text-center align-top">
                         {row.includesTransport === null ? (
@@ -1852,6 +2261,47 @@ function WholesaleBenchmarksTab({
               </TableBody>
             </Table>
           </div>
+
+          {totalPages > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
+              <span>
+                Page{" "}
+                <strong className="font-mono text-foreground tabular-nums">
+                  {safePage}
+                </strong>{" "}
+                of{" "}
+                <strong className="font-mono text-foreground tabular-nums">
+                  {totalPages}
+                </strong>
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={safePage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="cursor-pointer gap-1 text-xs active:scale-[0.99] disabled:opacity-50"
+                >
+                  <ChevronLeft className="size-3.5" aria-hidden="true" />
+                  <span>Prev</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={safePage >= totalPages}
+                  onClick={() =>
+                    setCurrentPage((p) => Math.min(totalPages, p + 1))
+                  }
+                  className="cursor-pointer gap-1 text-xs active:scale-[0.99] disabled:opacity-50"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="size-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

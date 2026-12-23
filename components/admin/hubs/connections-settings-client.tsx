@@ -789,7 +789,7 @@ export function ConnectionsSettingsClient({
     agency: "Active",
     health: configHealth
       ? `${configHealth.readyCount}/${configHealth.totalSubsystems}`
-      : "8",
+      : "10",
     staff: `${staffUsers.length}`,
     "audit-logs": `${auditLogs.length}`,
   }
@@ -811,7 +811,7 @@ export function ConnectionsSettingsClient({
               Settings &amp; Access Control
             </h1>
             <p className="mt-1 max-w-3xl text-xs text-muted-foreground sm:text-sm">
-              Manage Core 5 social publishing OAuth channels, agency branding &amp; banking parameters, 8-subsystem config readiness, audit trail, and staff RBAC.
+              Manage Core 5 social publishing OAuth channels, agency branding &amp; banking parameters, 10-subsystem config readiness, audit trail, and staff RBAC.
             </p>
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
               <Badge
@@ -822,24 +822,33 @@ export function ConnectionsSettingsClient({
               </Badge>
               <Badge
                 variant="outline"
-                className="border-primary/25 bg-primary/5 font-mono text-[11px] text-primary tabular-nums"
+                className="border-primary/25 bg-primary/5 text-[11px] text-primary tabular-nums"
               >
-                {activeSocialCount}/5 Social Channels
+                <span className="font-mono font-semibold">
+                  {activeSocialCount}/5
+                </span>{" "}
+                Social Channels
               </Badge>
               {configHealth && (
                 <Badge
                   variant="outline"
-                  className="border-primary/25 bg-primary/5 font-mono text-[11px] text-primary tabular-nums"
+                  className="border-primary/25 bg-primary/5 text-[11px] text-primary tabular-nums"
                 >
-                  {configHealth.readyCount}/{configHealth.totalSubsystems} Health Ready
+                  <span className="font-mono font-semibold">
+                    {configHealth.readyCount}/{configHealth.totalSubsystems}
+                  </span>{" "}
+                  Health Ready
                 </Badge>
               )}
               {isSuperAdmin && (
                 <Badge
                   variant="outline"
-                  className="border-primary/25 bg-primary/5 font-mono text-[11px] text-primary tabular-nums"
+                  className="border-primary/25 bg-primary/5 text-[11px] text-primary tabular-nums"
                 >
-                  {staffUsers.length} Staff
+                  <span className="font-mono font-semibold">
+                    {staffUsers.length}
+                  </span>{" "}
+                  Staff
                 </Badge>
               )}
             </div>
@@ -1399,11 +1408,19 @@ export function ConnectionsSettingsClient({
                               <p className="truncate font-bold text-foreground">
                                 {cand.name}
                               </p>
-                              <p className="truncate font-mono text-[11px] text-muted-foreground">
-                                {cand.handle
-                                  ? `@${cand.handle.replace(/^@/, "")} | `
-                                  : ""}
-                                ID: {cand.internalAccountId}
+                              <p className="truncate text-[11px] text-muted-foreground">
+                                {cand.handle ? (
+                                  <>
+                                    <span className="font-mono">
+                                      @{cand.handle.replace(/^@/, "")}
+                                    </span>{" "}
+                                    |{" "}
+                                  </>
+                                ) : null}
+                                ID:{" "}
+                                <span className="font-mono">
+                                  {cand.internalAccountId}
+                                </span>
                               </p>
                             </div>
                           </div>
@@ -1426,7 +1443,7 @@ export function ConnectionsSettingsClient({
                     size="sm"
                     onClick={() => setIsCandidateModalOpen(false)}
                     disabled={isSelectingCandidate}
-                    className="cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    className="cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-80 disabled:opacity-50"
                   >
                     Cancel
                   </Button>
@@ -1438,7 +1455,7 @@ export function ConnectionsSettingsClient({
                       isLoadingCandidates ||
                       pendingCandidates.length === 0
                     }
-                    className="cursor-pointer bg-primary font-bold text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    className="cursor-pointer bg-primary font-bold text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-80 disabled:opacity-50"
                   >
                     {isSelectingCandidate ? (
                       <>

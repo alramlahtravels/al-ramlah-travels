@@ -1,6 +1,6 @@
 import * as React from "react"
 import { redirect } from "next/navigation"
-import { asc, desc, eq } from "drizzle-orm"
+import { and, asc, desc, eq, isNotNull } from "drizzle-orm"
 import { db } from "@/db"
 import {
   hotels,
@@ -19,12 +19,21 @@ import {
   faqs,
   agencySettings,
 } from "@/db/schema"
+import { parseVendorCatalogRatesJsonb } from "@/db/schema/jsonb-parsers"
 import { requireAdminPageSession } from "@/lib/auth-guard"
 import {
   CatalogHubClient,
   type WholesaleBenchmarkRecord,
 } from "@/components/admin/hubs/catalog-hub-client"
+import type { SyncedHotelNightlyRateSummary } from "@/components/admin/catalog/hotels-client"
 import type { VisaRateData } from "@/components/admin/catalog/visa-client"
+
+function toPositiveRoundedInt(value: number | null | undefined): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return null
+  }
+  return Math.round(value)
+}
 
 export const metadata = {
   title: "Catalog & Dynamic Inventory | Al Ramlah Travels Admin",
@@ -69,6 +78,7 @@ export default async function AdminCatalogPage({
     allHajjPackages,
     allSuppliers,
     wholesaleBenchmarksRaw,
+    syncedHotelRatesRaw,
     allSlides,
     allReviews,
     allFaqs,
@@ -123,6 +133,12 @@ export default async function AdminCatalogPage({
             primaryNetPkr: vendorCatalogRates.primaryNetPkr,
             secondaryNetPkr: vendorCatalogRates.secondaryNetPkr,
             tertiaryNetPkr: vendorCatalogRates.tertiaryNetPkr,
+            currency: vendorCatalogRates.currency,
+            roePkrPerSar: vendorCatalogRates.roePkrPerSar,
+            validFrom: vendorCatalogRates.validFrom,
+            validUntil: vendorCatalogRates.validUntil,
+            mealPlan: vendorCatalogRates.mealPlan,
+            ratesJsonb: vendorCatalogRates.ratesJsonb,
             includesTransport: vendorCatalogRates.includesTransport,
             lastSyncedAt: vendorCatalogRates.lastSyncedAt,
           })
@@ -131,6 +147,30 @@ export default async function AdminCatalogPage({
           .leftJoin(hotels, eq(vendorCatalogRates.hotelId, hotels.id))
           .orderBy(desc(vendorCatalogRates.lastSyncedAt))
           .limit(500)
+      : Promise.resolve([]),
+    isSuperAdmin
+      ? db
+          .select({
+            hotelId: vendorCatalogRates.hotelId,
+            supplierName: suppliers.name,
+            supplierCodePrefix: suppliers.codePrefix,
+            currency: vendorCatalogRates.currency,
+            roePkrPerSar: vendorCatalogRates.roePkrPerSar,
+            primaryNetPkr: vendorCatalogRates.primaryNetPkr,
+            secondaryNetPkr: vendorCatalogRates.secondaryNetPkr,
+            ratesJsonb: vendorCatalogRates.ratesJsonb,
+            lastSyncedAt: vendorCatalogRates.lastSyncedAt,
+          })
+          .from(vendorCatalogRates)
+          .innerJoin(suppliers, eq(vendorCatalogRates.supplierId, suppliers.id))
+          .where(
+            and(
+              eq(vendorCatalogRates.rateKind, "hotel_nightly"),
+              eq(vendorCatalogRates.isActive, true),
+              isNotNull(vendorCatalogRates.hotelId)
+            )
+          )
+          .orderBy(desc(vendorCatalogRates.lastSyncedAt))
       : Promise.resolve([]),
     db
       .select()
@@ -200,14 +240,110 @@ export default async function AdminCatalogPage({
   const wholesaleBenchmarks: WholesaleBenchmarkRecord[] = isSuperAdmin
     ? wholesaleBenchmarksRaw.map((row) => ({
         ...row,
+        currency: row.currency === "SAR" ? "SAR" : "PKR",
+        roePkrPerSar:
+          typeof row.roePkrPerSar === "number" &&
+          Number.isFinite(row.roePkrPerSar) &&
+          row.roePkrPerSar > 0
+            ? row.roePkrPerSar
+            : null,
+        validFrom: row.validFrom ?? null,
+        validUntil: row.validUntil ?? null,
+        mealPlan: row.mealPlan ?? null,
+        ratesJsonb: parseVendorCatalogRatesJsonb(row.ratesJsonb),
         lastSyncedAt: row.lastSyncedAt.toISOString(),
       }))
     : []
+
+  const syncedHotelRatesByHotelId: Record<
+    string,
+    SyncedHotelNightlyRateSummary
+  > = {}
+  if (isSuperAdmin) {
+    for (const row of syncedHotelRatesRaw) {
+      if (!row.hotelId || syncedHotelRatesByHotelId[row.hotelId]) continue
+      const currency: "SAR" | "PKR" = row.currency === "SAR" ? "SAR" : "PKR"
+      const roe =
+        typeof row.roePkrPerSar === "number" &&
+        Number.isFinite(row.roePkrPerSar) &&
+        row.roePkrPerSar > 0
+          ? row.roePkrPerSar
+          : null
+      const parsedRates = parseVendorCatalogRatesJsonb(row.ratesJsonb)
+
+      const sharing =
+        currency === "SAR"
+          ? toPositiveRoundedInt(parsedRates?.sharing)
+          : (toPositiveRoundedInt(parsedRates?.sharing) ??
+            toPositiveRoundedInt(row.primaryNetPkr))
+      const quad = toPositiveRoundedInt(parsedRates?.quad)
+      const triple = toPositiveRoundedInt(parsedRates?.triple)
+      const double = toPositiveRoundedInt(parsedRates?.double)
+      const room =
+        currency === "SAR"
+          ? toPositiveRoundedInt(parsedRates?.room)
+          : (toPositiveRoundedInt(parsedRates?.room) ??
+            toPositiveRoundedInt(row.secondaryNetPkr))
+
+      let primaryNet: number | null = null
+      let secondaryNet: number | null = null
+      if (currency === "SAR") {
+        const sarValues = [sharing, quad, triple, double, room].filter(
+          (val): val is number => val !== null
+        )
+        if (sarValues.length > 0) {
+          primaryNet = Math.min(...sarValues)
+        } else if (row.primaryNetPkr > 0) {
+          primaryNet = roe
+            ? Math.round(row.primaryNetPkr / roe)
+            : Math.round(row.primaryNetPkr)
+        }
+        if (room !== null) {
+          secondaryNet = room
+        } else if (row.secondaryNetPkr && row.secondaryNetPkr > 0) {
+          secondaryNet = roe
+            ? Math.round(row.secondaryNetPkr / roe)
+            : Math.round(row.secondaryNetPkr)
+        }
+      } else {
+        primaryNet = toPositiveRoundedInt(row.primaryNetPkr)
+        secondaryNet = toPositiveRoundedInt(row.secondaryNetPkr)
+      }
+
+      if (
+        sharing === null &&
+        quad === null &&
+        triple === null &&
+        double === null &&
+        room === null &&
+        primaryNet === null &&
+        secondaryNet === null
+      ) {
+        continue
+      }
+
+      syncedHotelRatesByHotelId[row.hotelId] = {
+        currency,
+        supplierName: row.supplierName,
+        supplierCodePrefix: row.supplierCodePrefix,
+        roePkrPerSar: roe,
+        sharing,
+        quad,
+        triple,
+        double,
+        room,
+        primaryNet,
+        secondaryNet,
+        lastSyncedAt: row.lastSyncedAt.toISOString(),
+      }
+    }
+  }
 
   return (
     <CatalogHubClient
       initialTab={activeTab}
       hotels={safeHotels}
+      syncedHotelRatesByHotelId={syncedHotelRatesByHotelId}
       visaRates={normalizedVisaRates}
       sarToPkrRate={isSuperAdmin ? (settingsRows[0]?.sarToPkrRate ?? 75) : 0}
       vehicles={safeVehicles}

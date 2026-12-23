@@ -43,9 +43,9 @@ import {
   migrateLegacyVendorSyncStore,
   resolveVendorSyncPaths,
   saveConfig,
-  saveDeepCache,
-  saveJinnahPackagesCache,
-  saveState,
+  saveDeepCache as saveDeepCacheToDisk,
+  saveJinnahPackagesCache as saveJinnahPackagesCacheToDisk,
+  saveState as saveStateToDisk,
   type VendorSyncPaths,
 } from "./state-store"
 import {
@@ -89,6 +89,36 @@ const BOOTSTRAP_BREATHER_MAX_MS = 75_000
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
+
+function persistState(
+  paths: VendorSyncPaths,
+  state: VendorSyncState,
+  dryRun: boolean
+): void {
+  if (!dryRun) {
+    saveStateToDisk(paths, state)
+  }
+}
+
+function persistDeepCache(
+  paths: VendorSyncPaths,
+  deepCache: SaerDeepCache,
+  dryRun: boolean
+): void {
+  if (!dryRun) {
+    saveDeepCacheToDisk(paths, deepCache)
+  }
+}
+
+function persistJinnahPackagesCache(
+  paths: VendorSyncPaths,
+  jinnahCache: JinnahPackagesCache,
+  dryRun: boolean
+): void {
+  if (!dryRun) {
+    saveJinnahPackagesCacheToDisk(paths, jinnahCache)
+  }
+}
 
 function parseSimpleDotenv(filePath: string): Record<string, string> {
   if (!fs.existsSync(filePath)) return {}
@@ -543,6 +573,10 @@ function buildRunTelemetryPayload(params: {
       ing.changedTransports
     : 0
 
+  const secondaryWarningsList = (outcome.secondaryWarnings ?? [])
+    .map((w) => w.trim())
+    .filter((w) => w.length > 0)
+
   let status: VendorSyncRunStatus
   if (outcome.status === "skipped_cooldown") {
     status = "cooldown"
@@ -566,7 +600,11 @@ function buildRunTelemetryPayload(params: {
     status = "partial"
   } else if (ing && ing.dropBreakerTripped.length > 0) {
     status = "drop_breaker"
-  } else if (ing?.abortedByDeadline || itemsQuarantined > 0) {
+  } else if (
+    ing?.abortedByDeadline ||
+    itemsQuarantined > 0 ||
+    secondaryWarningsList.length > 0
+  ) {
     status = "partial"
   } else {
     status = "succeeded"
@@ -580,10 +618,13 @@ function buildRunTelemetryPayload(params: {
         ? "discount_canary"
         : null)
 
-  const warningsList = (outcome.warnings ?? [])
-    .map((w) => w.trim())
-    .filter((w) => w.length > 0)
-    .slice(0, 100)
+  const warningsList = Array.from(
+    new Set(
+      [...(outcome.warnings ?? []), ...secondaryWarningsList]
+        .map((w) => w.trim())
+        .filter((w) => w.length > 0)
+    )
+  ).slice(0, 100)
   const warningsJson: VendorSyncRunWarningsJson | null =
     warningsList.length > 0 ? warningsList : null
 
@@ -1174,6 +1215,7 @@ export interface VendorCycleOutcome {
   failureKind?: ValidationVendorFailureKind | null
   httpStatus?: number | null
   warnings?: string[]
+  secondaryWarnings?: string[]
   discountCanaryDrifted?: boolean
   partialIngestion?: PartialIngestionTelemetry
   summaryCounts?: { packages: number; tickets: number; hotels: number }
@@ -1630,7 +1672,7 @@ async function runJinnahCycle(params: {
           "jinnah.summary_empty",
           "Jinnah Phase 1 returned 0 packages; skipping reconciliation."
         )
-        saveJinnahPackagesCache(paths, jinnahCache)
+        persistJinnahPackagesCache(paths, jinnahCache, args.dryRun)
         return {
           deepCache,
           jinnahCache,
@@ -1682,7 +1724,7 @@ async function runJinnahCycle(params: {
         mode: "phase1_groups",
         preserveExistingOptionsOnMidSweep: !isStartOfSweep,
       }).nextCache
-      saveJinnahPackagesCache(paths, jinnahCache)
+      persistJinnahPackagesCache(paths, jinnahCache, args.dryRun)
 
       state.vendors.jinnah.lastSummaryAtIso = nowIso
       state.vendors.jinnah.lastSuccessSummaryCounts = {
@@ -1690,10 +1732,10 @@ async function runJinnahCycle(params: {
         tickets: jinnahTickets.length,
         hotels: jinnahCatalog?.hotels?.length ?? 0,
       }
-      saveState(paths, state)
+      persistState(paths, state, args.dryRun)
     } catch (err: unknown) {
       const classified = recordFailureOnState(state, "jinnah", err, nowMs)
-      saveState(paths, state)
+      persistState(paths, state, args.dryRun)
       const msg = err instanceof Error ? err.message : String(err)
       logger.log("error", "jinnah.phase1_error", msg, {
         failureKind: classified.failureKind,
@@ -1789,7 +1831,7 @@ async function runJinnahCycle(params: {
         state.jinnahCursor.totalPages = pageTotalPages
         state.jinnahCursor.currentSweepSeenRefs = []
         state.jinnahCursor.seenOptionRefsByGroup = {}
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         logger.log(
           "warn",
           "jinnah.pagination_shrunk",
@@ -1825,21 +1867,21 @@ async function runJinnahCycle(params: {
       state.jinnahCursor.currentSweepSeenRefs = Array.from(seenSet)
       state.jinnahCursor.totalPages = pageTotalPages
       state.vendors.jinnah.lastDeepAtIso = nowIso
-      saveJinnahPackagesCache(paths, jinnahCache)
+      persistJinnahPackagesCache(paths, jinnahCache, args.dryRun)
 
       if (currentPage >= pageTotalPages) {
         // Defer cursor wrap and cache prune until AFTER ingestVendorDelta() succeeds (E-031)
         sweepJustCompleted = true
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         break
       }
 
       state.jinnahCursor.nextPage = currentPage + 1
-      saveState(paths, state)
+      persistState(paths, state, args.dryRun)
     } catch (err: unknown) {
       jinnahPhase2Failed = true
       jinnahPhase2Failure = recordFailureOnState(state, "jinnah", err, nowMs)
-      saveState(paths, state)
+      persistState(paths, state, args.dryRun)
       const msg = err instanceof Error ? err.message : String(err)
       logger.log("warn", "jinnah.phase2_error", msg, {
         page: currentPage,
@@ -1962,7 +2004,7 @@ async function runJinnahCycle(params: {
       sleepFn: params.sleepFn,
       onChunkCommitted: (nextHashes) => {
         state.vendors.jinnah.itemHashes = nextHashes
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
       },
     })
   } catch (err: unknown) {
@@ -1971,7 +2013,7 @@ async function runJinnahCycle(params: {
         state.vendors.jinnah.needsRevalidation = true
       }
       state.vendors.jinnah.lastFailureKind = "partial_chunk_failure"
-      saveState(paths, state)
+      persistState(paths, state, args.dryRun)
       const msg = err.message
       logger.log("error", "jinnah.ingest_error", msg, {
         postsSent: err.postsSent,
@@ -2022,7 +2064,7 @@ async function runJinnahCycle(params: {
     !ingestion.abortedByDeadline
   ) {
     jinnahCache = candidatePostSweepCache
-    saveJinnahPackagesCache(paths, jinnahCache)
+    persistJinnahPackagesCache(paths, jinnahCache, args.dryRun)
     state.jinnahCursor.sweepCompletedOnce = true
     state.jinnahCursor.lastFullSweepAtIso = nowIso
     state.jinnahCursor.lastSweepCompletedAtIso = nowIso
@@ -2039,7 +2081,7 @@ async function runJinnahCycle(params: {
         0,
     }
   }
-  saveState(paths, state)
+  persistState(paths, state, args.dryRun)
 
   return {
     deepCache,
@@ -2213,6 +2255,7 @@ async function runSingleVendorCycle(params: {
     const summaryByFlightId = new Map<string, AlRamlahVendorSyncPackageV2>()
     const saerSummaryFingerprints: Record<string, string> = {}
     const saerWarnings: string[] = []
+    const saerSecondaryWarnings: string[] = []
     let saerCanaryDrifted = false
     const saerEnvelopeMeta = createEmptyEnvelopeV2_1Meta()
     const saerSecondaryPlan = planSaerSecondaryWork({
@@ -2254,7 +2297,7 @@ async function runSingleVendorCycle(params: {
           (args.forceReconcile && saerTicketsComplete)
       } catch (err: unknown) {
         const classified = recordFailureOnState(state, "saer", err, nowMs)
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         const msg = err instanceof Error ? err.message : String(err)
         logger.log("error", "saer.phase1_error", msg, {
           failureKind: classified.failureKind,
@@ -2321,8 +2364,8 @@ async function runSingleVendorCycle(params: {
         tickets: summaryTickets.length,
         hotels: summaryCatalog?.hotels?.length ?? 0,
       }
-      saveDeepCache(paths, deepCache)
-      saveState(paths, state)
+      persistDeepCache(paths, deepCache, args.dryRun)
+      persistState(paths, state, args.dryRun)
 
       const changedPriceSet = new Set(plan.changedPriceFlightIds)
 
@@ -2576,8 +2619,8 @@ async function runSingleVendorCycle(params: {
           if (saerDeepExpandedCount > 0) {
             state.vendors.saer.lastDeepAtIso = nowIso
           }
-          saveDeepCache(paths, deepCache)
-          saveState(paths, state)
+          persistDeepCache(paths, deepCache, args.dryRun)
+          persistState(paths, state, args.dryRun)
 
           if (params.saerPhase2Only) {
             workingPackages = Array.from(byFlightId.values())
@@ -2603,7 +2646,7 @@ async function runSingleVendorCycle(params: {
       } catch (err: unknown) {
         phase2Failed = true
         phase2Failure = recordFailureOnState(state, "saer", err, nowMs)
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         const msg = err instanceof Error ? err.message : String(err)
         logger.log("warn", "saer.phase2_error", msg, {
           failureKind: phase2Failure.failureKind,
@@ -2657,14 +2700,12 @@ async function runSingleVendorCycle(params: {
         }
         saerLandOnlyFetchedOk = true
       } catch (err: unknown) {
-        phase2Failed = true
-        phase2Failure = recordFailureOnState(state, "saer", err, nowMs)
-        saveState(paths, state)
         const msg = err instanceof Error ? err.message : String(err)
+        const warningText = `SAER optional land-only probe failed: ${msg}`
+        saerSecondaryWarnings.push(warningText)
+        saerWarnings.push(warningText)
         logger.log("warn", "saer.phase2_land_only_error", msg, {
-          failureKind: phase2Failure.failureKind,
-          cooldownUntilIso: phase2Failure.cooldownUntilIso,
-          deferredUntilIso: phase2Failure.deferredUntilIso,
+          isolatedSecondaryProbe: true,
         })
       }
     }
@@ -2696,14 +2737,12 @@ async function runSingleVendorCycle(params: {
         fetchedHotelTariffHash = staysRes.hotelTariffHash ?? null
         saerHotelStaysFetchedOk = true
       } catch (err: unknown) {
-        phase2Failed = true
-        phase2Failure = recordFailureOnState(state, "saer", err, nowMs)
-        saveState(paths, state)
         const msg = err instanceof Error ? err.message : String(err)
+        const warningText = `SAER optional hotel-stays probe failed: ${msg}`
+        saerSecondaryWarnings.push(warningText)
+        saerWarnings.push(warningText)
         logger.log("warn", "saer.phase2_hotel_stays_error", msg, {
-          failureKind: phase2Failure.failureKind,
-          cooldownUntilIso: phase2Failure.cooldownUntilIso,
-          deferredUntilIso: phase2Failure.deferredUntilIso,
+          isolatedSecondaryProbe: true,
         })
       }
     }
@@ -2770,7 +2809,7 @@ async function runSingleVendorCycle(params: {
         sleepFn: params.sleepFn,
         onChunkCommitted: (nextHashes) => {
           state.vendors.saer.itemHashes = nextHashes
-          saveState(paths, state)
+          persistState(paths, state, args.dryRun)
         },
       })
     } catch (err: unknown) {
@@ -2779,7 +2818,7 @@ async function runSingleVendorCycle(params: {
           state.vendors.saer.needsRevalidation = true
         }
         state.vendors.saer.lastFailureKind = "partial_chunk_failure"
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         const msg = err.message
         logger.log("error", "saer.ingest_error", msg, {
           postsSent: err.postsSent,
@@ -2831,7 +2870,7 @@ async function runSingleVendorCycle(params: {
         }
       }
     }
-    saveState(paths, state)
+    persistState(paths, state, args.dryRun)
 
     const remainingPending = selectPendingSaerFlightsFromQueue({
       queue: state.saerQueue,
@@ -2863,7 +2902,10 @@ async function runSingleVendorCycle(params: {
               httpStatus: phase2Failure?.httpStatus ?? null,
             }
           : {}),
-        warnings: Array.from(new Set(saerWarnings)),
+        warnings: Array.from(new Set([...saerWarnings, ...saerSecondaryWarnings])),
+        ...(saerSecondaryWarnings.length > 0
+          ? { secondaryWarnings: Array.from(new Set(saerSecondaryWarnings)) }
+          : {}),
         discountCanaryDrifted: saerCanaryDrifted,
         summaryCounts: {
           packages: workingPackages.length,
@@ -2912,7 +2954,7 @@ async function runSingleVendorCycle(params: {
       if (p1Warn.discountCanaryDrifted) upskyCanaryDrifted = true
     } catch (err: unknown) {
       const classified = recordFailureOnState(state, "upsky", err, nowMs)
-      saveState(paths, state)
+      persistState(paths, state, args.dryRun)
       const msg = err instanceof Error ? err.message : String(err)
       logger.log("error", "upsky.phase1_error", msg, {
         failureKind: classified.failureKind,
@@ -2962,7 +3004,7 @@ async function runSingleVendorCycle(params: {
       tickets: masterTickets.length,
       hotels: summaryCatalog?.hotels?.length ?? 0,
     }
-    saveState(paths, state)
+    persistState(paths, state, args.dryRun)
 
     const secondaryPlan = planUpskySecondaryWork({
       cursor: state.upskyCursor,
@@ -2986,7 +3028,7 @@ async function runSingleVendorCycle(params: {
       } catch (err: unknown) {
         phase2Failed = true
         phase2Failure = recordFailureOnState(state, "upsky", err, nowMs)
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         logger.log(
           "warn",
           "upsky.phase2_category_error",
@@ -3037,7 +3079,7 @@ async function runSingleVendorCycle(params: {
       } catch (err: unknown) {
         phase2Failed = true
         phase2Failure = recordFailureOnState(state, "upsky", err, nowMs)
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         logger.log(
           "warn",
           "upsky.phase2_hotels_error",
@@ -3071,7 +3113,7 @@ async function runSingleVendorCycle(params: {
         hotels: Array.from(mergedHotelsByRef.values()),
       }
     }
-    saveState(paths, state)
+    persistState(paths, state, args.dryRun)
 
     const enrichedTickets = mergeUpskyCategoryTickets(
       masterTickets,
@@ -3137,7 +3179,7 @@ async function runSingleVendorCycle(params: {
         sleepFn: params.sleepFn,
         onChunkCommitted: (nextHashes) => {
           state.vendors.upsky.itemHashes = nextHashes
-          saveState(paths, state)
+          persistState(paths, state, args.dryRun)
         },
       })
     } catch (err: unknown) {
@@ -3146,7 +3188,7 @@ async function runSingleVendorCycle(params: {
           state.vendors.upsky.needsRevalidation = true
         }
         state.vendors.upsky.lastFailureKind = "partial_chunk_failure"
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         const msg = err.message
         logger.log("error", "upsky.ingest_error", msg, {
           postsSent: err.postsSent,
@@ -3184,7 +3226,7 @@ async function runSingleVendorCycle(params: {
     state.vendors.upsky.consecutiveDropConfirmations =
       ingestion.nextConsecutiveDropConfirmations
     state.vendors.upsky.needsRevalidation = ingestion.needsRevalidation
-    saveState(paths, state)
+    persistState(paths, state, args.dryRun)
 
     return {
       deepCache,
@@ -3264,7 +3306,7 @@ async function runSingleVendorCycle(params: {
         } catch (err: unknown) {
           ticketsFailed = true
           skyFailure = recordFailureOnState(state, "skypass", err, nowMs)
-          saveState(paths, state)
+          persistState(paths, state, args.dryRun)
           const msg = err instanceof Error ? err.message : String(err)
           logger.log("error", "skypass.tickets_error", msg, {
             failureKind: skyFailure.failureKind,
@@ -3319,7 +3361,7 @@ async function runSingleVendorCycle(params: {
           } catch (err: unknown) {
             ticketsFailed = true
             skyFailure = recordFailureOnState(state, "skypass", err, nowMs)
-            saveState(paths, state)
+            persistState(paths, state, args.dryRun)
             const msg = err instanceof Error ? err.message : String(err)
             logger.log("warn", "skypass.probe_details_error", msg, {
               failureKind: skyFailure.failureKind,
@@ -3368,7 +3410,7 @@ async function runSingleVendorCycle(params: {
         } catch (err: unknown) {
           packagesFailed = true
           skyFailure = recordFailureOnState(state, "skypass", err, nowMs)
-          saveState(paths, state)
+          persistState(paths, state, args.dryRun)
           const msg = err instanceof Error ? err.message : String(err)
           logger.log("error", "skypass.umrah_error", msg, {
             failureKind: skyFailure.failureKind,
@@ -3417,7 +3459,7 @@ async function runSingleVendorCycle(params: {
         packagesFetchedOk = true
       } catch (err: unknown) {
         const classified = recordFailureOnState(state, "skypass", err, nowMs)
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         const msg = err instanceof Error ? err.message : String(err)
         logger.log("error", "skypass.phase1_error", msg, {
           failureKind: classified.failureKind,
@@ -3493,7 +3535,7 @@ async function runSingleVendorCycle(params: {
       tickets: skyTickets.length,
       hotels: preservedHotelCount,
     }
-    saveState(paths, state)
+    persistState(paths, state, args.dryRun)
 
     let skyIngestion: VendorDeltaIngestionResult
     try {
@@ -3545,7 +3587,7 @@ async function runSingleVendorCycle(params: {
         sleepFn: params.sleepFn,
         onChunkCommitted: (nextHashes) => {
           state.vendors.skypass.itemHashes = nextHashes
-          saveState(paths, state)
+          persistState(paths, state, args.dryRun)
         },
       })
     } catch (err: unknown) {
@@ -3554,7 +3596,7 @@ async function runSingleVendorCycle(params: {
           state.vendors.skypass.needsRevalidation = true
         }
         state.vendors.skypass.lastFailureKind = "partial_chunk_failure"
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         const msg = err.message
         logger.log("error", "skypass.ingest_error", msg, {
           postsSent: err.postsSent,
@@ -3592,7 +3634,7 @@ async function runSingleVendorCycle(params: {
     state.vendors.skypass.consecutiveDropConfirmations =
       skyIngestion.nextConsecutiveDropConfirmations
     state.vendors.skypass.needsRevalidation = skyIngestion.needsRevalidation
-    saveState(paths, state)
+    persistState(paths, state, args.dryRun)
 
     const partialEngineError = ticketsFailed || packagesFailed
     return {
@@ -3666,7 +3708,7 @@ async function runSingleVendorCycle(params: {
       if (p1Warn.discountCanaryDrifted) kptCanaryDrifted = true
     } catch (err: unknown) {
       const classified = recordFailureOnState(state, "kpt", err, nowMs)
-      saveState(paths, state)
+      persistState(paths, state, args.dryRun)
       const msg = err instanceof Error ? err.message : String(err)
       logger.log("error", "kpt.phase1_error", msg, {
         failureKind: classified.failureKind,
@@ -3716,7 +3758,7 @@ async function runSingleVendorCycle(params: {
       tickets: kptTickets.length,
       hotels: preservedHotelCount,
     }
-    saveState(paths, state)
+    persistState(paths, state, args.dryRun)
 
     let kptPhase2Failed = false
     let kptPhase2Failure: ClassifiedVendorFailure | null = null
@@ -3750,7 +3792,7 @@ async function runSingleVendorCycle(params: {
       } catch (err: unknown) {
         kptPhase2Failed = true
         kptPhase2Failure = recordFailureOnState(state, "kpt", err, nowMs)
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         logger.log(
           "warn",
           "kpt.phase2_catalog_error",
@@ -3815,7 +3857,7 @@ async function runSingleVendorCycle(params: {
         sleepFn: params.sleepFn,
         onChunkCommitted: (nextHashes) => {
           state.vendors.kpt.itemHashes = nextHashes
-          saveState(paths, state)
+          persistState(paths, state, args.dryRun)
         },
       })
     } catch (err: unknown) {
@@ -3824,7 +3866,7 @@ async function runSingleVendorCycle(params: {
           state.vendors.kpt.needsRevalidation = true
         }
         state.vendors.kpt.lastFailureKind = "partial_chunk_failure"
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         const msg = err.message
         logger.log("error", "kpt.ingest_error", msg, {
           postsSent: err.postsSent,
@@ -3876,7 +3918,7 @@ async function runSingleVendorCycle(params: {
         }
       }
     }
-    saveState(paths, state)
+    persistState(paths, state, args.dryRun)
 
     return {
       deepCache,
@@ -3937,7 +3979,7 @@ async function runSingleVendorCycle(params: {
       if (p1Warn.discountCanaryDrifted) summaryCanaryDrifted = true
     } catch (err: unknown) {
       const classified = recordFailureOnState(state, vendor, err, nowMs)
-      saveState(paths, state)
+      persistState(paths, state, args.dryRun)
       const msg = err instanceof Error ? err.message : String(err)
       logger.log("error", `${vendor}.phase1_error`, msg, {
         failureKind: classified.failureKind,
@@ -3992,7 +4034,7 @@ async function runSingleVendorCycle(params: {
       tickets: summaryTickets.length,
       hotels: preservedHotelCount,
     }
-    saveState(paths, state)
+    persistState(paths, state, args.dryRun)
 
     let vendorIngestion: VendorDeltaIngestionResult
     try {
@@ -4044,7 +4086,7 @@ async function runSingleVendorCycle(params: {
         sleepFn: params.sleepFn,
         onChunkCommitted: (nextHashes) => {
           state.vendors[vendor].itemHashes = nextHashes
-          saveState(paths, state)
+          persistState(paths, state, args.dryRun)
         },
       })
     } catch (err: unknown) {
@@ -4053,7 +4095,7 @@ async function runSingleVendorCycle(params: {
           state.vendors[vendor].needsRevalidation = true
         }
         state.vendors[vendor].lastFailureKind = "partial_chunk_failure"
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         const msg = err.message
         logger.log("error", `${vendor}.ingest_error`, msg, {
           postsSent: err.postsSent,
@@ -4091,7 +4133,7 @@ async function runSingleVendorCycle(params: {
     state.vendors[vendor].consecutiveDropConfirmations =
       vendorIngestion.nextConsecutiveDropConfirmations
     state.vendors[vendor].needsRevalidation = vendorIngestion.needsRevalidation
-    saveState(paths, state)
+    persistState(paths, state, args.dryRun)
 
     return {
       deepCache,
@@ -4139,7 +4181,7 @@ async function runSingleVendorCycle(params: {
       if (p1Warn.discountCanaryDrifted) tfcCanaryDrifted = true
     } catch (err: unknown) {
       const classified = recordFailureOnState(state, "tfc", err, nowMs)
-      saveState(paths, state)
+      persistState(paths, state, args.dryRun)
       const msg = err instanceof Error ? err.message : String(err)
       logger.log("error", "tfc.phase1_error", msg, {
         failureKind: classified.failureKind,
@@ -4189,7 +4231,7 @@ async function runSingleVendorCycle(params: {
       tickets: tfcTickets.length,
       hotels: preservedHotelCount,
     }
-    saveState(paths, state)
+    persistState(paths, state, args.dryRun)
 
     const tfcPlan = planTfcSecondaryWork({
       cursor: state.tfcCursor,
@@ -4208,7 +4250,7 @@ async function runSingleVendorCycle(params: {
       } catch (err: unknown) {
         tfcPhase2Failed = true
         tfcPhase2Failure = recordFailureOnState(state, "tfc", err, nowMs)
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         logger.log(
           "warn",
           "tfc.phase2_catalog_error",
@@ -4272,7 +4314,7 @@ async function runSingleVendorCycle(params: {
         sleepFn: params.sleepFn,
         onChunkCommitted: (nextHashes) => {
           state.vendors.tfc.itemHashes = nextHashes
-          saveState(paths, state)
+          persistState(paths, state, args.dryRun)
         },
       })
     } catch (err: unknown) {
@@ -4281,7 +4323,7 @@ async function runSingleVendorCycle(params: {
           state.vendors.tfc.needsRevalidation = true
         }
         state.vendors.tfc.lastFailureKind = "partial_chunk_failure"
-        saveState(paths, state)
+        persistState(paths, state, args.dryRun)
         const msg = err.message
         logger.log("error", "tfc.ingest_error", msg, {
           postsSent: err.postsSent,
@@ -4329,7 +4371,7 @@ async function runSingleVendorCycle(params: {
         hotels: tfcCatalog?.hotels?.length ?? preservedHotelCount,
       }
     }
-    saveState(paths, state)
+    persistState(paths, state, args.dryRun)
 
     return {
       deepCache,
@@ -4805,7 +4847,8 @@ export async function executeVendorSyncCommand(
     const dropBreakerRatio = liveSyncSettings?.dropBreakerRatio
     const dropBreakerConfirmations = liveSyncSettings?.dropBreakerConfirmations
     const shouldReportTelemetry =
-      deps.reportRunTelemetry ?? deps.syncUrlOverride === undefined
+      !args.dryRun &&
+      (deps.reportRunTelemetry ?? deps.syncUrlOverride === undefined)
     const triggerKind: VendorSyncRunTriggerKind = args.scheduled
       ? "scheduled"
       : args.command === "bootstrap"
@@ -5030,20 +5073,22 @@ export async function executeVendorSyncCommand(
       })
 
       // Update per-vendor run metadata and advance roundRobinCursor past this vendor
-      const vendorIdx = RUNNER_VENDOR_KEYS.indexOf(vendor)
-      if (!args.vendor && vendorIdx >= 0) {
-        state.roundRobinCursor = (vendorIdx + 1) % RUNNER_VENDOR_KEYS.length
+      if (!args.dryRun) {
+        const vendorIdx = RUNNER_VENDOR_KEYS.indexOf(vendor)
+        if (!args.vendor && vendorIdx >= 0) {
+          state.roundRobinCursor = (vendorIdx + 1) % RUNNER_VENDOR_KEYS.length
+        }
+        if (res.outcome.status !== "skipped_cooldown") {
+          state.vendors[vendor].lastRunAtIso = cycleDate.toISOString()
+        }
+        if (res.outcome.status === "synced") {
+          state.vendors[vendor].deferredUntilIso = null
+          state.vendors[vendor].lastFailureKind = res.outcome.discountCanaryDrifted
+            ? "discount_canary"
+            : null
+        }
+        persistState(paths, state, args.dryRun)
       }
-      if (res.outcome.status !== "skipped_cooldown") {
-        state.vendors[vendor].lastRunAtIso = cycleDate.toISOString()
-      }
-      if (res.outcome.status === "synced") {
-        state.vendors[vendor].deferredUntilIso = null
-        state.vendors[vendor].lastFailureKind = res.outcome.discountCanaryDrifted
-          ? "discount_canary"
-          : null
-      }
-      saveState(paths, state)
 
       if (shouldReportTelemetry) {
         const finishedMs = nowFn()
@@ -5312,13 +5357,15 @@ export async function executeVendorSyncCommand(
     }
 
     const finishedAtIso = new Date(nowFn()).toISOString()
-    state.lastRunSummary = {
-      startedAtIso,
-      finishedAtIso,
-      mode: args.command,
-      outcomes,
+    if (!args.dryRun) {
+      state.lastRunSummary = {
+        startedAtIso,
+        finishedAtIso,
+        mode: args.command,
+        outcomes,
+      }
+      persistState(paths, state, args.dryRun)
     }
-    saveState(paths, state)
 
     const allFailed =
       selectedVendors.length > 0 &&

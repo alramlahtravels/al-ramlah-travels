@@ -53,6 +53,10 @@ function escapeIlike(raw: string): string {
   return raw.replace(/[\\%_]/g, "\\$&")
 }
 
+function getServerNowMs(): number {
+  return Date.now()
+}
+
 function computeSlaOverdueCutoff(slaOverdueHours: number): Date {
   return new Date(Date.now() - slaOverdueHours * 60 * 60 * 1000)
 }
@@ -198,10 +202,17 @@ export default async function ApplicationsQueuePage({
         columns: { cityName: true, airportCode: true },
       },
       groupPackage: {
-        columns: { title: true },
+        columns: { title: true, packageMode: true },
       },
       groupTicket: {
-        columns: { ticketCode: true, sector: true },
+        columns: {
+          ticketCode: true,
+          sector: true,
+          mealIncluded: true,
+          isDirect: true,
+          stopsCount: true,
+          viaAirportCode: true,
+        },
       },
     },
   })
@@ -218,6 +229,7 @@ export default async function ApplicationsQueuePage({
     customerCity: app.customerCity,
     adults: app.adults,
     children: app.children,
+    childrenWithoutBed: app.childrenWithoutBed,
     infants: app.infants,
     totalPassportCount: app.totalPassportCount,
     bedAndSeatCount: app.bedAndSeatCount,
@@ -229,6 +241,9 @@ export default async function ApplicationsQueuePage({
     ksaArrivalDate: app.ksaArrivalDate,
     ksaDepartureDate: app.ksaDepartureDate,
     totalKsaDays: app.totalKsaDays,
+    citySequence: app.citySequence,
+    entryAirport: app.entryAirport,
+    exitAirport: app.exitAirport,
     calculatedVisaTotalPkr: app.calculatedVisaTotalPkr,
     agreedTotalPkr: app.agreedTotalPkr,
     amountPaidPkr: app.amountPaidPkr,
@@ -254,6 +269,7 @@ export default async function ApplicationsQueuePage({
     groupPackage: app.groupPackage
       ? {
           title: app.groupPackage.title,
+          packageMode: app.groupPackage.packageMode,
         }
       : null,
     groupTicket: app.groupTicket
@@ -262,6 +278,10 @@ export default async function ApplicationsQueuePage({
             ? app.groupTicket.ticketCode
             : maskPublicVendorCode(app.groupTicket.ticketCode),
           sector: app.groupTicket.sector,
+          mealIncluded: app.groupTicket.mealIncluded,
+          isDirect: app.groupTicket.isDirect,
+          stopsCount: app.groupTicket.stopsCount,
+          viaAirportCode: app.groupTicket.viaAirportCode,
         }
       : null,
   }))
@@ -340,7 +360,10 @@ export default async function ApplicationsQueuePage({
         </div>
       </div>
 
-      <ApplicationsKpiStrip data={kpiData} />
+      <ApplicationsKpiStrip
+        data={kpiData}
+        slaOverdueHours={slaOverdueHours}
+      />
 
       <ApplicationsFilters
         currentQuery={query}
@@ -351,7 +374,12 @@ export default async function ApplicationsQueuePage({
         countsByStatus={countsByStatus}
       />
 
-      <ApplicationsTable applications={tableRows} />
+      <ApplicationsTable
+        applications={tableRows}
+        isSuperAdmin={isSuperAdmin}
+        slaHours={slaOverdueHours}
+        nowMs={getServerNowMs()}
+      />
 
       {/* Pagination Footer */}
       <div className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between">

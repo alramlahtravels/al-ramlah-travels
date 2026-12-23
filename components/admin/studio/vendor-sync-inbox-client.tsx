@@ -97,7 +97,11 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
-import type { VendorAdapter } from "@/db/schema/suppliers"
+import type {
+  SeatFulfillmentMode,
+  SupplierTier,
+  VendorAdapter,
+} from "@/db/schema/suppliers"
 import {
   VENDOR_BY_ADAPTER,
   VENDOR_REGISTRY,
@@ -149,6 +153,10 @@ export interface SupplierStudioSummary {
   autoPublishNewItems?: boolean
   autoPublishPackages?: boolean
   autoPublishTickets?: boolean
+  supplierTier?: SupplierTier
+  seatFulfillmentMode?: SeatFulfillmentMode
+  requiresPortal2fa?: boolean
+  holdPolicySummary?: string | null
   isActive?: boolean
   liveFlightsCount: number
   totalFlightsCount: number
@@ -1531,14 +1539,14 @@ function QuarantinedItemsPanel({
                           : "Group Ticket"}
                       </Badge>
                     </TableCell>
-                    <TableCell className="px-3 py-2.5 align-top font-mono text-[11px] text-muted-foreground">
+                    <TableCell className="max-w-[220px] whitespace-normal break-words px-3 py-2.5 align-top font-mono text-[11px] text-muted-foreground">
                       {row.vendorExternalRef}
                     </TableCell>
-                    <TableCell className="px-3 py-2.5 align-top font-semibold text-foreground">
+                    <TableCell className="max-w-[260px] whitespace-normal break-words px-3 py-2.5 align-top font-semibold text-foreground">
                       {row.title}
                     </TableCell>
-                    <TableCell className="max-w-[340px] px-3 py-2.5 align-top">
-                      <div className="rounded-md border border-status-danger-border bg-status-danger-bg px-2 py-1 text-[11px] font-medium text-status-danger">
+                    <TableCell className="max-w-[340px] whitespace-normal break-words px-3 py-2.5 align-top">
+                      <div className="max-w-[340px] whitespace-normal break-words rounded-md border border-status-danger-border bg-status-danger-bg px-2 py-1 text-[11px] font-medium text-status-danger">
                         {row.quarantineReason}
                       </div>
                     </TableCell>
@@ -2011,6 +2019,44 @@ function SupplierMarkupCard({
   const supportsCommissionDeduction = supportsSupplierCommission(
     supplier.vendorAdapter
   )
+  const registryEntry =
+    supplier.vendorAdapter !== "manual"
+      ? VENDOR_BY_ADAPTER[supplier.vendorAdapter]
+      : undefined
+  const supplierTier = supplier.supplierTier ?? registryEntry?.supplierTier
+  const seatFulfillmentMode =
+    supplier.seatFulfillmentMode ?? registryEntry?.seatFulfillmentMode
+  const requiresPortal2fa =
+    supplier.requiresPortal2fa ?? registryEntry?.requiresPortal2fa ?? false
+  const holdPolicySummary =
+    supplier.holdPolicySummary !== undefined
+      ? supplier.holdPolicySummary
+      : (registryEntry?.holdPolicySummary ?? null)
+  const isSplitPublish = autoPublishPackages !== autoPublishTickets
+  const tierLabel =
+    supplierTier === "direct"
+      ? "Direct"
+      : supplierTier === "consolidator"
+        ? "Consolidator"
+        : supplierTier === "reseller"
+          ? "Reseller"
+          : null
+  const tierBadgeClass =
+    supplierTier === "direct"
+      ? "border-status-success-border bg-status-success-bg text-status-success"
+      : supplierTier === "consolidator"
+        ? "border-status-info-border bg-status-info-bg text-status-info"
+        : "border-border bg-secondary text-muted-foreground"
+  const fulfillmentLabel =
+    seatFulfillmentMode === "prepaid_unheld"
+      ? "Prepaid / Unheld"
+      : seatFulfillmentMode === "on_request"
+        ? "On-Request"
+        : null
+  const fulfillmentBadgeClass =
+    seatFulfillmentMode === "prepaid_unheld"
+      ? "border-status-warning-border bg-status-warning-bg text-status-warning"
+      : "border-status-info-border bg-status-info-bg text-status-info"
   const commissionAdapterLabel =
     supplier.vendorAdapter === "manual"
       ? supplier.name
@@ -2044,35 +2090,100 @@ function SupplierMarkupCard({
     >
       <div className="flex flex-col gap-4">
         {/* Card Header */}
-        <div className="flex items-start justify-between gap-2 border-b border-border/80 pb-3">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Badge className="bg-primary font-mono text-[11px] font-bold text-primary-foreground">
-                {supplier.codePrefix}
-              </Badge>
-              <Badge
-                variant="outline"
-                className="border-gold-border bg-accent/40 text-[11px] font-medium text-gold-text"
-              >
-                {ADAPTER_BADGE_LABELS[supplier.vendorAdapter]}
-              </Badge>
+        <div className="flex flex-col gap-2 border-b border-border/80 pb-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge className="bg-primary font-mono text-[11px] font-bold text-primary-foreground">
+                  {supplier.codePrefix}
+                </Badge>
+                <Badge
+                  variant="outline"
+                  className="border-gold-border bg-accent/40 text-[11px] font-medium text-gold-text"
+                >
+                  {ADAPTER_BADGE_LABELS[supplier.vendorAdapter]}
+                </Badge>
+              </div>
+              <h3 className="mt-2 truncate font-sans text-base font-bold text-foreground">
+                {supplier.name}
+              </h3>
             </div>
-            <h3 className="mt-2 truncate font-sans text-base font-bold text-foreground">
-              {supplier.name}
-            </h3>
+
+            <Badge
+              variant="outline"
+              className={cn(
+                "shrink-0 text-[11px] font-semibold",
+                isActive
+                  ? "border-status-success-border bg-status-success-bg text-status-success"
+                  : "border-status-warning-border bg-status-warning-bg text-status-warning"
+              )}
+            >
+              {isActive ? "Active" : "Paused"}
+            </Badge>
           </div>
 
-          <Badge
-            variant="outline"
-            className={cn(
-              "shrink-0 text-[11px] font-semibold",
-              isActive
-                ? "border-status-success-border bg-status-success-bg text-status-success"
-                : "border-status-warning-border bg-status-warning-bg text-status-warning"
-            )}
-          >
-            {isActive ? "Active" : "Paused"}
-          </Badge>
+          {(tierLabel ||
+            fulfillmentLabel ||
+            requiresPortal2fa ||
+            isSplitPublish ||
+            (!autoPublishPackages && !autoPublishTickets)) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {tierLabel && (
+                <Badge
+                  variant="outline"
+                  className={cn("h-5 px-1.5 text-[10px] font-semibold", tierBadgeClass)}
+                >
+                  {tierLabel}
+                </Badge>
+              )}
+              {fulfillmentLabel && (
+                <Badge
+                  variant="outline"
+                  title={holdPolicySummary ?? undefined}
+                  className={cn(
+                    "h-5 px-1.5 text-[10px] font-semibold",
+                    fulfillmentBadgeClass
+                  )}
+                >
+                  {fulfillmentLabel}
+                </Badge>
+              )}
+              {requiresPortal2fa && (
+                <Badge
+                  variant="outline"
+                  title={
+                    holdPolicySummary ??
+                    "Portal requires 2FA verification before issuing seats."
+                  }
+                  className="h-5 gap-1 border-status-warning-border bg-status-warning-bg px-1.5 text-[10px] font-semibold text-status-warning"
+                >
+                  <ShieldAlert className="size-2.5" aria-hidden="true" />
+                  <span>2FA</span>
+                </Badge>
+              )}
+              {isSplitPublish ? (
+                <Badge
+                  variant="outline"
+                  className="h-5 border-gold-border bg-accent/40 px-1.5 text-[10px] font-semibold text-gold-text"
+                >
+                  {`Packages: ${autoPublishPackages ? "Live" : "Staged"} · Tickets: ${autoPublishTickets ? "Live" : "Staged"}`}
+                </Badge>
+              ) : !autoPublishPackages && !autoPublishTickets ? (
+                <Badge
+                  variant="outline"
+                  className="h-5 border-status-warning-border bg-status-warning-bg px-1.5 text-[10px] font-semibold text-status-warning"
+                >
+                  Packages &amp; Tickets: Staged
+                </Badge>
+              ) : null}
+            </div>
+          )}
+
+          {holdPolicySummary && (
+            <p className="text-[11px] leading-snug text-muted-foreground">
+              {holdPolicySummary}
+            </p>
+          )}
         </div>
 
         {/* Sync Automation Flags (ADM-08) */}
@@ -2412,17 +2523,38 @@ export function VendorSyncInboxClient({
     )
     return suppliers.map((sup) => {
       const policy = policyById.get(sup.id)
-      if (!policy) return sup
+      const registryEntry =
+        sup.vendorAdapter !== "manual"
+          ? VENDOR_BY_ADAPTER[sup.vendorAdapter]
+          : undefined
       return {
         ...sup,
         autoPublishPackages:
           typeof sup.autoPublishPackages === "boolean"
             ? sup.autoPublishPackages
-            : policy.autoPublishPackages,
+            : policy
+              ? policy.autoPublishPackages
+              : sup.autoPublishNewItems !== false,
         autoPublishTickets:
           typeof sup.autoPublishTickets === "boolean"
             ? sup.autoPublishTickets
-            : policy.autoPublishTickets,
+            : policy
+              ? policy.autoPublishTickets
+              : sup.autoPublishNewItems !== false,
+        supplierTier: sup.supplierTier ?? registryEntry?.supplierTier,
+        seatFulfillmentMode:
+          sup.seatFulfillmentMode ??
+          policy?.seatFulfillmentMode ??
+          registryEntry?.seatFulfillmentMode,
+        requiresPortal2fa:
+          sup.requiresPortal2fa ??
+          policy?.requiresPortal2fa ??
+          registryEntry?.requiresPortal2fa ??
+          false,
+        holdPolicySummary:
+          sup.holdPolicySummary !== undefined
+            ? sup.holdPolicySummary
+            : (registryEntry?.holdPolicySummary ?? null),
       }
     })
   }, [suppliers, syncControlPlane?.suppliers])
@@ -2837,6 +2969,9 @@ export function VendorSyncInboxClient({
   }
 
   async function handlePublishAllStagedBatches() {
+    if (stagedSearch.trim().length > 0) {
+      return
+    }
     setBusyId("publish-all-staged")
     setBulkPublishProgress("Starting batch 1…")
     setNotice(null)
@@ -3124,6 +3259,7 @@ export function VendorSyncInboxClient({
   const totalStagedCount = isStagedServerBacked
     ? stagedMeta.totalCount
     : visibleStagedItems.length
+  const hasStagedSearch = stagedSearch.trim().length > 0
 
   return (
     <div className="flex flex-col gap-5">
@@ -3173,7 +3309,7 @@ export function VendorSyncInboxClient({
         />
       )}
 
-      {/* Supplier Cards Grid (responsive 5-vendor layout, active & paused) */}
+      {/* Supplier Cards Grid (balanced 7-vendor layout, active & paused) */}
       {localSuppliers.length === 0 ? (
         <Empty className="border border-dashed border-border bg-card p-10">
           <EmptyHeader>
@@ -3194,7 +3330,7 @@ export function VendorSyncInboxClient({
           </EmptyHeader>
         </Empty>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {localSuppliers.map((supplier) => (
             <SupplierMarkupCard
               key={supplier.id}
@@ -3288,31 +3424,49 @@ export function VendorSyncInboxClient({
               (selectedIds.length > 0 || totalStagedCount > 0) && (
                 <div className="flex flex-wrap items-center gap-2">
                   {totalStagedCount > 0 && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={Boolean(busyId) || isFetchingStaged}
-                      onClick={() => void handlePublishAllStagedBatches()}
-                      className="h-8 cursor-pointer gap-1.5 border-gold-border bg-accent/25 text-xs font-semibold text-foreground hover:bg-accent/50 active:scale-[0.99] disabled:opacity-50"
+                    <span
+                      title={
+                        hasStagedSearch
+                          ? "Clear search filter to publish all staged"
+                          : undefined
+                      }
+                      className="inline-flex"
                     >
-                      {busyId === "publish-all-staged" ? (
-                        <Loader2
-                          className="size-3.5 animate-spin text-gold-text motion-reduce:animate-none"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Upload
-                          className="size-3.5 text-gold-text"
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span>
-                        {bulkPublishProgress
-                          ? bulkPublishProgress
-                          : `Publish All Staged (${totalStagedCount.toLocaleString("en-PK")})`}
-                      </span>
-                    </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          Boolean(busyId) || isFetchingStaged || hasStagedSearch
+                        }
+                        title={
+                          hasStagedSearch
+                            ? "Clear search filter to publish all staged"
+                            : undefined
+                        }
+                        onClick={() => void handlePublishAllStagedBatches()}
+                        className="h-8 cursor-pointer gap-1.5 border-gold-border bg-accent/25 text-xs font-semibold text-foreground hover:bg-accent/50 active:scale-[0.99] disabled:opacity-50"
+                      >
+                        {busyId === "publish-all-staged" ? (
+                          <Loader2
+                            className="size-3.5 animate-spin text-gold-text motion-reduce:animate-none"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Upload
+                            className="size-3.5 text-gold-text"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>
+                          {bulkPublishProgress
+                            ? bulkPublishProgress
+                            : hasStagedSearch
+                              ? "Publish All Staged (clear search)"
+                              : `Publish All Staged (${totalStagedCount.toLocaleString("en-PK")})`}
+                        </span>
+                      </Button>
+                    </span>
                   )}
                   {selectedIds.length > 0 && (
                     <>
@@ -3878,9 +4032,13 @@ export function VendorSyncInboxClient({
                 ).
               </li>
               <li>
-                2. Newly discovered items auto-publish live when{" "}
+                2. Newly discovered items auto-publish live per vertical when{" "}
                 <code className="font-mono text-foreground">
-                  autoPublishNewItems
+                  autoPublishPackages
+                </code>{" "}
+                or{" "}
+                <code className="font-mono text-foreground">
+                  autoPublishTickets
                 </code>{" "}
                 is enabled on a supplier, or land in the Staged Review Queue
                 when paused. Existing published packages and tickets refresh

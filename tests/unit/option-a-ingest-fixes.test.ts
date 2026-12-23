@@ -27,6 +27,7 @@ function extractWhereParams(expr: unknown): unknown[] {
 
 interface MockSyncRow {
   id: string
+  supplierId?: string
   itemKind: "umrah_package" | "group_ticket"
   vendorExternalRef: string
   flightGroupKey: string | null
@@ -87,11 +88,14 @@ function makeSupplierRow(
 
 function buildMockTx(params: {
   supplier: typeof schema.suppliers.$inferSelect
+  otherSuppliers?: Array<typeof schema.suppliers.$inferSelect>
   syncItems?: MockSyncRow[]
   groupPackages?: Array<Record<string, unknown>>
   groupDepartures?: Array<Record<string, unknown>>
   groupTickets?: Array<Record<string, unknown>>
 }) {
+  const allSuppliers = [params.supplier, ...(params.otherSuppliers ?? [])]
+  const allSupplierIds = new Set(allSuppliers.map((s) => s.id))
   const syncItems = params.syncItems ?? []
   const groupPackages = params.groupPackages ?? []
   const groupDepartures = params.groupDepartures ?? []
@@ -115,21 +119,82 @@ function buildMockTx(params: {
     whereParams: unknown[]
   }> = []
   const insertedPackages: Array<Record<string, unknown>> = []
+  const insertedTickets: Array<Record<string, unknown>> = []
   const executedSql: string[] = []
 
-  const makeSelectChain = (rows: unknown[]) => {
+  const makeSelectChain = (rows: unknown[], table: unknown) => {
     let filtered = rows
     const chain = {
       where: (expr: unknown) => {
-        // Respect inArray(vendorSyncItems.id, ids) when hydrating payloadJson
         const p = extractWhereParams(expr)
-        if (
-          rows === syncItems &&
-          p.length > 0 &&
-          p.every((v) => typeof v === "string" && v.startsWith("vsi-"))
+        if (table === schema.suppliers && p.length > 0) {
+          filtered = allSuppliers.filter(
+            (s) =>
+              p.includes(s.vendorAdapter) ||
+              p.includes(s.slug) ||
+              p.includes(s.id)
+          )
+        } else if (table === schema.vendorSyncItems && p.length > 0) {
+          if (
+            p.every((v) => typeof v === "string" && v.startsWith("vsi-"))
+          ) {
+            const idSet = new Set(p as string[])
+            filtered = syncItems.filter((r) => idSet.has(r.id))
+          } else {
+            const supParams = p.filter(
+              (v): v is string =>
+                typeof v === "string" && allSupplierIds.has(v)
+            )
+            if (supParams.length > 0) {
+              const supSet = new Set(supParams)
+              filtered = filtered.filter((raw) => {
+                const row = raw as MockSyncRow
+                return row.supplierId === undefined || supSet.has(row.supplierId)
+              })
+            }
+            if (p.includes("group_ticket") && !p.includes("umrah_package")) {
+              filtered = filtered.filter(
+                (raw) => (raw as MockSyncRow).itemKind === "group_ticket"
+              )
+            } else if (
+              p.includes("umrah_package") &&
+              !p.includes("group_ticket")
+            ) {
+              filtered = filtered.filter(
+                (raw) => (raw as MockSyncRow).itemKind === "umrah_package"
+              )
+            }
+          }
+        } else if (
+          (table === schema.groupPackages || table === schema.groupTickets) &&
+          p.length > 0
         ) {
-          const idSet = new Set(p as string[])
-          filtered = syncItems.filter((r) => idSet.has(r.id))
+          const supParams = p.filter(
+            (v): v is string => typeof v === "string" && allSupplierIds.has(v)
+          )
+          if (supParams.length > 0) {
+            const supSet = new Set(supParams)
+            filtered = filtered.filter((raw) => {
+              const rec = raw as Record<string, unknown>
+              return (
+                typeof rec.supplierId !== "string" || supSet.has(rec.supplierId)
+              )
+            })
+          }
+          const knownIds = new Set(
+            rows
+              .map((r) => (r as Record<string, unknown>).id)
+              .filter((id): id is string => typeof id === "string")
+          )
+          const idParams = p.filter(
+            (v): v is string => typeof v === "string" && knownIds.has(v)
+          )
+          if (idParams.length > 0) {
+            const idSet = new Set(idParams)
+            filtered = filtered.filter((raw) =>
+              idSet.has(String((raw as Record<string, unknown>).id ?? ""))
+            )
+          }
         }
         return chain
       },
@@ -154,47 +219,53 @@ function buildMockTx(params: {
     select: () => ({
       from: (table: unknown) => {
         if (table === schema.suppliers) {
-          return makeSelectChain([params.supplier])
+          return makeSelectChain(allSuppliers, table)
         }
         if (table === schema.vendorSyncItems) {
-          return makeSelectChain(syncItems)
+          return makeSelectChain(syncItems, table)
         }
         if (table === schema.groupPackages) {
-          return makeSelectChain(groupPackages)
+          return makeSelectChain(groupPackages, table)
         }
         if (table === schema.groupDepartures) {
-          return makeSelectChain(groupDepartures)
+          return makeSelectChain(groupDepartures, table)
         }
         if (table === schema.groupTickets) {
-          return makeSelectChain(groupTickets)
+          return makeSelectChain(groupTickets, table)
         }
         if (table === schema.departureCities) {
-          return makeSelectChain([
-            {
-              id: "city-lhe-1",
-              cityName: "Lahore",
-              airportCode: "LHE",
-              airportName: "Allama Iqbal International Airport",
-              isActive: true,
-              sortOrder: 1,
-            },
-          ])
+          return makeSelectChain(
+            [
+              {
+                id: "city-lhe-1",
+                cityName: "Lahore",
+                airportCode: "LHE",
+                airportName: "Allama Iqbal International Airport",
+                isActive: true,
+                sortOrder: 1,
+              },
+            ],
+            table
+          )
         }
         if (table === schema.airlines) {
-          return makeSelectChain([
-            {
-              id: "air-sv-1",
-              name: "Saudia",
-              iataCode: "SV",
-              logoUrl: null,
-              isDirectAvailable: true,
-              isConnectingAvailable: false,
-              isActive: true,
-              sortOrder: 1,
-            },
-          ])
+          return makeSelectChain(
+            [
+              {
+                id: "air-sv-1",
+                name: "Saudia",
+                iataCode: "SV",
+                logoUrl: null,
+                isDirectAvailable: true,
+                isConnectingAvailable: false,
+                isActive: true,
+                sortOrder: 1,
+              },
+            ],
+            table
+          )
         }
-        return makeSelectChain([])
+        return makeSelectChain([], table)
       },
     }),
     insert: (table: unknown) => ({
@@ -206,12 +277,22 @@ function buildMockTx(params: {
           syncUpserts.push(...rows)
         } else if (table === schema.groupPackages) {
           insertedPackages.push(...rows)
+        } else if (table === schema.groupTickets) {
+          insertedTickets.push(...rows)
         }
         return {
           onConflictDoNothing: async () => [],
           onConflictDoUpdate: async () => [],
           returning: async () =>
-            table === schema.suppliers ? [params.supplier] : rows,
+            table === schema.suppliers
+              ? [params.supplier]
+              : rows.map((row, idx) => ({
+                  id:
+                    typeof row.id === "string"
+                      ? row.id
+                      : `ins-${idx + 1}`,
+                  ...row,
+                })),
           then: (resolve: (val: unknown[]) => void) => resolve([]),
         }
       },
@@ -246,6 +327,7 @@ function buildMockTx(params: {
     departureUpdates,
     ticketUpdates,
     insertedPackages,
+    insertedTickets,
     executedSql,
   }
 }
@@ -848,5 +930,408 @@ describe("Option A Ingest & Reconciliation Fixes (Audit #315 MAJOR-1 & MAJOR-3)"
     expect(mockOverlap.insertedPackages).toHaveLength(0)
     expect(mockOverlap.syncUpserts).toHaveLength(1)
     expect(mockOverlap.syncUpserts[0]?.status).toBe("quarantined")
+  })
+
+  it("auto-triggers supersedeResoldGroupTicketsTx on SkyPass ticket ingest, flipping SAER Portal #2 & TFC tickets to backup_standby while keeping SAER Umrah packages live", async () => {
+    const skypassSupplier = makeSupplierRow({
+      id: "sup-skypass-auto-1",
+      name: "SkyPass Travels",
+      slug: "skypass",
+      codePrefix: "SKY",
+      vendorAdapter: "skypass_mcp",
+      supplierTier: "direct",
+      priorityRank: 16,
+      autoPublishPackages: false,
+      autoPublishTickets: true,
+      isActive: true,
+    })
+    const saerSupplier = makeSupplierRow({
+      id: "sup-saer-auto-1",
+      name: "SAER.PK",
+      slug: "saer",
+      codePrefix: "SAR",
+      vendorAdapter: "saer_mcp",
+      supplierTier: "consolidator",
+      priorityRank: 35,
+      isActive: true,
+    })
+    const tfcSupplier = makeSupplierRow({
+      id: "sup-tfc-auto-1",
+      name: "The Flight Centre (TFC Tours)",
+      slug: "tfctours",
+      codePrefix: "TFC",
+      vendorAdapter: "tfc_mcp",
+      supplierTier: "reseller",
+      priorityRank: 50,
+      isActive: true,
+    })
+
+    const mock = buildMockTx({
+      supplier: skypassSupplier,
+      otherSuppliers: [saerSupplier, tfcSupplier],
+      syncItems: [
+        {
+          id: "vsi-saer-p2-tkt",
+          supplierId: saerSupplier.id,
+          itemKind: "group_ticket",
+          vendorExternalRef: "saer:tkt:p2-001",
+          flightGroupKey: "SV-739-LHE",
+          upstreamSource: "portal_6a47f3cfcb7e30814815e0c8",
+          status: "published",
+          publishedPackageId: null,
+          publishedDepartureId: null,
+          publishedTicketId: "gt-saer-p2-1",
+          payloadJson: null,
+        },
+        {
+          id: "vsi-saer-p2-pkg",
+          supplierId: saerSupplier.id,
+          itemKind: "umrah_package",
+          vendorExternalRef: "saer:pkg:p2-001",
+          flightGroupKey: "SV-739-LHE",
+          upstreamSource: "portal_6a47f3cfcb7e30814815e0c8",
+          status: "published",
+          publishedPackageId: "gp-saer-p2-1",
+          publishedDepartureId: "dep-saer-p2-1",
+          publishedTicketId: null,
+          payloadJson: null,
+        },
+        {
+          id: "vsi-saer-own-tkt",
+          supplierId: saerSupplier.id,
+          itemKind: "group_ticket",
+          vendorExternalRef: "saer:tkt:own-001",
+          flightGroupKey: "SV-741-LHE",
+          upstreamSource: "portal_saer_unrelated",
+          status: "published",
+          publishedPackageId: null,
+          publishedDepartureId: null,
+          publishedTicketId: "gt-saer-own-1",
+          payloadJson: null,
+        },
+        {
+          id: "vsi-tfc-sky-tkt",
+          supplierId: tfcSupplier.id,
+          itemKind: "group_ticket",
+          vendorExternalRef: "tfc:tkt:sky-001",
+          flightGroupKey: "SV-739-LHE",
+          upstreamSource: "skypass",
+          status: "published",
+          publishedPackageId: null,
+          publishedDepartureId: null,
+          publishedTicketId: "gt-tfc-sky-1",
+          payloadJson: null,
+        },
+      ],
+      groupTickets: [
+        {
+          id: "gt-saer-p2-1",
+          supplierId: saerSupplier.id,
+          visibilityMode: "live",
+        },
+        {
+          id: "gt-saer-own-1",
+          supplierId: saerSupplier.id,
+          visibilityMode: "live",
+        },
+        {
+          id: "gt-tfc-sky-1",
+          supplierId: tfcSupplier.id,
+          visibilityMode: "live",
+        },
+      ],
+      groupPackages: [
+        {
+          id: "gp-saer-p2-1",
+          supplierId: saerSupplier.id,
+          isCuratedInStudio: false,
+          multiHotelOptions: [],
+          visibilityMode: "live",
+        },
+      ],
+    })
+
+    const payload: AlRamlahVendorSyncPayloadV2 = {
+      schemaVersion: "al-ramlah-vendor-sync/v2.1",
+      vendor: "skypass",
+      exportedAtIso: "2026-12-23T11:00:00Z",
+      packages: [],
+      tickets: [
+        {
+          vendorExternalRef: "skypass:tkt:lhe-jed-001",
+          upstreamSource: null,
+          category: "umrah",
+          isRoundTrip: true,
+          originCode: "LHE",
+          destinationCode: "JED",
+          sector: "LHE-JED-LHE",
+          airlineName: "Saudia",
+          airlineIataCode: "SV",
+          outboundFlightNumber: "SV-739",
+          outboundDate: "2027-04-10",
+          outboundTime: "04:00",
+          returnFlightNumber: "SV-738",
+          returnDate: "2027-04-23",
+          returnTime: "15:00",
+          baggage: "46 KG",
+          mealIncluded: true,
+          seatsAvailable: 14,
+          trueNetPkr: {
+            adult: 158_000,
+            child: 148_000,
+            infant: 42_000,
+          },
+        },
+      ],
+    }
+
+    const summary = await ingestVendorSyncPayloadTx(mock.tx, payload, {
+      todayPktIso: "2026-12-23",
+    })
+
+    expect(summary.autoPublishedTickets).toBe(1)
+    expect(summary.autoPublishedPackages).toBe(0)
+    expect(mock.insertedTickets).toHaveLength(1)
+    expect(mock.insertedTickets[0]?.visibilityMode).toBe("live")
+
+    // SAER Portal #2 & TFC SkyPass resold tickets flip automatically to backup_standby
+    const standbyTicketUpdates = mock.ticketUpdates.filter(
+      (u) => u.patch.visibilityMode === "backup_standby"
+    )
+    expect(standbyTicketUpdates).toHaveLength(1)
+    expect(standbyTicketUpdates[0]?.whereParams).toEqual([
+      "gt-saer-p2-1",
+      "gt-tfc-sky-1",
+    ])
+    expect(standbyTicketUpdates[0]?.whereParams).not.toContain("gt-saer-own-1")
+
+    // SAER Portal #2 Umrah packages MUST stay live (zero groupPackages updates)
+    expect(mock.packageUpdates).toHaveLength(0)
+    // Single unified inventory revision bump for the whole transaction
+    expect(mockBumpRevision).toHaveBeenCalledTimes(1)
+  })
+
+  it("auto-triggers scoped supersedeResoldUmrahPackagesTx on direct originator package publish ONLY for tfc_mcp, never touching saer_mcp packages", async () => {
+    const upskySupplier = makeSupplierRow({
+      id: "sup-upsky-auto-2",
+      name: "UpSky Travels",
+      slug: "upsky",
+      codePrefix: "UPK",
+      vendorAdapter: "upsky_mcp",
+      supplierTier: "direct",
+      priorityRank: 10,
+      autoPublishPackages: true,
+      autoPublishTickets: true,
+      isActive: true,
+    })
+    const saerSupplier = makeSupplierRow({
+      id: "sup-saer-auto-2",
+      name: "SAER.PK",
+      slug: "saer",
+      codePrefix: "SAR",
+      vendorAdapter: "saer_mcp",
+      supplierTier: "consolidator",
+      priorityRank: 35,
+      isActive: true,
+    })
+    const tfcSupplier = makeSupplierRow({
+      id: "sup-tfc-auto-2",
+      name: "The Flight Centre (TFC Tours)",
+      slug: "tfctours",
+      codePrefix: "TFC",
+      vendorAdapter: "tfc_mcp",
+      supplierTier: "reseller",
+      priorityRank: 50,
+      isActive: true,
+    })
+
+    const mock = buildMockTx({
+      supplier: upskySupplier,
+      otherSuppliers: [saerSupplier, tfcSupplier],
+      syncItems: [
+        {
+          id: "vsi-saer-p1-pkg",
+          supplierId: saerSupplier.id,
+          itemKind: "umrah_package",
+          vendorExternalRef: "saer:pkg:p1-upsky",
+          flightGroupKey: "SV-739-P1",
+          upstreamSource: "portal_6a47f347cb7e30814815e0c6",
+          status: "published",
+          publishedPackageId: "gp-saer-p1-1",
+          publishedDepartureId: "dep-saer-p1-1",
+          publishedTicketId: null,
+          payloadJson: null,
+        },
+        {
+          id: "vsi-tfc-upsky-pkg",
+          supplierId: tfcSupplier.id,
+          itemKind: "umrah_package",
+          vendorExternalRef: "tfc:pkg:upsky-001",
+          flightGroupKey: "SV-739-P1",
+          upstreamSource: "upsky",
+          status: "published",
+          publishedPackageId: "gp-tfc-upsky-1",
+          publishedDepartureId: "dep-tfc-upsky-1",
+          publishedTicketId: null,
+          payloadJson: null,
+        },
+        {
+          id: "vsi-saer-p1-tkt",
+          supplierId: saerSupplier.id,
+          itemKind: "group_ticket",
+          vendorExternalRef: "saer:tkt:p1-upsky",
+          flightGroupKey: "SV-739-P1",
+          upstreamSource: "portal_6a47f347cb7e30814815e0c6",
+          status: "published",
+          publishedPackageId: null,
+          publishedDepartureId: null,
+          publishedTicketId: "gt-saer-p1-1",
+          payloadJson: null,
+        },
+      ],
+      groupPackages: [
+        {
+          id: "gp-saer-p1-1",
+          supplierId: saerSupplier.id,
+          isCuratedInStudio: false,
+          multiHotelOptions: [],
+          visibilityMode: "live",
+        },
+        {
+          id: "gp-tfc-upsky-1",
+          supplierId: tfcSupplier.id,
+          isCuratedInStudio: false,
+          multiHotelOptions: [],
+          visibilityMode: "live",
+        },
+      ],
+      groupTickets: [
+        {
+          id: "gt-saer-p1-1",
+          supplierId: saerSupplier.id,
+          visibilityMode: "live",
+        },
+      ],
+    })
+
+    const payload: AlRamlahVendorSyncPayloadV2 = {
+      schemaVersion: "al-ramlah-vendor-sync/v2.1",
+      vendor: "upsky",
+      exportedAtIso: "2026-12-23T11:30:00Z",
+      packages: [
+        {
+          vendorExternalRef: "upsky:pkg:lhe-jed-001",
+          flightGroupKey: "SV-739-UPK",
+          packageMode: "with_flight",
+          title: "14D UpSky Saudia Umrah",
+          durationDays: 14,
+          makkahNights: 7,
+          madinahNights: 6,
+          gatewayCode: "LHE",
+          arrivalAirportCode: "JED",
+          returnAirportCode: "MED",
+          sectorSummary: "LHE-JED / MED-LHE",
+          airlineName: "Saudia",
+          airlineIataCode: "SV",
+          outboundFlight: {
+            flightNumber: "SV-739",
+            departureDate: "2027-04-10",
+            departureTime: "04:00",
+            arrivalTime: "08:00",
+            arrivesNextDay: false,
+            baggage: "46 KG",
+            baggageKg: 46,
+            mealIncluded: true,
+            isDirect: true,
+          },
+          returnFlight: {
+            flightNumber: "SV-738",
+            departureDate: "2027-04-23",
+            departureTime: "14:00",
+            arrivalTime: "21:00",
+            arrivesNextDay: false,
+            baggage: "46 KG",
+            baggageKg: 46,
+          },
+          seatsAvailable: 12,
+          makkahHotel: {
+            name: "Al Kiswah Towers",
+            stars: 4,
+            distanceMeters: 750,
+            isShuttle: true,
+            road: null,
+          },
+          madinahHotel: {
+            name: "Saja Al Madinah",
+            stars: 4,
+            distanceMeters: 280,
+            isShuttle: false,
+            road: null,
+          },
+          includesVisa: true,
+          includesTransport: true,
+          includesZiyarat: true,
+          trueNetPkr: {
+            sharing: 230_000,
+            quint: 240_000,
+            quad: 250_000,
+            triple: 270_000,
+            double: 300_000,
+            childWithoutBed: 120_000,
+            infant: 55_000,
+          },
+        },
+      ],
+      tickets: [
+        {
+          vendorExternalRef: "upsky:tkt:lhe-jed-001",
+          upstreamSource: null,
+          category: "umrah",
+          isRoundTrip: true,
+          originCode: "LHE",
+          destinationCode: "JED",
+          sector: "LHE-JED-LHE",
+          airlineName: "Saudia",
+          airlineIataCode: "SV",
+          outboundFlightNumber: "SV-739",
+          outboundDate: "2027-04-10",
+          outboundTime: "04:00",
+          returnFlightNumber: "SV-738",
+          returnDate: "2027-04-23",
+          returnTime: "15:00",
+          baggage: "46 KG",
+          mealIncluded: true,
+          seatsAvailable: 12,
+          trueNetPkr: {
+            adult: 155_000,
+            child: 145_000,
+            infant: 40_000,
+          },
+        },
+      ],
+    }
+
+    const summary = await ingestVendorSyncPayloadTx(mock.tx, payload, {
+      todayPktIso: "2026-12-23",
+    })
+
+    expect(summary.autoPublishedPackages).toBe(1)
+    expect(summary.autoPublishedTickets).toBe(1)
+
+    // Only TFC's resold package flips to backup_standby; SAER's Umrah package stays live!
+    const standbyPkgUpdates = mock.packageUpdates.filter(
+      (u) => u.patch.visibilityMode === "backup_standby"
+    )
+    expect(standbyPkgUpdates).toHaveLength(1)
+    expect(standbyPkgUpdates[0]?.whereParams).toContain("gp-tfc-upsky-1")
+    expect(standbyPkgUpdates[0]?.whereParams).not.toContain("gp-saer-p1-1")
+
+    // SAER Portal #1 ticket flips to backup_standby
+    const standbyTktUpdates = mock.ticketUpdates.filter(
+      (u) => u.patch.visibilityMode === "backup_standby"
+    )
+    expect(standbyTktUpdates).toHaveLength(1)
+    expect(standbyTktUpdates[0]?.whereParams).toEqual(["gt-saer-p1-1"])
+    expect(mockBumpRevision).toHaveBeenCalledTimes(1)
   })
 })

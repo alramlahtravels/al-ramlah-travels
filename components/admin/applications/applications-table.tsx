@@ -46,6 +46,7 @@ export interface ApplicationRowItem {
   customerCity: string
   adults: number
   children: number
+  childrenWithoutBed?: number
   infants: number
   totalPassportCount: number
   bedAndSeatCount: number
@@ -57,6 +58,15 @@ export interface ApplicationRowItem {
   ksaArrivalDate: string | null
   ksaDepartureDate: string | null
   totalKsaDays: number | null
+  citySequence?: string | null
+  entryAirport?: string | null
+  exitAirport?: string | null
+  preferredArrivalDate?: string | null
+  ownFlightDetails?: string | null
+  isDirectFlight?: boolean | null
+  flightStopsCount?: number | null
+  viaAirportCode?: string | null
+  ticketMealIncluded?: boolean | null
   calculatedVisaTotalPkr: number | null
   agreedTotalPkr?: number
   amountPaidPkr?: number
@@ -74,11 +84,26 @@ export interface ApplicationRowItem {
   } | null
   groupPackage?: {
     title: string
+    packageMode?: "with_flight" | "land_only"
   } | null
   groupTicket?: {
     ticketCode: string
     sector: string
+    mealIncluded?: boolean | null
+    isDirect?: boolean | null
+    stopsCount?: number | null
+    viaAirportCode?: string | null
   } | null
+  bookedHotelsSummary?: string | null
+  bookedRoomType?: string | null
+  supplierName?: string | null
+  vendorAdapter?: string | null
+  fulfillmentMode?: "held_allotment" | "prepaid_unheld" | "on_request" | null
+  bankSettlementReady?: boolean | null
+  holdPolicySummary?: string | null
+  requiresPortal2fa?: boolean | null
+  hasSupplierPnr?: boolean
+  voucherHeldForSupplierPnr?: boolean
 }
 
 const applicationColumnHelper =
@@ -94,9 +119,13 @@ function resolveAppTotalPkr(app: ApplicationRowItem): number {
 export function ApplicationsTable({
   applications,
   isSuperAdmin = false,
+  slaHours,
+  nowMs,
 }: {
   applications: ApplicationRowItem[]
   isSuperAdmin?: boolean
+  slaHours?: number
+  nowMs?: number
 }) {
   const [quickViewApp, setQuickViewApp] =
     React.useState<ApplicationRowItem | null>(null)
@@ -276,9 +305,38 @@ export function ApplicationsTable({
                 )}
                 <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <Users className="size-3" aria-hidden="true" />
-                  <span>
-                    {app.totalPassportCount} Pax ({app.bedAndSeatCount} Beds
-                    {app.infants > 0 ? `, ${app.infants} Inf` : ""})
+                  <span className="tabular-nums">
+                    {app.includeHotels && app.source !== "group_ticket" ? (
+                      <>
+                        {app.totalPassportCount} Pax (
+                        {Math.max(
+                          0,
+                          app.bedAndSeatCount -
+                            Math.min(app.children, app.childrenWithoutBed ?? 0)
+                        )}{" "}
+                        {Math.max(
+                          0,
+                          app.bedAndSeatCount -
+                            Math.min(app.children, app.childrenWithoutBed ?? 0)
+                        ) === 1
+                          ? "Bed"
+                          : "Beds"}
+                        {app.infants > 0 ? `, ${app.infants} Inf` : ""})
+                      </>
+                    ) : app.source === "group_ticket" ||
+                      app.includeFlights ||
+                      app.includeTransport ? (
+                      <>
+                        {app.totalPassportCount} Pax ({app.bedAndSeatCount}{" "}
+                        {app.bedAndSeatCount === 1 ? "Seat" : "Seats"}
+                        {app.infants > 0 ? `, ${app.infants} Inf` : ""})
+                      </>
+                    ) : (
+                      <>
+                        {app.totalPassportCount} Pax
+                        {app.infants > 0 ? ` (${app.infants} Inf)` : ""}
+                      </>
+                    )}
                   </span>
                 </div>
               </div>
@@ -342,6 +400,8 @@ export function ApplicationsTable({
             <StatusBadge
               status={app.status}
               createdAt={app.createdAt}
+              slaOverdueHours={slaHours}
+              nowMs={nowMs}
               showSlaWarning={true}
             />
           )
@@ -441,7 +501,7 @@ export function ApplicationsTable({
         },
       }),
     ],
-    []
+    [slaHours, nowMs]
   )
 
   return (
@@ -463,6 +523,8 @@ export function ApplicationsTable({
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setQuickViewApp(null)
         }}
+        slaHours={slaHours}
+        nowMs={nowMs}
         isSuperAdmin={isSuperAdmin}
       />
     </>

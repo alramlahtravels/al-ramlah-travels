@@ -260,6 +260,9 @@ export default async function AdminSettingsPage({
     vendorSyncGlobalEnabled: syncControlPlane?.settings.globalEnabled,
     vendorSyncAlertCount: syncControlPlane?.activeAlerts.length,
     vendorSyncLatestRunAt: syncControlPlane?.recentRuns[0]?.startedAt ?? null,
+    vendorSyncWindowStartPkt: syncControlPlane?.settings.windowStartPkt,
+    vendorSyncWindowEndPkt: syncControlPlane?.settings.windowEndPkt,
+    vendorSyncCadenceMinutes: syncControlPlane?.settings.cadenceMinutes,
   })
 
   const safeAgencySettings: AgencySettingsData | null = settings

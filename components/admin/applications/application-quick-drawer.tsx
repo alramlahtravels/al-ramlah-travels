@@ -21,7 +21,13 @@ import {
   X,
 } from "lucide-react"
 
-import { StatusBadge, TabularPrice } from "@/components/layout/status-badge"
+import {
+  DEFAULT_SLA_OVERDUE_HOURS,
+  StatusBadge,
+  TabularPrice,
+  isCreatedOverdue,
+  useAdminSlaOverdueHours,
+} from "@/components/layout/status-badge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -121,6 +127,7 @@ export interface PassengerManifestBreakdown {
   totalPassports: number
   hotelBeds: number
   flightOrCoachSeats: number
+  hasHotelBeds: boolean
   isLandOnly: boolean
   isTicketBooking: boolean
 }
@@ -134,6 +141,7 @@ export function computePassengerManifestBreakdown(input: {
   bedAndSeatCount?: number | null
   source?: string | null
   includeFlights?: boolean | null
+  includeHotels?: boolean | null
   packageMode?: string | null
 }): PassengerManifestBreakdown {
   const adults = Math.max(0, Math.floor(input.adults))
@@ -145,10 +153,12 @@ export function computePassengerManifestBreakdown(input: {
   const childrenWithBed = Math.max(0, childrenTotal - childrenWithoutBed)
   const infants = Math.max(0, Math.floor(input.infants))
   const isTicketBooking = input.source === "group_ticket"
+  const hasHotelBeds = !isTicketBooking && input.includeHotels !== false
   const isLandOnly =
     !isTicketBooking &&
-    (input.packageMode === "land_only" || input.includeFlights === false)
-  const hotelBeds = isTicketBooking ? 0 : adults + childrenWithBed
+    (input.packageMode === "land_only" ||
+      (input.includeFlights === false && hasHotelBeds))
+  const hotelBeds = hasHotelBeds ? adults + childrenWithBed : 0
   const flightOrCoachSeats =
     typeof input.bedAndSeatCount === "number" && input.bedAndSeatCount >= 0
       ? Math.max(adults + childrenTotal, Math.floor(input.bedAndSeatCount))
@@ -167,6 +177,7 @@ export function computePassengerManifestBreakdown(input: {
     totalPassports,
     hotelBeds,
     flightOrCoachSeats,
+    hasHotelBeds,
     isLandOnly,
     isTicketBooking,
   }
@@ -206,10 +217,21 @@ export function ApplicationQuickDrawer({
   application,
   open,
   onOpenChange,
-  slaHours = 24,
+  slaHours,
   nowMs = 0,
   isSuperAdmin = false,
 }: ApplicationQuickDrawerProps) {
+  const contextSlaHours = useAdminSlaOverdueHours()
+  const [clientNowMs, setClientNowMs] = React.useState<number>(0)
+
+  React.useEffect(() => {
+    if (nowMs > 0) return
+    const timer = window.setTimeout(() => {
+      setClientNowMs(Date.now())
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [nowMs])
+
   if (!application) {
     return (
       <Drawer open={false} onOpenChange={onOpenChange} swipeDirection="right">
@@ -222,6 +244,16 @@ export function ApplicationQuickDrawer({
     )
   }
 
+  const effectiveSlaHours =
+    typeof slaHours === "number" && Number.isFinite(slaHours) && slaHours > 0
+      ? slaHours
+      : typeof contextSlaHours === "number" &&
+          Number.isFinite(contextSlaHours) &&
+          contextSlaHours > 0
+        ? contextSlaHours
+        : DEFAULT_SLA_OVERDUE_HOURS
+  const effectiveNowMs = nowMs > 0 ? nowMs : clientNowMs
+
   const latestQuote = application.quotes?.[0]
   const resolvedTotalPkr =
     application.agreedTotalPkr && application.agreedTotalPkr > 0
@@ -233,10 +265,11 @@ export function ApplicationQuickDrawer({
     application.paymentStatus ?? latestQuote?.paymentStatus ?? "unpaid"
 
   const isPrepaidOrUnbankedHold =
-    application.voucherHeldForSupplierPnr === true ||
-    ((application.fulfillmentMode === "prepaid_unheld" ||
-      application.bankSettlementReady === false) &&
-      application.hasSupplierPnr !== true)
+    typeof application.voucherHeldForSupplierPnr === "boolean"
+      ? application.voucherHeldForSupplierPnr
+      : (application.fulfillmentMode === "prepaid_unheld" ||
+          application.bankSettlementReady === false) &&
+        application.hasSupplierPnr !== true
 
   const voucherReady =
     application.status === "approved" &&
@@ -247,13 +280,13 @@ export function ApplicationQuickDrawer({
 
   const createdMs = new Date(application.createdAt).getTime()
   const elapsedHours =
-    nowMs > 0 && Number.isFinite(createdMs)
-      ? Math.floor(Math.max(0, nowMs - createdMs) / 3_600_000)
+    effectiveNowMs > 0 && Number.isFinite(createdMs)
+      ? Math.floor(Math.max(0, effectiveNowMs - createdMs) / 3_600_000)
       : 0
   const isOverdue =
     application.status === "pending_quote" &&
-    nowMs > 0 &&
-    elapsedHours >= slaHours
+    effectiveNowMs > 0 &&
+    isCreatedOverdue(application.createdAt, effectiveSlaHours, effectiveNowMs)
 
   const cleanWa = formatWhatsAppPhone(
     application.customerWhatsapp || application.customerPhone
@@ -270,6 +303,7 @@ export function ApplicationQuickDrawer({
     bedAndSeatCount: application.bedAndSeatCount,
     source: application.source,
     includeFlights: application.includeFlights,
+    includeHotels: application.includeHotels,
     packageMode: application.groupPackage?.packageMode ?? null,
   })
 
@@ -352,14 +386,23 @@ export function ApplicationQuickDrawer({
             <StatusBadge
               status={application.status}
               createdAt={application.createdAt}
-              showSlaWarning={true}
+              slaOverdueHours={effectiveSlaHours}
+              nowMs={effectiveNowMs > 0 ? effectiveNowMs : undefined}
+              showSlaWarning={false}
             />
             {isOverdue && (
               <Badge
                 variant="outline"
-                className="border-status-danger-border bg-status-danger-bg text-[11px] font-bold text-status-danger tabular-nums"
+                title={`Quote is overdue SLA (more than ${effectiveSlaHours} ${effectiveSlaHours === 1 ? "hour" : "hours"} in pending queue)`}
+                className="gap-1 rounded-full border-status-danger-border bg-status-danger-bg px-2 py-0.5 text-[11px] font-semibold text-status-danger tabular-nums shadow-2xs select-none"
               >
-                <span className="font-mono">{elapsedHours}</span>h+ SLA
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 shrink-0 animate-pulse rounded-full bg-status-danger motion-reduce:animate-none"
+                />
+                <span className="font-mono tabular-nums">
+                  SLA Overdue · {Math.max(effectiveSlaHours, elapsedHours)}h+
+                </span>
               </Badge>
             )}
           </DrawerDescription>
@@ -455,7 +498,7 @@ export function ApplicationQuickDrawer({
               </span>
             </div>
 
-            {manifest.isTicketBooking ? (
+            {!manifest.hasHotelBeds ? (
               <div className="grid grid-cols-3 gap-2 text-center">
                 <div className="rounded-lg bg-card p-2">
                   <span className="block text-[11px] text-muted-foreground">
@@ -475,7 +518,9 @@ export function ApplicationQuickDrawer({
                 </div>
                 <div className="rounded-lg bg-card p-2">
                   <span className="block text-[11px] text-muted-foreground">
-                    Infants (Lap)
+                    {manifest.isTicketBooking || application.includeFlights
+                      ? "Infants (Lap)"
+                      : "Infants"}
                   </span>
                   <span className="font-mono text-sm font-bold text-foreground tabular-nums">
                     {manifest.infants}
@@ -520,7 +565,7 @@ export function ApplicationQuickDrawer({
             )}
 
             <div className="flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2 text-[11px] text-muted-foreground tabular-nums">
-              {!manifest.isTicketBooking && (
+              {manifest.hasHotelBeds && (
                 <Badge
                   variant="outline"
                   className="border-border bg-card text-[11px] font-semibold text-foreground tabular-nums"
@@ -529,13 +574,24 @@ export function ApplicationQuickDrawer({
                   {manifest.hotelBeds === 1 ? "Bed" : "Beds"}
                 </Badge>
               )}
-              {!manifest.isLandOnly ? (
+              {manifest.isTicketBooking ? (
                 <Badge
                   variant="outline"
                   className="border-primary/25 bg-primary/5 text-[11px] font-semibold text-primary tabular-nums"
                 >
                   <span className="font-mono">{manifest.flightOrCoachSeats}</span>{" "}
-                  {manifest.isTicketBooking
+                  Flight Seats
+                </Badge>
+              ) : application.includeFlights === true ||
+                (application.includeFlights === undefined &&
+                  !manifest.isLandOnly) ? (
+                <Badge
+                  variant="outline"
+                  className="border-primary/25 bg-primary/5 text-[11px] font-semibold text-primary tabular-nums"
+                >
+                  <span className="font-mono">{manifest.flightOrCoachSeats}</span>{" "}
+                  {application.includeTransport === false &&
+                  !manifest.hasHotelBeds
                     ? "Flight Seats"
                     : "Flight/Coach Seats"}
                 </Badge>
@@ -545,7 +601,9 @@ export function ApplicationQuickDrawer({
                   className="border-border bg-card text-[11px] font-semibold text-foreground tabular-nums"
                 >
                   <span className="font-mono">{manifest.flightOrCoachSeats}</span>{" "}
-                  Coach Seats (Land-Only)
+                  {manifest.isLandOnly
+                    ? "Coach Seats (Land-Only)"
+                    : "Coach Seats"}
                 </Badge>
               ) : null}
               <Badge

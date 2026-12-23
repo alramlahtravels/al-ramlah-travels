@@ -1511,4 +1511,237 @@ describe("Spec 0068 AC-4 & AC-5: OS-Agnostic Runner Resilience, Structured Alert
     expect(err.itemsQuarantined).toBe(1)
     expect(err.quarantinedRefs).toEqual(["saer:m:0"])
   })
+
+  it("never posts telemetry to /api/admin/vendor-sync/runs or mutates state.json on --dry-run", async () => {
+    const homeDir = makeTempDir("alramlah-dryrun-")
+    const paths = resolveVendorSyncPaths({ homeDir })
+    saveConfig(paths, { ...loadOrInitConfig(paths).config, enabled: true })
+
+    const initialLastRunIso = "2026-12-22T12:00:00.000Z"
+    const { state } = loadOrInitState(paths)
+    state.roundRobinCursor = 3
+    state.vendors.saer.lastRunAtIso = initialLastRunIso
+    state.lastRunSummary = null
+    saveState(paths, state)
+    const rawStateBefore = fs.readFileSync(paths.stateFile, "utf8")
+
+    const transport = createMcpTransport({ homeDir })
+    transport.fetchSaerSummary = async () => ({
+      schemaVersion: "al-ramlah-vendor-sync/v2.1",
+      vendor: "saer",
+      exportedAtIso: "2026-12-23T08:00:00.000Z",
+      packages: [makePkg("saer:flight:DRY-1")],
+      tickets: [makeTkt("saer-tix:DRY-1")],
+      ticketsComplete: true,
+    })
+    transport.fetchSaerDeepFlights = async () => ({
+      schemaVersion: "al-ramlah-vendor-sync/v2.1",
+      vendor: "saer",
+      exportedAtIso: "2026-12-23T08:01:00.000Z",
+      packages: [makePkg("saer:flight:DRY-1")],
+      tickets: [],
+      expandedFlightIds: ["DRY-1"],
+      failedFlightIds: [],
+      ticketsComplete: true,
+    })
+
+    const postedUrls: string[] = []
+    const res = await executeVendorSyncCommand(
+      parseVendorSyncCliArgs(["run", "--manual", "--vendor=saer", "--dry-run"]),
+      {
+        homeDir,
+        paths,
+        transport,
+        fetchLiveConfig: false,
+        reportRunTelemetry: true,
+        fetchImpl: async (url) => {
+          postedUrls.push(String(url))
+          return new Response(JSON.stringify({ success: true }), { status: 200 })
+        },
+        nowFn: () => Date.parse("2026-12-23T08:00:00.000Z"),
+        sleepFn: async () => undefined,
+        syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
+        syncTokenOverride: TEST_SYNC_TOKEN,
+        logOutput: () => undefined,
+      }
+    )
+
+    expect(res.ok).toBe(true)
+    expect(res.exitCode).toBe(0)
+    expect(res.outcomes.saer?.status).toBe("synced")
+    // Zero HTTP posts to either /api/admin/vendor-sync or /api/admin/vendor-sync/runs
+    expect(postedUrls).toEqual([])
+    // state.json on disk is 100% untouched (cursor, lastRunAtIso, itemHashes, lastRunSummary)
+    expect(fs.readFileSync(paths.stateFile, "utf8")).toBe(rawStateBefore)
+    const stateAfter = loadOrInitState(paths).state
+    expect(stateAfter.roundRobinCursor).toBe(3)
+    expect(stateAfter.vendors.saer.lastRunAtIso).toBe(initialLastRunIso)
+    expect(stateAfter.lastRunSummary).toBeNull()
+  })
+
+  it("isolates SAER optional hotel-stays & land-only probe errors into secondaryWarnings (partial telemetry, no cooldown, core reconciliation preserved, zero red Studio failed alert)", async () => {
+    const homeDir = makeTempDir("alramlah-saer-sec-")
+    const paths = resolveVendorSyncPaths({ homeDir })
+    saveConfig(paths, { ...loadOrInitConfig(paths).config, enabled: true })
+
+    const nowMs = Date.parse("2026-12-23T08:30:00.000Z")
+    const transport = createMcpTransport({ homeDir })
+    transport.fetchSaerSummary = async () => ({
+      schemaVersion: "al-ramlah-vendor-sync/v2.1",
+      vendor: "saer",
+      exportedAtIso: new Date(nowMs).toISOString(),
+      packages: [makePkg("saer:flight:CORE-1")],
+      tickets: [makeTkt("saer-tix:CORE-1")],
+      ticketsComplete: true,
+    })
+    transport.fetchSaerDeepFlights = async () => ({
+      schemaVersion: "al-ramlah-vendor-sync/v2.1",
+      vendor: "saer",
+      exportedAtIso: new Date(nowMs).toISOString(),
+      packages: [makePkg("saer:flight:CORE-1")],
+      tickets: [],
+      expandedFlightIds: ["CORE-1"],
+      failedFlightIds: [],
+      ticketsComplete: true,
+    })
+    transport.fetchSaerLandPackages = async () => {
+      throw Object.assign(new Error("HTTP 422 Unprocessable Entity"), {
+        status: 422,
+      })
+    }
+    transport.fetchSaerHotelStays = async () => {
+      throw Object.assign(new Error("HTTP 400 Bad Request"), { status: 400 })
+    }
+
+    const syncPosts: Array<Record<string, unknown>> = []
+    const telemetryPosts: Array<Record<string, unknown>> = []
+
+    const res = await executeVendorSyncCommand(
+      parseVendorSyncCliArgs(["run", "--manual", "--vendor=saer"]),
+      {
+        homeDir,
+        paths,
+        transport,
+        fetchLiveConfig: false,
+        reportRunTelemetry: true,
+        fetchImpl: async (url, init) => {
+          const urlStr = String(url)
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<
+            string,
+            unknown
+          >
+          if (urlStr.endsWith("/api/admin/vendor-sync/runs")) {
+            telemetryPosts.push(parsed)
+            return new Response(JSON.stringify({ success: true }), {
+              status: 200,
+            })
+          }
+          syncPosts.push(parsed)
+          const pkgCount = Array.isArray(parsed.packages)
+            ? parsed.packages.length
+            : 0
+          const tktCount = Array.isArray(parsed.tickets)
+            ? parsed.tickets.length
+            : 0
+          return new Response(
+            JSON.stringify({
+              success: true,
+              autoPublishedPackages: pkgCount,
+              autoPublishedTickets: tktCount,
+            }),
+            { status: 200 }
+          )
+        },
+        nowFn: () => nowMs,
+        sleepFn: async () => undefined,
+        syncUrlOverride: "http://127.0.0.1:3000/api/admin/vendor-sync",
+        syncTokenOverride: TEST_SYNC_TOKEN,
+        logOutput: () => undefined,
+      }
+    )
+
+    // Core run succeeds (not error!), secondary probe warnings captured cleanly
+    expect(res.ok).toBe(true)
+    expect(res.exitCode).toBe(0)
+    expect(res.outcomes.saer?.status).toBe("synced")
+    expect(res.outcomes.saer?.secondaryWarnings).toHaveLength(2)
+    expect(
+      res.outcomes.saer?.secondaryWarnings?.some((w) =>
+        /land-only probe failed.*422/i.test(w)
+      )
+    ).toBe(true)
+    expect(
+      res.outcomes.saer?.secondaryWarnings?.some((w) =>
+        /hotel-stays probe failed.*400/i.test(w)
+      )
+    ).toBe(true)
+
+    // Core packages & tickets were posted AND reconciled on final chunk (reconcileLandOnly stays false!)
+    expect(syncPosts.length).toBeGreaterThanOrEqual(1)
+    const lastSyncPost = syncPosts[syncPosts.length - 1]
+    expect(lastSyncPost?.reconciliation).toMatchObject({
+      activePackageRefs: ["saer:flight:CORE-1"],
+      activeTicketRefs: ["saer-tix:CORE-1"],
+      reconcileWithFlight: true,
+      reconcileLandOnly: false,
+      reconcileTickets: true,
+    })
+
+    // No cooldown or failure ban recorded on SAER state
+    const stateAfter = loadOrInitState(paths).state
+    expect(stateAfter.vendors.saer.cooldownUntilIso).toBeNull()
+    expect(stateAfter.vendors.saer.lastFailureKind).toBeNull()
+    expect(stateAfter.saerCursor.lastLandPackagesAtIso).toBeNull()
+    expect(stateAfter.saerCursor.lastHotelStaysAtIso).toBeNull()
+
+    // Telemetry records status="partial" (NOT "failed"!), failureKind=null, itemsPublished=2, warningsJson populated
+    expect(telemetryPosts).toHaveLength(1)
+    expect(telemetryPosts[0]).toMatchObject({
+      vendor: "saer",
+      status: "partial",
+      failureKind: null,
+      cooldownUntilIso: null,
+      itemsPublished: 2,
+    })
+    const warns = telemetryPosts[0]?.warningsJson as string[]
+    expect(warns.some((w) => /land-only probe failed/i.test(w))).toBe(true)
+    expect(warns.some((w) => /hotel-stays probe failed/i.test(w))).toBe(true)
+
+    // Studio Control Plane does NOT raise a red "failed" or "cooldown" alert for this partial run
+    mockRouteState.adminSession = {
+      user: { id: "admin-1", role: "super_admin" },
+    }
+    mockRouteState.distinctRuns = [
+      {
+        id: "saer-sec-partial",
+        runId: String(telemetryPosts[0]?.runId ?? "r-saer-sec"),
+        supplierId: "sup-saer",
+        supplierName: "SAER.PK",
+        supplierCodePrefix: "SAR",
+        vendorAdapter: "saer_mcp",
+        triggerKind: "manual",
+        phase: "reconcile",
+        status: "partial",
+        startedAt: new Date(nowMs).toISOString(),
+        finishedAt: new Date(nowMs).toISOString(),
+        httpStatus: null,
+        cooldownUntil: null,
+        itemsFetched: 2,
+        itemsChanged: 2,
+        itemsPublished: 2,
+        itemsStaged: 0,
+        itemsQuarantined: 0,
+        itemsClosed: 0,
+        dropRatioPrev: null,
+        dropRatioCurr: null,
+        errorSummary: null,
+        failureKind: null,
+        warningsJson: warns,
+      },
+    ]
+    const controlPlane = await loadStudioSyncControlPlaneInternal()
+    expect(
+      controlPlane.activeAlerts.filter((a) => a.supplierId === "sup-saer")
+    ).toEqual([])
+  })
 })

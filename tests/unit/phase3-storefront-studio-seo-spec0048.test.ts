@@ -2514,7 +2514,7 @@ describe("Spec 0048 Phase 3 Storefront UX, Hotel Maps/Galleries, Cross-Vendor De
         },
       })
     )
-    expect(inboxHtml).toContain("2xl:grid-cols-5")
+    expect(inboxHtml).toContain("2xl:grid-cols-4")
     expect(inboxHtml).toContain("Auto-Update Published")
     expect(inboxHtml).toContain("Auto-Publish New Items")
     expect(inboxHtml).toContain("Overwrite custom package markups")

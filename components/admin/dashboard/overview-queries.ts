@@ -2,6 +2,7 @@ import { asc, desc, eq, gte, and, sql, inArray } from "drizzle-orm"
 
 import { db } from "@/db"
 import * as schema from "@/db/schema"
+import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
 import type { ApplicationRowItem } from "@/components/admin/applications/applications-table"
 import type { ExecutiveKpiData } from "./executive-kpi-cards"
 import type { GroupDepartureOccupancyItem } from "./group-occupancy-card"
@@ -25,6 +26,7 @@ export interface QueryAdminOverviewOptions {
   range?: string
   now?: Date
   applicationIdsFilter?: readonly string[]
+  isSuperAdmin?: boolean
 }
 
 export interface InventoryOccupancySummary {
@@ -81,6 +83,7 @@ export async function queryAdminOverviewMetrics(
   options?: QueryAdminOverviewOptions
 ): Promise<AdminOverviewQueryResult> {
   const now = options?.now ?? new Date()
+  const isSuperAdmin = options?.isSuperAdmin === true
   const { rangeKey, startUtc, todayPktDate } = resolveOverviewRangeBoundsPkt(
     options?.range,
     now
@@ -199,10 +202,19 @@ export async function queryAdminOverviewMetrics(
     `),
     db.execute(sql`
       SELECT
-        COALESCE(SUM(ap.amount_pkr), 0)::bigint AS collected_revenue_pkr
+        COALESCE(
+          SUM(
+            CASE
+              WHEN ap.entry_type = 'refund' THEN -ap.amount_pkr
+              ELSE ap.amount_pkr
+            END
+          ),
+          0
+        )::bigint AS collected_revenue_pkr
       FROM application_payments ap
       INNER JOIN applications a ON a.id = ap.application_id
       WHERE ap.verified_at IS NOT NULL
+        AND ap.voided_at IS NULL
         AND a.status NOT IN ('cancelled', 'rejected')
         ${paymentRangeClause}
         ${idScopeClause}
@@ -210,10 +222,19 @@ export async function queryAdminOverviewMetrics(
     db.execute(sql`
       SELECT
         TO_CHAR(COALESCE(ap.verified_at, ap.created_at) AT TIME ZONE 'Asia/Karachi', 'YYYY-MM') AS month_key,
-        COALESCE(SUM(ap.amount_pkr), 0)::bigint AS collected_pkr
+        COALESCE(
+          SUM(
+            CASE
+              WHEN ap.entry_type = 'refund' THEN -ap.amount_pkr
+              ELSE ap.amount_pkr
+            END
+          ),
+          0
+        )::bigint AS collected_pkr
       FROM application_payments ap
       INNER JOIN applications a ON a.id = ap.application_id
       WHERE ap.verified_at IS NOT NULL
+        AND ap.voided_at IS NULL
         AND a.status NOT IN ('cancelled', 'rejected')
         AND COALESCE(ap.verified_at, ap.created_at) >= ${trajectoryStartUtc.toISOString()}::timestamptz
         ${idScopeClause}
@@ -568,7 +589,9 @@ export async function queryAdminOverviewMetrics(
       kind: "group_departure" as const,
       item: {
         id: d.id,
-        batchCode: d.batchCode,
+        batchCode: isSuperAdmin
+          ? d.batchCode
+          : maskPublicVendorCode(d.batchCode),
         departureDate: d.departureDate,
         returnDate: d.returnDate,
         totalSeats: d.totalSeats,
@@ -585,7 +608,9 @@ export async function queryAdminOverviewMetrics(
       kind: "group_ticket" as const,
       item: {
         id: t.id,
-        batchCode: t.ticketCode,
+        batchCode: isSuperAdmin
+          ? t.ticketCode
+          : maskPublicVendorCode(t.ticketCode),
         departureDate: t.outboundDate,
         returnDate: t.returnDate ?? t.outboundDate,
         totalSeats: t.totalSeats,
@@ -742,7 +767,9 @@ export async function queryAdminOverviewMetrics(
       : null,
     groupTicket: app.groupTicket
       ? {
-          ticketCode: app.groupTicket.ticketCode,
+          ticketCode: isSuperAdmin
+            ? app.groupTicket.ticketCode
+            : maskPublicVendorCode(app.groupTicket.ticketCode),
           sector: app.groupTicket.sector,
         }
       : null,

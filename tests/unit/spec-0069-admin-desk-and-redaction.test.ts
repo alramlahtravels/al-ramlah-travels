@@ -1,5 +1,7 @@
 // covers: AC-3, AC-4, AC-5, AC-6
 import "../setup/hermetic-env"
+import * as fs from "node:fs"
+import * as path from "node:path"
 import * as React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -9,9 +11,34 @@ import { sanitizeInquirySnapshotForStaff } from "@/lib/domain/application-drift"
 const mockState = vi.hoisted(() => ({
   role: "super_admin" as "super_admin" | "staff",
   applicationRow: null as Record<string, unknown> | null,
+  applicationList: [] as Array<Record<string, unknown>>,
   paymentRows: [] as Array<Record<string, unknown>>,
   compatibleCandidates: [] as Array<Record<string, unknown>>,
+  selectOverride: null as
+    | ((table: unknown, callIndex: number) => unknown[])
+    | null,
+  selectCallIndex: 0,
+  executedSql: [] as string[],
+  executeHandler: null as
+    | ((sqlText: string) => { rows: Array<Record<string, unknown>> })
+    | null,
 }))
+
+function extractDrizzleSqlText(node: unknown): string {
+  if (typeof node === "string") return node
+  if (!node || typeof node !== "object") return ""
+  const rec = node as Record<string, unknown>
+  if (
+    Array.isArray(rec.value) &&
+    rec.value.every((v) => typeof v === "string")
+  ) {
+    return rec.value.join("")
+  }
+  if (Array.isArray(rec.queryChunks)) {
+    return rec.queryChunks.map(extractDrizzleSqlText).join("")
+  }
+  return ""
+}
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
@@ -149,30 +176,39 @@ vi.mock("@/lib/domain/application-drift", async (importOriginal) => {
 })
 
 vi.mock("@/db", () => {
-  const makeSelectChain = (rows: unknown[]) => ({
-    from: () => ({
-      where: () => ({
-        orderBy: () => {
-          const promise = Promise.resolve(rows) as Promise<unknown[]> & {
-            limit: (n: number) => Promise<unknown[]>
-          }
-          promise.limit = () => Promise.resolve(rows)
-          return promise
-        },
-        then: (
-          resolve: (val: unknown[]) => unknown,
-          reject?: (err: unknown) => unknown
-        ) => Promise.resolve(rows).then(resolve, reject),
-      }),
-      innerJoin: () => ({
-        where: () => ({
-          orderBy: () => ({
-            limit: () => Promise.resolve([]),
-          }),
+  const makeThenableResult = (rows: unknown[]) => {
+    const base = Promise.resolve(rows) as Promise<unknown[]> & {
+      limit: (n: number) => Promise<unknown[]>
+      orderBy: () => Promise<unknown[]> & {
+        limit: (n: number) => Promise<unknown[]>
+      }
+    }
+    base.limit = () => Promise.resolve(rows)
+    base.orderBy = () => {
+      const ordered = Promise.resolve(rows) as Promise<unknown[]> & {
+        limit: (n: number) => Promise<unknown[]>
+      }
+      ordered.limit = () => Promise.resolve(rows)
+      return ordered
+    }
+    return base
+  }
+
+  const makeSelectChain = () => ({
+    from: (table: unknown) => {
+      const idx = mockState.selectCallIndex++
+      const rows = mockState.selectOverride
+        ? mockState.selectOverride(table, idx)
+        : mockState.paymentRows
+      return {
+        where: () => makeThenableResult(rows),
+        innerJoin: () => ({
+          where: () => makeThenableResult(rows),
         }),
-      }),
-      limit: () => Promise.resolve([]),
-    }),
+        orderBy: () => makeThenableResult(rows),
+        limit: () => Promise.resolve(rows),
+      }
+    },
   })
 
   return {
@@ -180,6 +216,7 @@ vi.mock("@/db", () => {
       query: {
         applications: {
           findFirst: vi.fn(async () => mockState.applicationRow),
+          findMany: vi.fn(async () => mockState.applicationList),
         },
         ziyaratPlaces: {
           findMany: vi.fn(async () => []),
@@ -209,11 +246,19 @@ vi.mock("@/db", () => {
           findMany: vi.fn(async () => []),
         },
       },
-      select: vi.fn(() => makeSelectChain(mockState.paymentRows)),
+      select: vi.fn(() => makeSelectChain()),
+      execute: vi.fn(async (query: unknown) => {
+        const sqlText = extractDrizzleSqlText(query)
+        mockState.executedSql.push(sqlText)
+        return mockState.executeHandler
+          ? mockState.executeHandler(sqlText)
+          : { rows: [] }
+      }),
     },
   }
 })
 
+import * as schema from "@/db/schema"
 import ApplicationDetailPage from "@/app/admin/(dashboard)/applications/[id]/page"
 import ApplicationVoucherPage from "@/app/admin/(dashboard)/applications/[id]/voucher/page"
 import {
@@ -227,8 +272,11 @@ import {
   computePassengerManifestBreakdown,
   formatTriStateMealLabel,
 } from "@/components/admin/applications/application-quick-drawer"
+import { ApplicationsTable } from "@/components/admin/applications/applications-table"
 import { BookingPricingAndPaymentCard } from "@/components/admin/applications/booking-pricing-and-payment-card"
+import { queryAdminOverviewMetrics } from "@/components/admin/dashboard/overview-queries"
 import { ApplicationsKanbanBoard } from "@/components/admin/hubs/applications-kanban-board"
+import { AuditLogsClient } from "@/components/admin/settings/audit-logs-client"
 
 const APP_ID = "22222222-2222-4222-8222-222222222222"
 
@@ -634,6 +682,7 @@ function buildMockDbApplicationRow(
 beforeEach(() => {
   mockState.role = "super_admin"
   mockState.applicationRow = buildMockDbApplicationRow()
+  mockState.applicationList = []
   mockState.paymentRows = [
     {
       id: "pay-1",
@@ -650,6 +699,10 @@ beforeEach(() => {
     },
   ]
   mockState.compatibleCandidates = []
+  mockState.selectOverride = null
+  mockState.selectCallIndex = 0
+  mockState.executedSql = []
+  mockState.executeHandler = null
 })
 
 describe("Spec 0069 — FLOW-09 & T-061 Portal Booking Refs & Staff Redaction", () => {
@@ -1328,5 +1381,461 @@ describe("Spec 0069 — FLOW-12 Passenger Manifest Math, FLOW-18 Kanban, FLOW-19
     expect(superOverriddenHtml).toContain("Early-Release Override Active")
     expect(superOverriddenHtml).toContain("Wire cleared by finance")
     expect(superOverriddenHtml).toContain("Revoke Override")
+  })
+})
+
+describe("Admin Overview, Desk, Applications & Settings Audit Regressions", () => {
+  it("hides Hotel Beds & bed-split grid when includeHotels === false across manifest math, Quick Drawer, Dossier, and ApplicationsTable", () => {
+    const flightsOnlyManifest = computePassengerManifestBreakdown({
+      adults: 2,
+      children: 1,
+      childrenWithoutBed: 0,
+      infants: 1,
+      totalPassportCount: 4,
+      bedAndSeatCount: 3,
+      source: "custom_builder",
+      includeFlights: true,
+      includeHotels: false,
+    })
+    expect(flightsOnlyManifest).toMatchObject({
+      hasHotelBeds: false,
+      hotelBeds: 0,
+      flightOrCoachSeats: 3,
+      totalPassports: 4,
+      isLandOnly: false,
+      isTicketBooking: false,
+    })
+
+    const visaOnlyManifest = computePassengerManifestBreakdown({
+      adults: 2,
+      children: 0,
+      infants: 0,
+      totalPassportCount: 2,
+      bedAndSeatCount: 2,
+      source: "custom_builder",
+      includeFlights: false,
+      includeHotels: false,
+    })
+    expect(visaOnlyManifest).toMatchObject({
+      hasHotelBeds: false,
+      hotelBeds: 0,
+      isLandOnly: false,
+      isTicketBooking: false,
+    })
+
+    // Quick Drawer: Flights-only Custom Builder (`ART-20261222-BATCVPUXES` pattern)
+    const flightsOnlyDrawerHtml = renderToStaticMarkup(
+      React.createElement(ApplicationQuickDrawer, {
+        open: true,
+        onOpenChange: () => {},
+        isSuperAdmin: false,
+        application: {
+          id: APP_ID,
+          referenceNumber: "ART-20261222-BATCVPUXES",
+          source: "custom_builder",
+          status: "pending_quote",
+          customerName: "Bilal Ahmed",
+          customerPhone: "+923001234567",
+          customerCity: "Lahore",
+          adults: 2,
+          children: 0,
+          infants: 0,
+          totalPassportCount: 2,
+          bedAndSeatCount: 2,
+          includeVisa: false,
+          includeFlights: true,
+          includeHotels: false,
+          includeTransport: false,
+          includeZiyarat: false,
+          createdAt: "2026-10-10T09:00:00.000Z",
+        },
+      })
+    )
+    expect(flightsOnlyDrawerHtml).not.toContain("Hotel Bed")
+    expect(flightsOnlyDrawerHtml).not.toContain("Child w/ Bed")
+    expect(flightsOnlyDrawerHtml).not.toContain("Child w/o Bed")
+    expect(flightsOnlyDrawerHtml).toContain("Flight Seats")
+    expect(flightsOnlyDrawerHtml).toContain("Adults")
+    expect(flightsOnlyDrawerHtml).toContain("Children")
+
+    // Quick Drawer: Visa-only Custom Builder hides both Hotel Beds and Flight/Coach Seats
+    const visaOnlyDrawerHtml = renderToStaticMarkup(
+      React.createElement(ApplicationQuickDrawer, {
+        open: true,
+        onOpenChange: () => {},
+        isSuperAdmin: false,
+        application: {
+          id: APP_ID,
+          referenceNumber: "ART-20261222-VISAONLY",
+          source: "custom_builder",
+          status: "pending_quote",
+          customerName: "Sana Tariq",
+          customerPhone: "+923001234567",
+          customerCity: "Karachi",
+          adults: 2,
+          children: 1,
+          infants: 0,
+          totalPassportCount: 3,
+          bedAndSeatCount: 3,
+          includeVisa: true,
+          includeFlights: false,
+          includeHotels: false,
+          includeTransport: false,
+          includeZiyarat: false,
+          createdAt: "2026-10-10T09:00:00.000Z",
+        },
+      })
+    )
+    expect(visaOnlyDrawerHtml).not.toContain("Hotel Bed")
+    expect(visaOnlyDrawerHtml).not.toContain("Child w/ Bed")
+    expect(visaOnlyDrawerHtml).not.toContain("Flight Seats")
+    expect(visaOnlyDrawerHtml).not.toContain("Flight/Coach Seats")
+    expect(visaOnlyDrawerHtml).not.toContain("Coach Seats")
+    expect(visaOnlyDrawerHtml).not.toContain("Land-Only")
+
+    // ApplicationDossier: Flights-only Custom Builder hides Hotel Beds & bed-split grid
+    const flightsOnlyDossierHtml = renderToStaticMarkup(
+      React.createElement(ApplicationDossier, {
+        application: buildMockDbApplicationRow({
+          source: "custom_builder",
+          presetMode: "flights_only",
+          includeVisa: false,
+          includeFlights: true,
+          includeHotels: false,
+          includeTransport: false,
+          includeZiyarat: false,
+          groupPackage: null,
+          groupDeparture: null,
+          groupTicket: null,
+          adults: 2,
+          children: 0,
+          childrenWithoutBed: 0,
+          infants: 0,
+          totalPassportCount: 2,
+          bedAndSeatCount: 2,
+          inquirySnapshotJson: null,
+        }) as unknown as Parameters<typeof ApplicationDossier>[0]["application"],
+        isSuperAdmin: false,
+        staffInquirySnapshot: null,
+        superAdminInquirySnapshot: null,
+      })
+    )
+    expect(flightsOnlyDossierHtml).not.toContain("Hotel Bed")
+    expect(flightsOnlyDossierHtml).not.toContain("Children w/ Bed")
+    expect(flightsOnlyDossierHtml).not.toContain("Children w/o Bed")
+    expect(flightsOnlyDossierHtml).toContain("Flight Seats")
+
+    // ApplicationsTable: renders Seats for flights-only, Pax-only for visa-only, and Beds for hotels-included
+    const tableHtml = renderToStaticMarkup(
+      React.createElement(ApplicationsTable, {
+        isSuperAdmin: false,
+        applications: [
+          {
+            id: "row-flights",
+            referenceNumber: "ART-20261222-FLT1",
+            source: "custom_builder",
+            status: "pending_quote",
+            presetMode: "flights_only",
+            customerName: "Flights Pilgrim",
+            customerPhone: "+923001111111",
+            customerWhatsapp: "+923001111111",
+            customerCity: "Lahore",
+            adults: 2,
+            children: 0,
+            infants: 0,
+            totalPassportCount: 2,
+            bedAndSeatCount: 2,
+            includeVisa: false,
+            includeFlights: true,
+            includeHotels: false,
+            includeTransport: false,
+            includeZiyarat: false,
+            ksaArrivalDate: "2026-11-10",
+            ksaDepartureDate: "2026-11-24",
+            totalKsaDays: 14,
+            calculatedVisaTotalPkr: null,
+            createdAt: new Date("2026-10-10T09:00:00.000Z"),
+          },
+          {
+            id: "row-visa",
+            referenceNumber: "ART-20261222-VISA1",
+            source: "custom_builder",
+            status: "pending_quote",
+            presetMode: "visa_only",
+            customerName: "Visa Pilgrim",
+            customerPhone: "+923002222222",
+            customerWhatsapp: "+923002222222",
+            customerCity: "Islamabad",
+            adults: 3,
+            children: 0,
+            infants: 1,
+            totalPassportCount: 4,
+            bedAndSeatCount: 3,
+            includeVisa: true,
+            includeFlights: false,
+            includeHotels: false,
+            includeTransport: false,
+            includeZiyarat: false,
+            ksaArrivalDate: null,
+            ksaDepartureDate: null,
+            totalKsaDays: null,
+            calculatedVisaTotalPkr: 180000,
+            createdAt: new Date("2026-10-10T09:00:00.000Z"),
+          },
+        ],
+      })
+    )
+    expect(tableHtml).toContain("2 Pax (2 Seats)")
+    expect(tableHtml).toContain("4 Pax (1 Inf)")
+    expect(tableHtml).not.toContain("Beds")
+  })
+
+  it("renders a single unified SLA Overdue badge in ApplicationQuickDrawer with exact elapsed hours and consistent nowMs", () => {
+    const overdueHtml = renderToStaticMarkup(
+      React.createElement(ApplicationQuickDrawer, {
+        open: true,
+        onOpenChange: () => {},
+        slaHours: 24,
+        nowMs: Date.parse("2026-10-11T15:30:00.000Z"),
+        application: {
+          id: APP_ID,
+          referenceNumber: "ART-2026-SLA1",
+          source: "custom_builder",
+          status: "pending_quote",
+          customerName: "Overdue Pilgrim",
+          customerPhone: "+923001234567",
+          customerCity: "Lahore",
+          adults: 2,
+          children: 0,
+          infants: 0,
+          totalPassportCount: 2,
+          bedAndSeatCount: 2,
+          includeHotels: true,
+          createdAt: "2026-10-10T09:00:00.000Z",
+        },
+      })
+    )
+    expect(overdueHtml).toContain("SLA Overdue · 30h+")
+    expect(overdueHtml).not.toContain("SLA Overdue (24h+)")
+    expect(overdueHtml).not.toContain("h+ SLA")
+    expect(overdueHtml.match(/SLA Overdue/g)?.length).toBe(1)
+
+    const withinSlaHtml = renderToStaticMarkup(
+      React.createElement(ApplicationQuickDrawer, {
+        open: true,
+        onOpenChange: () => {},
+        slaHours: 24,
+        nowMs: Date.parse("2026-10-10T19:00:00.000Z"),
+        application: {
+          id: APP_ID,
+          referenceNumber: "ART-2026-SLA2",
+          source: "custom_builder",
+          status: "pending_quote",
+          customerName: "Fresh Pilgrim",
+          customerPhone: "+923001234567",
+          customerCity: "Lahore",
+          adults: 2,
+          children: 0,
+          infants: 0,
+          totalPassportCount: 2,
+          bedAndSeatCount: 2,
+          includeHotels: true,
+          createdAt: "2026-10-10T09:00:00.000Z",
+        },
+      })
+    )
+    expect(withinSlaHtml).not.toContain("SLA Overdue")
+  })
+
+  it("enforces void/refund subtraction in Overview revenue SQL and T-061 vendor code masking for staff", async () => {
+    const setupOverviewMocks = () => {
+      mockState.selectCallIndex = 0
+      mockState.executedSql = []
+      mockState.applicationList = [
+        {
+          id: APP_ID,
+          referenceNumber: "ART-2026-OV1",
+          source: "group_ticket",
+          status: "approved",
+          presetMode: "group_ticket",
+          customerName: "Overview Pilgrim",
+          customerPhone: "+923001234567",
+          customerWhatsapp: "+923001234567",
+          customerCity: "Lahore",
+          adults: 2,
+          children: 0,
+          infants: 0,
+          totalPassportCount: 2,
+          bedAndSeatCount: 2,
+          includeVisa: false,
+          includeFlights: true,
+          includeHotels: false,
+          includeTransport: false,
+          includeZiyarat: false,
+          ksaArrivalDate: "2026-11-10",
+          ksaDepartureDate: "2026-11-24",
+          totalKsaDays: 14,
+          calculatedVisaTotalPkr: null,
+          agreedTotalPkr: 350000,
+          amountPaidPkr: 350000,
+          paymentStatus: "paid_in_full",
+          quoteSentAt: null,
+          createdAt: new Date("2026-10-10T09:00:00.000Z"),
+          departureCity: { cityName: "Lahore", airportCode: "LHE" },
+          groupPackage: null,
+          groupTicket: { ticketCode: "SKY-LHE-901", sector: "LHE-JED" },
+        },
+      ]
+      let depCalls = 0
+      let tktCalls = 0
+      mockState.selectOverride = (table) => {
+        if (table === schema.agencySettings) {
+          return [{ slaOverdueHours: 24, sarToPkrRate: "76" }]
+        }
+        if (table === schema.groupDepartures) {
+          depCalls += 1
+          if (depCalls === 1) {
+            return [
+              {
+                id: "dep-1",
+                batchCode: "SAR-LHE-101",
+                departureDate: "2026-11-10",
+                returnDate: "2026-11-24",
+                totalSeats: 20,
+                bookedSeats: 18,
+                status: "filling_fast",
+                pkgTitle: "14-Day Gold Umrah",
+                pkgTier: "gold",
+                pkgDurationDays: 14,
+              },
+            ]
+          }
+          return [{ totalSeats: 20, bookedSeats: 18 }]
+        }
+        if (table === schema.groupTickets) {
+          tktCalls += 1
+          if (tktCalls === 1) {
+            return [
+              {
+                id: "tkt-1",
+                ticketCode: "UPK-ISB-202",
+                sector: "ISB-JED",
+                category: "umrah",
+                airlineNameSnapshot: "Saudia",
+                outboundDate: "2026-11-12",
+                returnDate: "2026-11-26",
+                totalSeats: 15,
+                bookedSeats: 5,
+                status: "open",
+              },
+            ]
+          }
+          return [{ totalSeats: 15, bookedSeats: 5 }]
+        }
+        return []
+      }
+      mockState.executeHandler = (sqlText) => {
+        if (sqlText.includes("collected_revenue_pkr")) {
+          return { rows: [{ collected_revenue_pkr: 250000 }] }
+        }
+        if (sqlText.includes("AS collected_pkr")) {
+          return { rows: [{ month_key: "2026-10", collected_pkr: 250000 }] }
+        }
+        return { rows: [{}] }
+      }
+    }
+
+    // 1. Staff (and default fail-closed) must mask SAR-/UPK-/SKY- to ART-
+    setupOverviewMocks()
+    const staffOverview = await queryAdminOverviewMetrics({
+      range: "all",
+      now: new Date("2026-10-15T10:00:00.000Z"),
+      isSuperAdmin: false,
+    })
+
+    const paymentSqlQueries = mockState.executedSql.filter((q) =>
+      q.includes("FROM application_payments ap")
+    )
+    expect(paymentSqlQueries).toHaveLength(2)
+    for (const q of paymentSqlQueries) {
+      expect(q).toContain("AND ap.voided_at IS NULL")
+      expect(q).toContain(
+        "WHEN ap.entry_type = 'refund' THEN -ap.amount_pkr"
+      )
+      expect(q).toContain("ELSE ap.amount_pkr")
+    }
+    expect(staffOverview.kpiData.collectedRevenuePkr).toBe(250000)
+
+    const staffCodes = [
+      ...staffOverview.groupDepartures.map((d) => d.batchCode),
+      ...staffOverview.recentApplications.map(
+        (a) => a.groupTicket?.ticketCode ?? ""
+      ),
+    ]
+    for (const code of staffCodes) {
+      expect(code).toMatch(/^ART-/)
+      expect(code).not.toMatch(/^(SAR|UPK|SKY)-/)
+    }
+    const staffInsightsJson = JSON.stringify(staffOverview.smartInsights)
+    expect(staffInsightsJson).not.toContain("SAR-LHE-101")
+    expect(staffInsightsJson).toContain("ART-LHE-101")
+
+    // 2. Super Admin retains raw vendor codes
+    setupOverviewMocks()
+    const superOverview = await queryAdminOverviewMetrics({
+      range: "all",
+      now: new Date("2026-10-15T10:00:00.000Z"),
+      isSuperAdmin: true,
+    })
+    expect(superOverview.groupDepartures.map((d) => d.batchCode)).toEqual([
+      "SAR-LHE-101",
+      "UPK-ISB-202",
+    ])
+    expect(superOverview.recentApplications[0]?.groupTicket?.ticketCode).toBe(
+      "SKY-LHE-901"
+    )
+  })
+
+  it("verifies page wiring for Overview, Applications, Desk, Settings SSR health, and updated copy", () => {
+    const readWeb = (relPath: string) =>
+      fs.readFileSync(path.join(process.cwd(), relPath), "utf8")
+
+    const overviewPageSrc = readWeb("app/admin/(dashboard)/page.tsx")
+    expect(overviewPageSrc).toContain("isSuperAdmin,")
+
+    const appsPageSrc = readWeb("app/admin/(dashboard)/applications/page.tsx")
+    expect(appsPageSrc).toContain("slaOverdueHours={slaOverdueHours}")
+    expect(appsPageSrc).toContain("isSuperAdmin={isSuperAdmin}")
+
+    const deskPageSrc = readWeb("app/admin/(dashboard)/desk/page.tsx")
+    expect(deskPageSrc).toContain("childrenWithoutBed:")
+    expect(deskPageSrc).toContain("fulfillmentMode,")
+    expect(deskPageSrc).toContain("bankSettlementReady,")
+    expect(deskPageSrc).toContain("hasSupplierPnr,")
+    expect(deskPageSrc).toContain("voucherHeldForSupplierPnr,")
+    expect(deskPageSrc).toContain("packageMode: effectivePackageMode")
+
+    const settingsPageSrc = readWeb("app/admin/(dashboard)/settings/page.tsx")
+    expect(settingsPageSrc).toContain(
+      "vendorSyncWindowStartPkt: syncControlPlane?.settings.windowStartPkt"
+    )
+    expect(settingsPageSrc).toContain(
+      "vendorSyncWindowEndPkt: syncControlPlane?.settings.windowEndPkt"
+    )
+    expect(settingsPageSrc).toContain(
+      "vendorSyncCadenceMinutes: syncControlPlane?.settings.cadenceMinutes"
+    )
+
+    const connectionsSrc = readWeb(
+      "components/admin/hubs/connections-settings-client.tsx"
+    )
+    expect(connectionsSrc).toContain("10-subsystem config readiness")
+    expect(connectionsSrc).not.toContain("8-subsystem")
+
+    const auditLogsHtml = renderToStaticMarkup(
+      React.createElement(AuditLogsClient, { logs: [] })
+    )
+    expect(auditLogsHtml).toContain("50 per page")
+    expect(auditLogsHtml).not.toContain("Latest 200")
   })
 })

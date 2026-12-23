@@ -260,8 +260,8 @@ export function AuditLogsClient({ logs }: AuditLogsClientProps) {
             <span>Immutable Security &amp; Financial Audit Trail</span>
           </h2>
           <p className="text-xs text-muted-foreground">
-            Latest 200 append-only audit log entries covering approvals,
-            payments, wholesale markups, and RBAC changes.
+            Server-paginated append-only audit log entries (50 per page)
+            covering approvals, payments, wholesale markups, and RBAC changes.
           </p>
         </div>
         <Badge

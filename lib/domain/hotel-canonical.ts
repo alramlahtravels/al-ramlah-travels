@@ -69,7 +69,7 @@ export function isQaPlaceholderHotelName(
 }
 
 const OR_SIMILAR_RE =
-  /(?:\bor\s+simil[ae]r(?:\s*(?:\\n|n\b))?|\bsimil[ae]r\s+hotel\b|(?:^|[\s(/,-])simil[ae]r(?:\s*(?:\\n|n\b))?(?=$|[\s)/,-]))/gi
+  /(?:\bor\s+simil[ae]r(?:\s*(?:\\n|n\b))?|\bsimil[ae]r\s+hotel\b|(?<=^|[\s(/,-])simil[ae]r(?:\s*(?:\\n|n\b))?(?=$|[\s)/,-]))/gi
 
 const STRAY_NEWLINE_TOKEN_RE =
   /(?:\\n|(?<=\S)\s+n)(?=\s*(?:[/+|,;-]|\bx\b|$))/gi
@@ -90,6 +90,7 @@ const TRAILING_SHUTTLE_RE =
 const TRAILING_IBRAHIM_KHALIL_ROAD_RE =
   /(?:\s+[-–—,:]?\s*|\s*[-–—,:]\s*)\bibrahim\s+khalil\s+(?:road|rd\.?|st\.?|street)\b(?=\s*\/|$)/gi
 const AL_HYPHEN_SPACING_RE = /\b(al|el|ul)\s*-\s*/gi
+const HYPHEN_NUMBER_SPACING_RE = /\s*-\s*(\d+)\b/g
 const CONTROL_OR_ZW_RE = /[\u0000-\u0020\u007F-\u009F\u200B-\u200D\uFEFF]+/g
 
 const ALLOWED_GOOGLE_MAPS_HOSTS = new Set([
@@ -153,8 +154,27 @@ const TRANSLITERATION_MAP: Readonly<Record<string, string>> = {
   ajyad: "ajyad",
   lolo: "lulu",
   lulu: "lulu",
-  hiujra: "hijra",
-  hijra: "hijra",
+  hiujra: "hijrah",
+  hijra: "hijrah",
+  hijrah: "hijrah",
+  tabah: "taibah",
+  taibah: "taibah",
+  taiba: "taibah",
+  taybah: "taibah",
+  rou: "rua",
+  roua: "rua",
+  roaa: "rua",
+  rua: "rua",
+  zehbi: "zahbi",
+  zahbi: "zahbi",
+  ajiyal: "ajyal",
+  ajyal: "ajyal",
+  qasar: "qasr",
+  qasr: "qasr",
+  markaziyah: "markazia",
+  markaziah: "markazia",
+  markaziya: "markazia",
+  markazia: "markazia",
   madain: "madinah",
   johra: "jawhara",
   jawhara: "jawhara",
@@ -195,6 +215,9 @@ const CANONICAL_STOPWORDS = new Set([
   "inn",
   "plaza",
   "residence",
+  "shuttle",
+  "markazia",
+  "markaziyah",
   "makkah",
   "madinah",
   "al",
@@ -417,6 +440,7 @@ function cleanHotelPhrase(raw: string): string {
           .replace(TRAILING_IBRAHIM_KHALIL_ROAD_RE, " ")
           .replace(STRAY_NEWLINE_TOKEN_RE, " ")
           .replace(AL_HYPHEN_SPACING_RE, "$1 ")
+          .replace(HYPHEN_NUMBER_SPACING_RE, " $1")
       )
     )
     if (next === current) break
@@ -630,10 +654,16 @@ export function canonicalizeHotelName(
   OR_SIMILAR_RE.lastIndex = 0
 
   const withoutParens = stripParentheticalMetadata(scrubbed)
+  const withoutParensAndOld = withoutParens.replace(
+    SLASH_OLD_OR_EX_NAME_RE,
+    " "
+  )
+  // Split compound `/` / `+` / `x` segments BEFORE OR_SIMILAR_RE runs so labels like
+  // "ARJWAN AL MADINAH /SIMILER MARKAZIA" isolate "ARJWAN AL MADINAH" cleanly.
+  const segments = splitSlashSegments(withoutParensAndOld)
   const cleanedFull = cleanHotelPhrase(withoutParens)
   const normalizedAlias = buildNormalizedAlias(cleanedFull)
 
-  const segments = splitSlashSegments(cleanedFull)
   const orSimilar = orSimilarFromText || segments.length > 1
   let primarySegment = ""
   for (let idx = 0; idx < segments.length; idx += 1) {
@@ -747,14 +777,29 @@ export function findBestCanonicalHotelMatch(
     }
   }
 
+  const recomputedByHotelId = new Map<string, CanonicalHotelResult>()
+  const getRecomputedHotel = (
+    hotel: CanonicalHotelMatchCandidate
+  ): CanonicalHotelResult => {
+    const cached = recomputedByHotelId.get(hotel.id)
+    if (cached) return cached
+    const computed = canonicalizeHotelName(city, hotel.name)
+    recomputedByHotelId.set(hotel.id, computed)
+    return computed
+  }
+
   // Tier 2: Exact canonicalKey match on existingHotels in same city
+  // Always compare fresh `canonicalizeHotelName(city, hotel.name).canonicalKey`
+  // alongside stored `hotel.canonicalKey` so stale DB keys never create duplicates.
   if (candidate.canonicalKey) {
     const exactHotel = existingHotels.find((hotel) => {
       if (hotel.city !== city) return false
-      const key =
-        hotel.canonicalKey.trim() ||
-        canonicalizeHotelName(city, hotel.name).canonicalKey
-      return Boolean(key) && key === candidate.canonicalKey
+      const storedKey = hotel.canonicalKey.trim()
+      if (storedKey && storedKey === candidate.canonicalKey) {
+        return true
+      }
+      const recomputedKey = getRecomputedHotel(hotel).canonicalKey
+      return Boolean(recomputedKey) && recomputedKey === candidate.canonicalKey
     })
     if (exactHotel) {
       return { hotelId: exactHotel.id, matchTier: "canonical_key" }
@@ -771,18 +816,30 @@ export function findBestCanonicalHotelMatch(
 
   for (const hotel of existingHotels) {
     if (hotel.city !== city) continue
-    const hotelTokens = hotel.canonicalKey.trim()
+    const tokenSets: string[][] = []
+    const recomputedTokens = getRecomputedHotel(hotel).tokens
+    if (recomputedTokens.length >= 2) {
+      tokenSets.push(recomputedTokens)
+    }
+    const storedTokens = hotel.canonicalKey.trim()
       ? hotel.canonicalKey.trim().split("-").filter(Boolean)
-      : canonicalizeHotelName(city, hotel.name).tokens
+      : []
+    if (
+      storedTokens.length >= 2 &&
+      storedTokens.join("-") !== recomputedTokens.join("-")
+    ) {
+      tokenSets.push(storedTokens)
+    }
 
-    if (hotelTokens.length < 2) continue
-    const hotelNums = extractNumericTokens(hotelTokens)
-    if (!setsEqual(candidateNums, hotelNums)) continue
+    for (const hotelTokens of tokenSets) {
+      const hotelNums = extractNumericTokens(hotelTokens)
+      if (!setsEqual(candidateNums, hotelNums)) continue
 
-    const score = computeJaccardSimilarity(candidate.tokens, hotelTokens)
-    if (score >= TOKEN_JACCARD_THRESHOLD && score > bestScore) {
-      bestScore = score
-      bestHotelId = hotel.id
+      const score = computeJaccardSimilarity(candidate.tokens, hotelTokens)
+      if (score >= TOKEN_JACCARD_THRESHOLD && score > bestScore) {
+        bestScore = score
+        bestHotelId = hotel.id
+      }
     }
   }
 
