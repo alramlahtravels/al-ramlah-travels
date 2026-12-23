@@ -30,6 +30,10 @@ import {
   normalizePublicPhone,
   toWaMeUrl,
 } from "@/components/public/public-utils"
+import {
+  formatFlightStopSummary,
+  formatTriStateMealLabel,
+} from "@/components/seo/umrah-pricing-helpers"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -58,7 +62,7 @@ import { DEFAULT_COMPANY_INFO } from "@/lib/company-info"
 import { formatDisplayDate } from "@/lib/domain/date-formatters"
 import type { PublicGroupTicketDto } from "@/lib/seo/public-queries"
 import { readStoredAttribution } from "@/lib/seo/utm"
-import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
+import { resolveMatchedTicketOffer } from "@/lib/umrah/display-formatters"
 
 export interface GroupTicketBookingModalProps {
   ticket: PublicGroupTicketDto
@@ -75,70 +79,8 @@ export interface GroupTicketBookingModalProps {
 }
 
 /**
- * Resolves the active ticket offer for the requested seated passenger count,
- * matching a `backupOffers` entry when the primary offer lacks enough open seats.
- */
-interface ActiveTicketOffer {
-  ticketId: string
-  ticketCode: string
-  seatsRemaining: number
-  totalSeats: number
-  adultPricePkr: number
-  childPricePkr: number
-  infantPricePkr: number
-  baggageAllowance: string | null
-  mealIncluded: boolean
-  isBackup: boolean
-}
-
-function resolveMatchedTicketOffer(
-  ticket: PublicGroupTicketDto,
-  totalSeatsNeeded: number
-): ActiveTicketOffer {
-  const primarySeats = Math.max(0, ticket.seatsRemaining)
-  const primaryCode = maskPublicVendorCode(ticket.ticketCode) || ticket.slug
-  const primary: ActiveTicketOffer = {
-    ticketId: ticket.id,
-    ticketCode: primaryCode,
-    seatsRemaining: primarySeats,
-    totalSeats: ticket.totalSeats,
-    adultPricePkr: ticket.adultPricePkr,
-    childPricePkr: ticket.childPricePkr,
-    infantPricePkr: ticket.infantPricePkr,
-    baggageAllowance: ticket.baggageAllowance,
-    mealIncluded: ticket.mealIncluded,
-    isBackup: false,
-  }
-
-  if (primarySeats >= totalSeatsNeeded) {
-    return primary
-  }
-
-  const backupOffers = ticket.backupOffers ?? []
-  const matchedBackup = backupOffers.find(
-    (offer) => Math.max(0, offer.seatsRemaining) >= totalSeatsNeeded
-  )
-  if (!matchedBackup) {
-    return primary
-  }
-
-  return {
-    ticketId: matchedBackup.ticketId,
-    ticketCode: maskPublicVendorCode(matchedBackup.ticketCode) || ticket.slug,
-    seatsRemaining: Math.max(0, matchedBackup.seatsRemaining),
-    totalSeats: matchedBackup.totalSeats,
-    adultPricePkr: matchedBackup.adultPricePkr,
-    childPricePkr: matchedBackup.childPricePkr,
-    infantPricePkr: matchedBackup.infantPricePkr,
-    baggageAllowance: matchedBackup.baggageAllowance,
-    mealIncluded: matchedBackup.mealIncluded,
-    isBackup: true,
-  }
-}
-
-/**
  * Clamps optional URL-prefilled passenger counts safely against the live
- * remaining seats on the selected group ticket block (`adults + children <= seatsRemaining`).
+ * remaining seats AND Adult-Only child/infant eligibility (`FLOW-01`, `FLOW-02`).
  */
 export function clampGroupTicketInitialPassengers(
   initial:
@@ -148,7 +90,11 @@ export function clampGroupTicketInitialPassengers(
         infants: number
       }
     | undefined,
-  seatsRemaining: number
+  seatsRemaining: number,
+  eligibility?: {
+    allowsChildren?: boolean
+    allowsInfants?: boolean
+  }
 ): { adults: number; children: number; infants: number } {
   const remaining = Math.max(0, Math.floor(seatsRemaining))
   const rawAdults = Number.isFinite(initial?.adults)
@@ -165,8 +111,14 @@ export function clampGroupTicketInitialPassengers(
   const adults = Math.max(1, Math.min(maxSeated, rawAdults))
   const maxChildrenForSeats =
     remaining > 0 ? Math.max(0, remaining - adults) : 0
-  const children = Math.max(0, Math.min(20, maxChildrenForSeats, rawChildren))
-  const infants = Math.max(0, Math.min(10, adults, rawInfants))
+  const children =
+    eligibility?.allowsChildren === false
+      ? 0
+      : Math.max(0, Math.min(20, maxChildrenForSeats, rawChildren))
+  const infants =
+    eligibility?.allowsInfants === false
+      ? 0
+      : Math.max(0, Math.min(10, adults, rawInfants))
 
   return { adults, children, infants }
 }
@@ -260,13 +212,39 @@ export function GroupTicketBookingModal({
     return maxSeats
   }, [ticket.seatsRemaining, ticket.backupOffers])
 
+  const canEverBookChildren = useMemo(
+    () =>
+      ticket.allowsChildren !== false ||
+      (ticket.backupOffers ?? []).some(
+        (b) => b.allowsChildren !== false && b.seatsRemaining > 0
+      ),
+    [ticket.allowsChildren, ticket.backupOffers]
+  )
+  const canEverBookInfants = useMemo(
+    () =>
+      ticket.allowsInfants !== false ||
+      (ticket.backupOffers ?? []).some(
+        (b) => b.allowsInfants !== false && b.seatsRemaining > 0
+      ),
+    [ticket.allowsInfants, ticket.backupOffers]
+  )
+
   const clampedInitial = useMemo(
     () =>
       clampGroupTicketInitialPassengers(
         initialPassengers,
-        maxAvailableBlockSeats
+        maxAvailableBlockSeats,
+        {
+          allowsChildren: canEverBookChildren,
+          allowsInfants: canEverBookInfants,
+        }
       ),
-    [initialPassengers, maxAvailableBlockSeats]
+    [
+      initialPassengers,
+      maxAvailableBlockSeats,
+      canEverBookChildren,
+      canEverBookInfants,
+    ]
   )
 
   const form = useForm<GroupTicketFormValues>({
@@ -305,8 +283,27 @@ export function GroupTicketBookingModal({
   const carrierName = ticket.airline?.name ?? ticket.airlineNameSnapshot
   const totalSeatsNeeded = adults + children
   const activeOffer = useMemo(
-    () => resolveMatchedTicketOffer(ticket, totalSeatsNeeded),
-    [ticket, totalSeatsNeeded]
+    () =>
+      resolveMatchedTicketOffer(ticket, totalSeatsNeeded, {
+        children,
+        infants,
+      }),
+    [ticket, totalSeatsNeeded, children, infants]
+  )
+  const stopInfo = useMemo(
+    () =>
+      formatFlightStopSummary({
+        isDirect: activeOffer.isDirect,
+        stopsCount: activeOffer.stopsCount,
+        viaAirportCode: activeOffer.viaAirportCode,
+        segments: activeOffer.segments,
+      }),
+    [
+      activeOffer.isDirect,
+      activeOffer.stopsCount,
+      activeOffer.viaAirportCode,
+      activeOffer.segments,
+    ]
   )
 
   const initialKey = `${ticket.id}:${clampedInitial.adults}:${clampedInitial.children}:${clampedInitial.infants}`
@@ -327,7 +324,11 @@ export function GroupTicketBookingModal({
           ? activeOffer
           : resolveMatchedTicketOffer(
               ticket,
-              clampedInitial.adults + clampedInitial.children
+              clampedInitial.adults + clampedInitial.children,
+              {
+                children: clampedInitial.children,
+                infants: clampedInitial.infants,
+              }
             )
       trackPublicEvent("booking_drawer_opened", {
         booking_source: "group_ticket",
@@ -362,15 +363,30 @@ export function GroupTicketBookingModal({
   const totalPassports = adults + children + infants
   const isSoldOut =
     remainingSeats <= 0 || (!activeOffer.isBackup && ticket.status === "sold_out")
-  const isOverCapacity = partySeatCount > remainingSeats
+  const isOverCapacity =
+    partySeatCount > remainingSeats ||
+    activeOffer.ineligibilityReason === "insufficient_seats"
+  const isAdultOnlyBlocked =
+    activeOffer.ineligibilityReason === "adult_only_children" ||
+    activeOffer.ineligibilityReason === "adult_only_infants"
+  const isAdultOnlyBlock = !canEverBookChildren || !canEverBookInfants
 
   const adultFare =
     activeOffer.adultPricePkr > 0 ? activeOffer.adultPricePkr : 0
   const effectiveChildFare =
-    activeOffer.childPricePkr > 0 ? activeOffer.childPricePkr : adultFare
+    !activeOffer.allowsChildren
+      ? 0
+      : activeOffer.childPricePkr > 0
+        ? activeOffer.childPricePkr
+        : adultFare
   const effectiveInfantFare =
-    activeOffer.infantPricePkr > 0 ? activeOffer.infantPricePkr : 0
-  const hasUnpricedInfant = infants > 0 && effectiveInfantFare <= 0
+    !activeOffer.allowsInfants
+      ? 0
+      : activeOffer.infantPricePkr > 0
+        ? activeOffer.infantPricePkr
+        : 0
+  const hasUnpricedInfant =
+    infants > 0 && activeOffer.allowsInfants && effectiveInfantFare <= 0
 
   const isPriceAvailable = adultFare > 0
   const estimatedTotal = useMemo(() => {
@@ -400,12 +416,14 @@ export function GroupTicketBookingModal({
   }
 
   function updateChildren(delta: number) {
+    if (!canEverBookChildren && delta > 0) return
     const next = Math.max(0, Math.min(20, children + delta))
     form.setValue("children", next, { shouldValidate: true })
     setSubmissionKey(createSubmissionKey("tkt"))
   }
 
   function updateInfants(delta: number) {
+    if (!canEverBookInfants && delta > 0) return
     const next = Math.max(0, Math.min(10, adults, infants + delta))
     form.setValue("infants", next, { shouldValidate: true })
     setSubmissionKey(createSubmissionKey("tkt"))
@@ -507,6 +525,8 @@ export function GroupTicketBookingModal({
       bookingMutation.isPending ||
       isSoldOut ||
       isOverCapacity ||
+      isAdultOnlyBlocked ||
+      !activeOffer.eligible ||
       !isPriceAvailable
     ) {
       return
@@ -884,24 +904,97 @@ export function GroupTicketBookingModal({
                       aria-hidden="true"
                     />
                     <span>
-                      {activeOffer.mealIncluded
-                        ? "In-Flight Meal Included"
-                        : "No Meal Included"}
+                      {formatTriStateMealLabel(activeOffer.mealIncluded)}
                     </span>
                   </span>
+                  {!stopInfo.isDirect ? (
+                    <span className="inline-flex items-center rounded-md border border-gold-border/60 bg-accent/60 px-2 py-0.5 font-mono font-semibold text-primary tabular-nums">
+                      {stopInfo.badgeLabel}
+                    </span>
+                  ) : null}
+                  {isAdultOnlyBlock ? (
+                    <span className="inline-flex items-center rounded-md border border-status-warning-border bg-status-warning-bg px-2 py-0.5 font-semibold text-status-warning">
+                      Adults Only (12+)
+                    </span>
+                  ) : null}
                 </div>
+                {!stopInfo.isDirect && stopInfo.outboundLegs.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-xs text-muted-foreground tabular-nums">
+                    {stopInfo.outboundLegs.map((leg, legIdx) => (
+                      <span key={`modal-leg-${legIdx}`}>
+                        Leg {legIdx + 1}:{" "}
+                        <span className="font-mono font-semibold text-foreground">
+                          {leg.from} → {leg.to}
+                        </span>
+                        {leg.flightNumber ? (
+                          <>
+                            {" "}
+                            (
+                            <span className="font-mono">
+                              {leg.flightNumber}
+                            </span>
+                            )
+                          </>
+                        ) : null}
+                        {leg.departureTime && leg.arrivalTime ? (
+                          <>
+                            {" "}
+                            <span className="font-mono">
+                              {leg.departureTime}
+                            </span>{" "}
+                            to{" "}
+                            <span className="font-mono">{leg.arrivalTime}</span>
+                          </>
+                        ) : null}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
               </div>
+
+              {isAdultOnlyBlock ? (
+                <Alert className="border-status-warning-border bg-status-warning-bg text-foreground">
+                  <AlertCircle
+                    className="text-status-warning"
+                    aria-hidden="true"
+                  />
+                  <AlertTitle className="text-status-warning">
+                    Adults Only Group Allotment (12+ Years)
+                  </AlertTitle>
+                  <AlertDescription className="text-xs text-foreground">
+                    This carrier seat block only accepts adult passengers aged
+                    12 and above.{" "}
+                    {!canEverBookChildren
+                      ? "Child seats (2–11 yrs) are not permitted on this allotment. "
+                      : ""}
+                    {!canEverBookInfants
+                      ? "Lap infants (<2 yrs) are not permitted on this allotment. "
+                      : ""}
+                    Contact our ticketing desk on WhatsApp for family-eligible
+                    alternatives on this route.
+                  </AlertDescription>
+                </Alert>
+              ) : null}
 
               {activeOffer.isBackup ? (
                 <Alert className="border-gold-border bg-accent/55 text-primary">
                   <AlertCircle className="text-gold-text" aria-hidden="true" />
-                  <AlertTitle>Matched Open Seat Block</AlertTitle>
+                  <AlertTitle>
+                    {ticket.allowsChildren === false ||
+                    ticket.allowsInfants === false
+                      ? "Matched Family-Eligible Seat Block"
+                      : "Matched Open Seat Block"}
+                  </AlertTitle>
                   <AlertDescription className="text-xs text-foreground">
                     For{" "}
                     <span className="font-mono font-semibold tabular-nums">
                       {partySeatCount}
                     </span>{" "}
-                    seated passengers, we matched an open seat block with{" "}
+                    seated passengers
+                    {children > 0 || infants > 0
+                      ? " (including children/infants)"
+                      : ""}
+                    , we matched an eligible seat block with{" "}
                     <span className="font-mono font-semibold tabular-nums">
                       {activeOffer.seatsRemaining}
                     </span>{" "}
@@ -974,9 +1067,11 @@ export function GroupTicketBookingModal({
                         Children (2 to 11)
                       </span>
                       <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                        {effectiveChildFare > 0
-                          ? formatPkr(effectiveChildFare)
-                          : "On Request"}
+                        {!canEverBookChildren
+                          ? "Not Eligible (Adults Only)"
+                          : effectiveChildFare > 0
+                            ? formatPkr(effectiveChildFare)
+                            : "On Request"}
                       </span>
                     </div>
                     <ButtonGroup
@@ -1002,7 +1097,7 @@ export function GroupTicketBookingModal({
                         variant="outline"
                         size="icon-sm"
                         aria-label="Increase children"
-                        disabled={children >= 20}
+                        disabled={!canEverBookChildren || children >= 20}
                         onClick={() => updateChildren(1)}
                         className="min-h-9 min-w-9"
                       >
@@ -1018,9 +1113,11 @@ export function GroupTicketBookingModal({
                         Infants (0 seats)
                       </span>
                       <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                        {effectiveInfantFare > 0
-                          ? formatPkr(effectiveInfantFare)
-                          : "On Request"}
+                        {!canEverBookInfants
+                          ? "Not Eligible (Adults Only)"
+                          : effectiveInfantFare > 0
+                            ? formatPkr(effectiveInfantFare)
+                            : "On Request"}
                       </span>
                     </div>
                     <ButtonGroup
@@ -1046,7 +1143,10 @@ export function GroupTicketBookingModal({
                         variant="outline"
                         size="icon-sm"
                         aria-label="Increase infants"
-                        disabled={infants >= Math.min(10, adults)}
+                        disabled={
+                          !canEverBookInfants ||
+                          infants >= Math.min(10, adults)
+                        }
                         onClick={() => updateInfants(1)}
                         className="min-h-9 min-w-9"
                       >
@@ -1055,6 +1155,21 @@ export function GroupTicketBookingModal({
                     </ButtonGroup>
                   </div>
                 </div>
+
+                {isAdultOnlyBlocked ? (
+                  <Alert
+                    variant="destructive"
+                    className="border-status-danger-border bg-status-danger-bg text-status-danger"
+                  >
+                    <AlertCircle aria-hidden="true" />
+                    <AlertTitle>Adults-Only Fare Policy</AlertTitle>
+                    <AlertDescription>
+                      {activeOffer.ineligibilityReason === "adult_only_children"
+                        ? "No open seat block on this flight permits children (2–11 yrs) for the selected party size. Reduce children to 0 or message our ticketing desk for a family-eligible flight."
+                        : "No open seat block on this flight permits lap infants (<2 yrs) for the selected party size. Reduce infants to 0 or message our ticketing desk for a family-eligible flight."}
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
 
                 {isOverCapacity ? (
                   <Alert
@@ -1272,6 +1387,8 @@ export function GroupTicketBookingModal({
                     bookingMutation.isPending ||
                     isSoldOut ||
                     isOverCapacity ||
+                    isAdultOnlyBlocked ||
+                    !activeOffer.eligible ||
                     !isPriceAvailable
                   }
                   className="bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"

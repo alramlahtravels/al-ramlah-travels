@@ -49,7 +49,7 @@ export async function generateStaticParams(): Promise<
   Array<{ route: string }>
 > {
   try {
-    const corridors = await getPopularPublicTicketCorridors(12)
+    const corridors = await getPopularPublicTicketCorridors(60)
     return corridors.map((c) => ({ route: c.routeSlug }))
   } catch {
     return []
@@ -166,14 +166,21 @@ const SAUDI_CORRIDOR_CODES = new Set([
   "YNB",
   "GIZ",
   "AHB",
+  "HAS",
+  "ABT",
 ])
 
 const GULF_CORRIDOR_CODES = new Set([
   "DXB",
   "SHJ",
   "AUH",
+  "RKT",
+  "AAN",
+  "FJR",
   "DOH",
   "MCT",
+  "SLL",
+  "OHS",
   "BAH",
   "KWI",
 ])
@@ -208,7 +215,7 @@ function buildCorridorCarrierRows(
         tier: "Full-Service Flag Carriers",
         badgeLabel: "5L Zamzam Eligible",
         badgeTone: "success",
-        carriers: "Saudia (SV), PIA (PK), AirSial (PF)",
+        carriers: "Saudia (SV), Riyadh Air (RX), PIA (PK), AirSial (PF)",
         checkedBaggage: "30 kg or 2×23 kg checked",
         cabinBaggage: "7 kg cabin",
         mealsAndZamzam:
@@ -219,7 +226,8 @@ function buildCorridorCarrierRows(
         tier: "Budget Direct Carriers",
         badgeLabel: "Value PKR Fares",
         badgeTone: "outline",
-        carriers: "Airblue (PA), Fly Jinnah (9P), Flynas (XY), SalamAir (OV)",
+        carriers:
+          "Airblue (PA), Fly Jinnah (9P), Flynas (XY), flyadeal (F3), SalamAir (OV)",
         checkedBaggage: "20–30 kg checked",
         cabinBaggage: "5–7 kg cabin",
         mealsAndZamzam:
@@ -236,7 +244,7 @@ function buildCorridorCarrierRows(
         badgeLabel: "Hot Meals & Full Baggage",
         badgeTone: "success",
         carriers:
-          "Saudia (SV), PIA (PK), AirSial (PF), Emirates (EK), Qatar Airways (QR)",
+          "Saudia (SV), PIA (PK), AirSial (PF), Emirates (EK), Qatar Airways (QR), Gulf Air (GF), Oman Air (WY)",
         checkedBaggage: "30 kg or 2×23 kg checked",
         cabinBaggage: "7 kg cabin",
         mealsAndZamzam:
@@ -263,7 +271,8 @@ function buildCorridorCarrierRows(
       tier: "Full-Service Flag Carriers",
       badgeLabel: "Hot Meals Included",
       badgeTone: "success",
-      carriers: "PIA (PK), Saudia (SV), AirSial (PF) & full-service carriers",
+      carriers:
+        "PIA (PK), Saudia (SV), Riyadh Air (RX), AirSial (PF), Gulf Air (GF), Oman Air (WY) & full-service carriers",
       checkedBaggage: "30 kg or 2×23 kg checked",
       cabinBaggage: "7 kg cabin",
       mealsAndZamzam:

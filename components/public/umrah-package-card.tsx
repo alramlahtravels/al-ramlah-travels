@@ -23,7 +23,9 @@ import type {
 import { formatShortDisplayDate } from "@/lib/domain/date-formatters"
 import { formatPkr, getTodayPktIso } from "@/components/public/public-utils"
 import {
+  formatFlightStopSummary,
   formatTierPriceOrOnRequest,
+  resolveOrderedHaramainStayDisplay,
   TIER_DISPLAY_LABELS,
 } from "@/components/seo/umrah-pricing-helpers"
 import { Badge } from "@/components/ui/badge"
@@ -89,6 +91,26 @@ export interface UmrahPackageCardDepartureInput {
   flightScheduleSummary?: string | null
   baggageAllowance?: string | null
   routingNote?: string | null
+  arrivalAirportCode?: string | null
+  isDirect?: boolean
+  stopsCount?: number
+  viaAirportCode?: string | null
+  segments?: {
+    readonly outbound?: ReadonlyArray<{
+      readonly departureAirportCode?: string | null
+      readonly arrivalAirportCode?: string | null
+      readonly flightNumber?: string | null
+      readonly departureTime?: string | null
+      readonly arrivalTime?: string | null
+    }> | null
+    readonly return?: ReadonlyArray<{
+      readonly departureAirportCode?: string | null
+      readonly arrivalAirportCode?: string | null
+      readonly flightNumber?: string | null
+      readonly departureTime?: string | null
+      readonly arrivalTime?: string | null
+    }> | null
+  } | null
 }
 
 export interface UmrahPackageCardItem {
@@ -97,6 +119,11 @@ export interface UmrahPackageCardItem {
   title: string
   tier: string
   packageMode?: "with_flight" | "land_only"
+  citySequence?: string | null
+  stayLegsJson?: ReadonlyArray<{
+    readonly city: "makkah" | "madinah"
+    readonly nights: number
+  }> | null
   durationDays: number
   makkahNights: number
   madinahNights: number
@@ -387,6 +414,20 @@ export function UmrahPackageCard<T extends UmrahPackageCardItem>({
 
   const originAirport =
     primaryBatch?.departureCity?.airportCode?.toUpperCase() || null
+  const orderedStay = resolveOrderedHaramainStayDisplay({
+    arrivalAirportCode: primaryBatch?.arrivalAirportCode,
+    citySequence: pkg.citySequence,
+    stays: pkg.stayLegsJson,
+    makkahNights: pkg.makkahNights,
+    madinahNights: pkg.madinahNights,
+    packageMode: pkg.packageMode,
+  })
+  const stopInfo = formatFlightStopSummary({
+    isDirect: primaryBatch?.isDirect,
+    stopsCount: primaryBatch?.stopsCount,
+    viaAirportCode: primaryBatch?.viaAirportCode,
+    segments: primaryBatch?.segments,
+  })
 
   return (
     <article className="group @container flex h-full flex-col justify-between overflow-hidden rounded-2xl border border-border bg-card shadow-xs transition-colors hover:border-gold-border motion-reduce:transition-none">
@@ -422,14 +463,26 @@ export function UmrahPackageCard<T extends UmrahPackageCardItem>({
               )}
 
               {!isLandOnly && originAirport ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-xs font-semibold text-gold tabular-nums">
+                <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 font-mono text-xs font-semibold text-gold tabular-nums">
                   <span>{originAirport}</span>
                   <ArrowRight className="size-3" aria-hidden="true" />
-                  <span>JED</span>
+                  <span>{orderedStay.arrivalAirportCode ?? "JED"}</span>
                 </span>
               ) : isLandOnly ? (
                 <span className="text-xs font-medium text-primary-foreground/85">
                   Ground &amp; Sanctuary
+                </span>
+              ) : null}
+
+              {!isLandOnly && !stopInfo.isDirect ? (
+                <span className="inline-flex items-center rounded-full border border-gold/45 bg-sidebar/75 px-2 py-0.5 font-mono text-xs font-semibold text-gold tabular-nums">
+                  {stopInfo.badgeLabel}
+                </span>
+              ) : null}
+
+              {orderedStay.startsInMadinah ? (
+                <span className="inline-flex items-center rounded-full border border-gold/45 bg-sidebar/75 px-2 py-0.5 font-mono text-xs font-semibold text-gold tabular-nums">
+                  {orderedStay.sequencePill}
                 </span>
               ) : null}
             </div>
@@ -441,8 +494,21 @@ export function UmrahPackageCard<T extends UmrahPackageCardItem>({
                 <span className="font-mono">{pkg.durationDays}</span> Days
               </span>
               <span className="text-primary-foreground/80">
-                <span className="font-mono">{pkg.makkahNights}</span>N Makkah /{" "}
-                <span className="font-mono">{pkg.madinahNights}</span>N Madinah
+                {orderedStay.startsInMadinah ? (
+                  <>
+                    <span className="font-mono">{pkg.madinahNights}</span>N
+                    Madinah /{" "}
+                    <span className="font-mono">{pkg.makkahNights}</span>N
+                    Makkah
+                  </>
+                ) : (
+                  <>
+                    <span className="font-mono">{pkg.makkahNights}</span>N
+                    Makkah /{" "}
+                    <span className="font-mono">{pkg.madinahNights}</span>N
+                    Madinah
+                  </>
+                )}
               </span>
             </div>
           </div>
@@ -511,111 +577,125 @@ export function UmrahPackageCard<T extends UmrahPackageCardItem>({
             </Link>
           </h3>
 
-          {/* Dual-Sanctuary Architectural Grid (Makkah & Madinah side-by-side inside flat bg-secondary/65 well) */}
+          {/* Dual-Sanctuary Architectural Grid (ordered by true city sequence inside flat bg-secondary/65 well) */}
           <div className="grid grid-cols-1 divide-y divide-border/80 rounded-xl bg-secondary/65 text-xs sm:grid-cols-2 sm:divide-x sm:divide-y-0">
-            {/* Makkah Sanctuary Cell */}
-            <div className="flex min-w-0 flex-col justify-between gap-2 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <Link
-                  href="/hotels/makkah"
-                  className="inline-flex items-center gap-1 font-semibold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            {orderedStay.cityOrder.map((cityKey) =>
+              cityKey === "makkah" ? (
+                <div
+                  key="cell-makkah"
+                  className="flex min-w-0 flex-col justify-between gap-2 p-3"
                 >
-                  <Building2 className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>
-                    Makkah (
-                    <span className="font-mono tabular-nums">
-                      {pkg.makkahNights}
+                  <div className="flex items-center justify-between gap-2">
+                    <Link
+                      href="/hotels/makkah"
+                      className="inline-flex items-center gap-1 font-semibold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    >
+                      <Building2
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        Makkah (
+                        <span className="font-mono tabular-nums">
+                          {pkg.makkahNights}
+                        </span>
+                        N)
+                      </span>
+                    </Link>
+                    {makkah.stars ? (
+                      <span className="inline-flex items-center gap-0.5 font-mono font-semibold text-gold-text tabular-nums">
+                        <Star
+                          className="size-3 fill-gold text-gold-text"
+                          aria-hidden="true"
+                        />
+                        <span>{makkah.stars}</span>
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <span className="line-clamp-2 text-sm font-semibold text-foreground">
+                    {makkah.name}
+                  </span>
+
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                      {makkah.distanceText}
                     </span>
-                    N)
-                  </span>
-                </Link>
-                {makkah.stars ? (
-                  <span className="inline-flex items-center gap-0.5 font-mono font-semibold text-gold-text tabular-nums">
-                    <Star
-                      className="size-3 fill-gold text-gold-text"
-                      aria-hidden="true"
-                    />
-                    <span>{makkah.stars}</span>
-                  </span>
-                ) : null}
-              </div>
-
-              <span className="line-clamp-2 text-sm font-semibold text-foreground">
-                {makkah.name}
-              </span>
-
-              <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                  {makkah.distanceText}
-                </span>
-                <span
-                  className={
-                    makkah.isShuttle
-                      ? "inline-flex shrink-0 items-center gap-1 rounded-full bg-background px-2 py-0.5 text-xs font-semibold text-gold-text"
-                      : "inline-flex shrink-0 items-center gap-1 rounded-full bg-background px-2 py-0.5 text-xs font-semibold text-primary"
-                  }
-                >
-                  {makkah.isShuttle ? (
-                    <Bus className="size-3" aria-hidden="true" />
-                  ) : (
-                    <Footprints className="size-3" aria-hidden="true" />
-                  )}
-                  <span>{makkah.isShuttle ? "Shuttle" : "Walk"}</span>
-                </span>
-              </div>
-            </div>
-
-            {/* Madinah Sanctuary Cell */}
-            <div className="flex min-w-0 flex-col justify-between gap-2 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <Link
-                  href="/hotels/madinah"
-                  className="inline-flex items-center gap-1 font-semibold text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                >
-                  <Building2 className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>
-                    Madinah (
-                    <span className="font-mono tabular-nums">
-                      {pkg.madinahNights}
+                    <span
+                      className={
+                        makkah.isShuttle
+                          ? "inline-flex shrink-0 items-center gap-1 rounded-full bg-background px-2 py-0.5 text-xs font-semibold text-gold-text"
+                          : "inline-flex shrink-0 items-center gap-1 rounded-full bg-background px-2 py-0.5 text-xs font-semibold text-primary"
+                      }
+                    >
+                      {makkah.isShuttle ? (
+                        <Bus className="size-3" aria-hidden="true" />
+                      ) : (
+                        <Footprints className="size-3" aria-hidden="true" />
+                      )}
+                      <span>{makkah.isShuttle ? "Shuttle" : "Walk"}</span>
                     </span>
-                    N)
-                  </span>
-                </Link>
-                {madinah.stars ? (
-                  <span className="inline-flex items-center gap-0.5 font-mono font-semibold text-gold-text tabular-nums">
-                    <Star
-                      className="size-3 fill-gold text-gold-text"
-                      aria-hidden="true"
-                    />
-                    <span>{madinah.stars}</span>
-                  </span>
-                ) : null}
-              </div>
-
-              <span className="line-clamp-2 text-sm font-semibold text-foreground">
-                {madinah.name}
-              </span>
-
-              <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                  {madinah.distanceText}
-                </span>
-                <span
-                  className={
-                    madinah.isShuttle
-                      ? "inline-flex shrink-0 items-center gap-1 rounded-full bg-background px-2 py-0.5 text-xs font-semibold text-gold-text"
-                      : "inline-flex shrink-0 items-center gap-1 rounded-full bg-background px-2 py-0.5 text-xs font-semibold text-primary"
-                  }
+                  </div>
+                </div>
+              ) : (
+                <div
+                  key="cell-madinah"
+                  className="flex min-w-0 flex-col justify-between gap-2 p-3"
                 >
-                  {madinah.isShuttle ? (
-                    <Bus className="size-3" aria-hidden="true" />
-                  ) : (
-                    <Footprints className="size-3" aria-hidden="true" />
-                  )}
-                  <span>{madinah.isShuttle ? "Shuttle" : "Walk"}</span>
-                </span>
-              </div>
-            </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <Link
+                      href="/hotels/madinah"
+                      className="inline-flex items-center gap-1 font-semibold text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    >
+                      <Building2
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        Madinah (
+                        <span className="font-mono tabular-nums">
+                          {pkg.madinahNights}
+                        </span>
+                        N)
+                      </span>
+                    </Link>
+                    {madinah.stars ? (
+                      <span className="inline-flex items-center gap-0.5 font-mono font-semibold text-gold-text tabular-nums">
+                        <Star
+                          className="size-3 fill-gold text-gold-text"
+                          aria-hidden="true"
+                        />
+                        <span>{madinah.stars}</span>
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <span className="line-clamp-2 text-sm font-semibold text-foreground">
+                    {madinah.name}
+                  </span>
+
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                      {madinah.distanceText}
+                    </span>
+                    <span
+                      className={
+                        madinah.isShuttle
+                          ? "inline-flex shrink-0 items-center gap-1 rounded-full bg-background px-2 py-0.5 text-xs font-semibold text-gold-text"
+                          : "inline-flex shrink-0 items-center gap-1 rounded-full bg-background px-2 py-0.5 text-xs font-semibold text-primary"
+                      }
+                    >
+                      {madinah.isShuttle ? (
+                        <Bus className="size-3" aria-hidden="true" />
+                      ) : (
+                        <Footprints className="size-3" aria-hidden="true" />
+                      )}
+                      <span>{madinah.isShuttle ? "Shuttle" : "Walk"}</span>
+                    </span>
+                  </div>
+                </div>
+              )
+            )}
           </div>
 
           {/* Primary Departure Strip OR Land-Only Schedule Summary */}

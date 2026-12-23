@@ -217,7 +217,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const [snap, corridors, facetEntries, hotelDetailEntries] = await Promise.all(
     [
       loadSitemapFreshness(),
-      getPopularPublicTicketCorridors(100).catch(() => []),
+      getPopularPublicTicketCorridors(500).catch(() => []),
       getAllIndexableUmrahFacetSitemapEntries().catch(() => []),
       getAllIndexableHotelSpokeSitemapEntries().catch(() => []),
     ]

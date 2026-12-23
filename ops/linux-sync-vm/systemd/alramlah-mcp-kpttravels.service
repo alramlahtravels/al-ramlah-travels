@@ -1,0 +1,33 @@
+[Unit]
+Description=Al Ramlah Travels KPT Travels MCP Coordinator (127.0.0.1:8793, Pure HTTP)
+After=network-online.target
+PartOf=alramlah-mcp-coordinators.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/alramlah/kpttravels-mcp
+Environment=NODE_ENV=production
+Environment=KPTTRAVELS_MCP_PORT=8793
+Environment=KPTTRAVELS_MCP_HOME=/var/lib/alramlah/mcp/kpttravels
+Environment=KPTTRAVELS_MCP_ENV_FILE=/etc/alramlah/env/mcp-kpttravels.env
+EnvironmentFile=/etc/alramlah/env/mcp-kpttravels.env
+Environment=KPTTRAVELS_MCP_HOST=127.0.0.1
+# Canonical non-symlinked path required by import.meta.url entrypoint guard.
+ExecStart=/usr/bin/node /opt/alramlah/kpttravels-mcp/dist/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+UMask=0077
+MemoryHigh=192M
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=64
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=alramlah-mcp-kpttravels
+
+[Install]
+WantedBy=alramlah-mcp-coordinators.target

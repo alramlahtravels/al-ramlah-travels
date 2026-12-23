@@ -13,6 +13,7 @@ import {
   CHUNK_POST_TIMEOUT_MS,
   DeltaIngestionError,
   computeVendorDelta,
+  extractResponseMetrics,
   hashCanonicalItemWithMode,
   ingestVendorDelta,
 } from "../../lib/vendor-sync-runner/delta-ingestor"
@@ -957,16 +958,22 @@ describe("Spec 0068 AC-4 & AC-5: OS-Agnostic Runner Resilience, Structured Alert
       })
     ).toMatchObject({ failureKind: "totp_required", shouldSetCooldown: true })
 
-    // churnedExternalIds (404) separated from failedFlightIds
+    // churnedExternalIds (404) separated from failedFlightIds AND minLeadDays: 0 forwarded to exportDeepFlights
     const homeDir = makeTempDir("alramlah-mcp-")
     const cfg = resolveVendorMcpConfigs({ homeDir })
     fs.mkdirSync(cfg.saer.mcpHomeDir, { recursive: true })
     fs.writeFileSync(cfg.saer.tokenFile, "saer-local-token", "utf8")
+    const capturedSaerRpcBodies: Array<Record<string, unknown>> = []
     const transport = createMcpTransport({
       homeDir,
-      fetchImpl: async (url) => {
+      fetchImpl: async (url, init) => {
         if (String(url).endsWith("/api/health")) {
           return new Response(JSON.stringify({ name: "saer-mcp" }), { status: 200 })
+        }
+        if (typeof init?.body === "string") {
+          capturedSaerRpcBodies.push(
+            JSON.parse(init.body) as Record<string, unknown>
+          )
         }
         return new Response(
           JSON.stringify({
@@ -988,6 +995,12 @@ describe("Spec 0068 AC-4 & AC-5: OS-Agnostic Runner Resilience, Structured Alert
     )
     expect(deep.churnedExternalIds).toEqual(["FLT-404"])
     expect(deep.failedFlightIds).toEqual(["FLT-500"])
+    expect(capturedSaerRpcBodies[0]).toMatchObject({
+      flightIds: ["FLT-404", "FLT-500"],
+      minLeadDays: 0,
+      todayPkt: "2026-12-23",
+      departureDateFrom: "2026-12-23",
+    })
 
     // CDP LocalCore blocked on scheduled runs (including ECONNREFUSED)
     const loaderSpy = vi.fn(async () => ({ exportAlramlah: async () => ({}) }))
@@ -1391,5 +1404,111 @@ describe("Spec 0068 AC-4 & AC-5: OS-Agnostic Runner Resilience, Structured Alert
       ticketsMutated: true,
       hotelsMutated: false,
     })
+  })
+
+  it("extractResponseMetrics maps real server keys (autoUpdated*, closedMissing*) without double-counting and preserves legacy fallbacks on partial chunk errors", async () => {
+    // 1. Exact real POST /api/admin/vendor-sync response keys
+    const realMetrics = extractResponseMetrics({
+      success: true,
+      stagedPackages: 6,
+      stagedTickets: 1,
+      autoPublishedPackages: 4,
+      autoUpdatedPackages: 5,
+      autoPublishedTickets: 2,
+      autoUpdatedTickets: 3,
+      closedMissingPackages: 3,
+      closedMissingDepartures: 3,
+      closedMissingTickets: 2,
+      quarantinedCount: 2,
+      quarantinedRefs: ["ref-q-1", "ref-q-2"],
+    })
+    expect(realMetrics).toEqual({
+      itemsPublished: 14,
+      itemsStaged: 7,
+      itemsQuarantined: 2,
+      itemsClosed: 5,
+      quarantinedRefs: ["ref-q-1", "ref-q-2"],
+    })
+
+    // 2. Departure-only closures still count via closedMissingDepartures
+    expect(
+      extractResponseMetrics({
+        closedMissingPackages: 0,
+        closedMissingDepartures: 2,
+        closedMissingTickets: 1,
+      }).itemsClosed
+    ).toBe(3)
+
+    // 3. Legacy fallback keys + array quarantinedItems inside nested summary
+    const legacyMetrics = extractResponseMetrics({
+      summary: {
+        updatedPublishedPackages: 2,
+        updatedPublishedTickets: 1,
+        packagesStaged: 3,
+        ticketsStaged: 4,
+        reconciledPackagesClosed: 2,
+        reconciledTicketsClosed: 1,
+        closedPackages: 1,
+        closedTickets: 2,
+        quarantinedItems: [{ ref: "q-a" }, { ref: "q-b" }],
+      },
+    })
+    expect(legacyMetrics).toEqual({
+      itemsPublished: 3,
+      itemsStaged: 7,
+      itemsQuarantined: 2,
+      itemsClosed: 6,
+      quarantinedRefs: [],
+    })
+
+    // 4. End-to-end partial failure in ingestVendorDelta preserves real-key published/staged/closed counts
+    const pkgs25 = Array.from({ length: 25 }, (_, i) => makePkg(`saer:m:${i}`))
+    let chunkCall = 0
+    let caught: unknown = null
+    try {
+      await ingestVendorDelta({
+        vendor: "saer",
+        exportedAtIso: "2026-12-23T10:00:00Z",
+        packages: pkgs25,
+        tickets: [],
+        prevHashes: { packages: {}, tickets: {}, hotels: {} },
+        summaryScanHealthy: true,
+        syncUrl: "http://127.0.0.1:3000/api/admin/vendor-sync",
+        syncToken: TEST_SYNC_TOKEN,
+        fetchImpl: async () => {
+          chunkCall += 1
+          if (chunkCall === 1) {
+            return new Response(
+              JSON.stringify({
+                success: true,
+                autoPublishedPackages: 3,
+                autoUpdatedPackages: 14,
+                autoUpdatedTickets: 2,
+                stagedPackages: 1,
+                closedMissingPackages: 4,
+                closedMissingDepartures: 4,
+                closedMissingTickets: 3,
+                quarantinedCount: 1,
+                quarantinedRefs: ["saer:m:0"],
+              }),
+              { status: 200 }
+            )
+          }
+          return new Response(JSON.stringify({ error: "Gateway timeout" }), {
+            status: 504,
+          })
+        },
+        sleepFn: async () => undefined,
+      })
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(DeltaIngestionError)
+    const err = caught as DeltaIngestionError
+    expect(err.itemsPublished).toBe(19)
+    expect(err.itemsStaged).toBe(1)
+    expect(err.itemsClosed).toBe(7)
+    expect(err.itemsQuarantined).toBe(1)
+    expect(err.quarantinedRefs).toEqual(["saer:m:0"])
   })
 })

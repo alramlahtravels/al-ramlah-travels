@@ -17,6 +17,7 @@ import {
   type AlRamlahVendorSyncHotelOptionV2,
   type AlRamlahVendorSyncPackageV2,
   type AlRamlahVendorSyncPayloadV2,
+  type AlRamlahVendorSyncPricingModelV2_1,
   type AlRamlahVendorSyncQuarantinedItemV2_1,
   type AlRamlahVendorSyncTicketV2,
   type VendorFailureKind as ValidationVendorFailureKind,
@@ -118,7 +119,7 @@ export const vendorSyncConfigSchema = z.object({
     .default([])
     .transform((list) => Array.from(new Set(list))),
   activeHoursPkt: activeHoursPktSchema,
-  saerFlightsPerCycle: clampInt(1, 15).default(12),
+  saerFlightsPerCycle: clampInt(1, 10).default(10),
   upskyTabsPerCycle: clampInt(1, 2).default(1),
   jinnahPagesPerCycle: clampInt(1, 8).default(5),
   upskyHotelRatesTtlHours: z.number().finite().min(1).max(168).default(12),
@@ -205,6 +206,22 @@ export const saerQueueStateSchema = z.object({
 export type SaerQueueState = z.infer<typeof saerQueueStateSchema>
 export type SaerQueueStateInput = z.input<typeof saerQueueStateSchema>
 
+export const saerCursorStateSchema = z.object({
+  lastLandPackagesAtIso: z.string().nullable().default(null),
+  lastHotelStaysAtIso: z.string().nullable().default(null),
+  lastHotelTariffHash: z.string().nullable().default(null),
+  lastDiscountCanaryAtIso: z.string().nullable().default(null),
+})
+
+export type SaerCursorState = z.infer<typeof saerCursorStateSchema>
+
+export const kptCursorStateSchema = z.object({
+  lastCatalogAtIso: z.string().nullable().default(null),
+  lastCanaryProbeAtIso: z.string().nullable().default(null),
+})
+
+export type KptCursorState = z.infer<typeof kptCursorStateSchema>
+
 export const upskyCursorStateSchema = z.object({
   nextCategoryIndex: z.number().int().min(0).default(0),
   lastHotelRatesAtIso: z.string().nullable().default(null),
@@ -276,6 +293,16 @@ export const vendorSyncStateSchema = z.object({
       tfc: defaultVendorStateEntry(),
     })),
   saerQueue: saerQueueStateSchema.default(() => ({ flights: {} })),
+  saerCursor: saerCursorStateSchema.default(() => ({
+    lastLandPackagesAtIso: null,
+    lastHotelStaysAtIso: null,
+    lastHotelTariffHash: null,
+    lastDiscountCanaryAtIso: null,
+  })),
+  kptCursor: kptCursorStateSchema.default(() => ({
+    lastCatalogAtIso: null,
+    lastCanaryProbeAtIso: null,
+  })),
   upskyCursor: upskyCursorStateSchema.default(() => ({
     nextCategoryIndex: 0,
     lastHotelRatesAtIso: null,
@@ -515,6 +542,7 @@ export type {
   AlRamlahVendorSyncHotelOptionV2,
   AlRamlahVendorSyncPackageV2,
   AlRamlahVendorSyncPayloadV2,
+  AlRamlahVendorSyncPricingModelV2_1,
   AlRamlahVendorSyncQuarantinedItemV2_1,
   AlRamlahVendorSyncTicketV2,
   ValidationVendorFailureKind,

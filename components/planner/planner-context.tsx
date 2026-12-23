@@ -507,6 +507,7 @@ const urlCitySequenceSchema = z.enum([
   "makkah_only",
   "madinah_only",
   "makkah_madinah_makkah",
+  "madinah_makkah_madinah",
   "makkah_madinah_jeddah",
 ])
 
@@ -785,6 +786,12 @@ function buildChainedStaysForSequence(
       { city: "madinah", nights: currentStays[1]?.nights ?? 5 },
       { city: "makkah", nights: currentStays[2]?.nights ?? 4 },
     ]
+  } else if (seq === "madinah_makkah_madinah") {
+    stayCities = [
+      { city: "madinah", nights: currentStays[0]?.nights ?? 5 },
+      { city: "makkah", nights: currentStays[1]?.nights ?? 5 },
+      { city: "madinah", nights: currentStays[2]?.nights ?? 4 },
+    ]
   } else if (seq === "makkah_only") {
     stayCities = [{ city: "makkah", nights: currentStays[0]?.nights ?? 14 }]
   } else if (seq === "madinah_only") {
@@ -847,7 +854,11 @@ function buildChainedStaysForSequence(
 
   const entryAirport: "JED" | "MED" = seq.startsWith("makkah") ? "JED" : "MED"
   const exitAirport: "JED" | "MED" =
-    seq === "makkah_madinah" || seq === "madinah_only" ? "MED" : "JED"
+    seq === "makkah_madinah" ||
+    seq === "madinah_only" ||
+    seq === "madinah_makkah_madinah"
+      ? "MED"
+      : "JED"
 
   return {
     stays: newStays,
@@ -1556,6 +1567,20 @@ export function PlannerProvider({
         defaultDate: stay2?.checkOutDate || addDaysToDateString(stay1Out, 5),
       })
       neededSectorDefs.push({ code: "MAK_JED", defaultDate: stay3Out })
+    } else if (citySequence === "madinah_makkah_madinah") {
+      neededSectorDefs.push({
+        code: entryAirport === "JED" ? "JED_MED" : "AIR_MED",
+        defaultDate: stay1In,
+      })
+      neededSectorDefs.push({ code: "MED_MAK", defaultDate: stay1Out })
+      neededSectorDefs.push({
+        code: "MAK_MED",
+        defaultDate: stay2?.checkOutDate || addDaysToDateString(stay1Out, 5),
+      })
+      neededSectorDefs.push({
+        code: exitAirport === "JED" ? "MED_JED" : "MED_AIR",
+        defaultDate: stay3Out,
+      })
     } else if (citySequence === "makkah_only") {
       neededSectorDefs.push({ code: "JED_MAK", defaultDate: stay1In })
       neededSectorDefs.push({ code: "MAK_JED", defaultDate: stay1Out })
@@ -2078,7 +2103,10 @@ export function PlannerProvider({
       } else if (seq === "madinah_makkah") {
         setEntryAirportState("MED")
         setExitAirportState("JED")
-      } else if (seq === "madinah_only") {
+      } else if (
+        seq === "madinah_only" ||
+        seq === "madinah_makkah_madinah"
+      ) {
         setEntryAirportState("MED")
         setExitAirportState("MED")
       }

@@ -40,6 +40,7 @@ export const INVENTORY_REVALIDATED_HUBS = [
   "/umrah-packages/10-days",
   "/umrah-packages/15-days",
   "/umrah-packages/21-days",
+  "/umrah-packages/28-days",
   "/ramadan-umrah-2027",
   "/group-tickets",
   "/custom-umrah",
@@ -51,6 +52,8 @@ export const INVENTORY_REVALIDATED_HUBS = [
   "/umrah-packages/from-faisalabad",
   "/umrah-packages/from-peshawar",
   "/umrah-packages/from-quetta",
+  "/umrah-packages/from-dera-ghazi-khan",
+  "/umrah-packages/from-rahim-yar-khan",
   "/hotels/makkah",
   "/hotels/madinah",
   "/sitemap.xml",
@@ -59,12 +62,19 @@ export const INVENTORY_REVALIDATED_HUBS = [
 const ADDITIONAL_REVALIDATED_HUBS = [
   "/custom-umrah",
   "/umrah-packages",
+  "/umrah-packages/7-days",
+  "/umrah-packages/10-days",
+  "/umrah-packages/15-days",
+  "/umrah-packages/21-days",
+  "/umrah-packages/28-days",
   "/group-tickets",
   "/umrah-packages/from-multan",
   "/umrah-packages/from-sialkot",
   "/umrah-packages/from-faisalabad",
   "/umrah-packages/from-peshawar",
   "/umrah-packages/from-quetta",
+  "/umrah-packages/from-dera-ghazi-khan",
+  "/umrah-packages/from-rahim-yar-khan",
 ] as const
 
 const DYNAMIC_ROUTE_PATTERNS = [
@@ -84,6 +94,7 @@ const LEGAL_POLICY_PATHS: ReadonlySet<string> = new Set([
 
 export interface RevalidateInventorySeoOptions {
   extraPathsOrSlugs?: ReadonlyArray<string | null | undefined>
+  corridorSlugs?: ReadonlyArray<string | null | undefined>
   packagesMutated?: boolean
   ticketsMutated?: boolean
   hotelsMutated?: boolean
@@ -160,15 +171,36 @@ function safeDispatchIndexNow(pathsOrUrls: readonly string[]): void {
  * Revalidates commercial inventory hubs, dynamic routes, matrix caches, and minimal mutated
  * IndexNow URLs without touching static legal or informational routes (`E-056`).
  */
+function resolveCorridorPaths(
+  corridorSlugs?: ReadonlyArray<string | null | undefined>
+): string[] {
+  if (!corridorSlugs) return []
+  const resolved: string[] = []
+  for (const raw of corridorSlugs) {
+    const trimmed = (raw ?? "").trim()
+    if (!trimmed) continue
+    resolved.push(
+      trimmed.startsWith("/group-tickets/")
+        ? trimmed
+        : trimmed.startsWith("/")
+          ? trimmed
+          : `/group-tickets/${trimmed}`
+    )
+  }
+  return resolved
+}
+
 export function revalidateInventorySeoPaths(
   options?: RevalidateInventorySeoOptions
 ): void {
   clearGlobalFlightMatrixCache()
 
   const explicitExtraPaths = resolveExtraPaths(options?.extraPathsOrSlugs)
+  const corridorPaths = resolveCorridorPaths(options?.corridorSlugs)
   const uniquePaths = new Set<string>([
     ...INVENTORY_REVALIDATED_HUBS,
     ...explicitExtraPaths,
+    ...corridorPaths,
   ])
 
   for (const targetPath of uniquePaths) {
@@ -195,7 +227,7 @@ export function revalidateInventorySeoPaths(
     if (options?.packagesMutated || explicitExtraPaths.length > 0) {
       tagsToRevalidate.add(PUBLIC_CACHE_TAGS.packages)
     }
-    if (options?.ticketsMutated) {
+    if (options?.ticketsMutated || corridorPaths.length > 0) {
       tagsToRevalidate.add(PUBLIC_CACHE_TAGS.tickets)
     }
     if (options?.hotelsMutated) {
@@ -214,12 +246,23 @@ export function revalidateInventorySeoPaths(
     indexNowPathSet.add("/umrah-packages/10-days")
     indexNowPathSet.add("/umrah-packages/15-days")
     indexNowPathSet.add("/umrah-packages/21-days")
+    indexNowPathSet.add("/umrah-packages/28-days")
     indexNowPathSet.add("/umrah-packages/from-lahore")
     indexNowPathSet.add("/umrah-packages/from-karachi")
     indexNowPathSet.add("/umrah-packages/from-islamabad")
+    indexNowPathSet.add("/umrah-packages/from-multan")
+    indexNowPathSet.add("/umrah-packages/from-sialkot")
+    indexNowPathSet.add("/umrah-packages/from-faisalabad")
+    indexNowPathSet.add("/umrah-packages/from-peshawar")
+    indexNowPathSet.add("/umrah-packages/from-quetta")
+    indexNowPathSet.add("/umrah-packages/from-dera-ghazi-khan")
+    indexNowPathSet.add("/umrah-packages/from-rahim-yar-khan")
   }
-  if (options?.ticketsMutated) {
+  if (options?.ticketsMutated || corridorPaths.length > 0) {
     indexNowPathSet.add("/group-tickets")
+  }
+  for (const corridorPath of corridorPaths) {
+    indexNowPathSet.add(corridorPath)
   }
   if (options?.hotelsMutated) {
     indexNowPathSet.add("/hotels/makkah")

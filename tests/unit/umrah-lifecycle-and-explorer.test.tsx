@@ -811,8 +811,8 @@ describe("Spec 0031 / 0032: Image-Free Umrah Package Lifecycle, Explorer & Stick
     expect(ctaHtml).toContain('aria-label="Increase Children"')
     expect(ctaHtml).toContain('aria-label="Decrease Infants"')
     expect(ctaHtml).toContain('aria-label="Increase Infants"')
-    // Default 2 Adults x 425,000 = PKR 850,000
-    expect(ctaHtml).toContain("PKR 850,000")
+    // Spec 0069 FLOW-04: zero-sharing package smart-selects Quad and snaps initial adults to 4 (4 x 425,000 = PKR 1,700,000)
+    expect(ctaHtml).toContain("PKR 1,700,000")
     expect(ctaHtml).toContain("0 hotel beds, 0 vehicle seats")
     expect(ctaHtml).toMatch(/https:\/\/wa\.me\/923274029701\?text=/)
     expect(ctaHtml).toContain("Enter Pilgrim Details")

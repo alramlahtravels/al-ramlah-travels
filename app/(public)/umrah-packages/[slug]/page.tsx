@@ -135,7 +135,7 @@ export async function generateMetadata({
       path: legacyDurationRedirect,
       title: "Umrah Packages from Pakistan Price | Al Ramlah Travels",
       description:
-        "Compare confirmed 7, 10, 15 & 21 days Umrah packages from Pakistan across Lahore, Karachi & Islamabad with verified Haramain hotels and Saudi e-visa.",
+        "Compare confirmed 7, 10, 15, 21 & 28 days Umrah packages from Pakistan across Lahore, Karachi & Islamabad with verified Haramain hotels and Saudi e-visa.",
     })
   }
 
@@ -327,6 +327,39 @@ function buildFallbackOptionAndFlight(pkg: PublicGroupPackageDto): {
                 : null,
   }
 
+  const firstDepMeta = firstDep as
+    | (NonNullable<typeof firstDep> & {
+        arrivalAirportCode?: string | null
+        isDirect?: boolean
+        stopsCount?: number
+        viaAirportCode?: string | null
+        segments?: PublicFlightGroupCardDto["segments"]
+        seatsPlus?: boolean
+      })
+    | undefined
+  const inferredArrivalAirport =
+    pkg.packageMode === "land_only"
+      ? null
+      : (firstDepMeta?.arrivalAirportCode?.trim().toUpperCase() ||
+          (fallbackStays && fallbackStays[0]?.city === "madinah"
+            ? "MED"
+            : pkg.makkahNights === 0 && pkg.madinahNights > 0
+              ? "MED"
+              : "JED"))
+  const inferredReturnAirport =
+    pkg.packageMode === "land_only"
+      ? null
+      : fallbackStays &&
+          fallbackStays[fallbackStays.length - 1]?.city === "madinah"
+        ? "MED"
+        : inferredArrivalAirport
+  const inferredIsDirect =
+    typeof firstDepMeta?.isDirect === "boolean"
+      ? firstDepMeta.isDirect
+      : typeof firstDepMeta?.stopsCount === "number"
+        ? firstDepMeta.stopsCount <= 0
+        : pkg.airline?.isDirectAvailable ?? true
+
   const flight: PublicFlightGroupCardDto = {
     packageId: pkg.id,
     departureId: firstDep?.id ?? null,
@@ -346,8 +379,8 @@ function buildFallbackOptionAndFlight(pkg: PublicGroupPackageDto): {
       (pkg.packageMode === "land_only"
         ? "Land-Only (Flexible Arrival)"
         : "Pakistan"),
-    arrivalAirportCode: pkg.packageMode === "land_only" ? null : "JED",
-    returnAirportCode: pkg.packageMode === "land_only" ? null : "JED",
+    arrivalAirportCode: inferredArrivalAirport,
+    returnAirportCode: inferredReturnAirport,
     sectorSummary:
       firstDep?.routingNote ??
       (pkg.packageMode === "land_only" ? "Land-Only Ground" : "Round-Trip"),
@@ -365,7 +398,17 @@ function buildFallbackOptionAndFlight(pkg: PublicGroupPackageDto): {
     returnArrivalTime: null,
     baggageAllowance: firstDep?.baggageAllowance ?? null,
     mealIncluded: Boolean(pkg.inFlightMealIncluded),
-    isDirect: pkg.airline?.isDirectAvailable ?? true,
+    isDirect: inferredIsDirect,
+    ...(typeof firstDepMeta?.stopsCount === "number"
+      ? { stopsCount: firstDepMeta.stopsCount }
+      : {}),
+    ...(firstDepMeta?.viaAirportCode
+      ? { viaAirportCode: firstDepMeta.viaAirportCode }
+      : {}),
+    ...(firstDepMeta?.segments ? { segments: firstDepMeta.segments } : {}),
+    ...(typeof firstDepMeta?.seatsPlus === "boolean"
+      ? { seatsPlus: firstDepMeta.seatsPlus }
+      : {}),
     seatsRemaining: firstDep?.seatsRemaining ?? 0,
     totalSeats: firstDep?.totalSeats ?? 0,
     departureStatus:
@@ -599,6 +642,7 @@ export default async function UmrahPackageDetailPage({
     doublePricePkr: pkg.doublePricePkr,
     isActive: pkg.isActive,
     departures: pkg.departures,
+    arrivalAirportCode: flight.arrivalAirportCode,
     ...(leadStays ? { stays: leadStays } : {}),
     ...(matrixPriceRange ? { matrixPriceRange } : {}),
   })

@@ -1,0 +1,30 @@
+[Unit]
+Description=Al Ramlah Travels TFC Tours Persistent Chromium CDP Browser (127.0.0.1:9336)
+After=network-online.target
+PartOf=alramlah-mcp-coordinators.target
+
+[Service]
+Type=simple
+Environment=TFC_MCP_CHROME=/usr/bin/google-chrome
+EnvironmentFile=/etc/alramlah/env/mcp-tfctours.env
+# Runs headed Chromium inside an isolated loopback-only Xvfb virtual display (:96)
+# with a deterministic 0600 Xauthority file so Cloudflare/Turnstile fingerprinting
+# is avoided and operators can attach with `x11vnc -auth /var/lib/alramlah/chromium/tfctours/.Xauthority`.
+ExecStart=/usr/bin/xvfb-run -n 96 -f /var/lib/alramlah/chromium/tfctours/.Xauthority -s "-screen 0 1366x900x24 -nolisten tcp" ${TFC_MCP_CHROME} --user-data-dir=/var/lib/alramlah/chromium/tfctours --remote-debugging-address=127.0.0.1 --remote-debugging-port=9336 --no-first-run --no-default-browser-check --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=CalculateNativeWinOcclusion --disable-dev-shm-usage --window-size=1366,900 about:blank
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+UMask=0077
+MemoryHigh=768M
+MemoryMax=1200M
+CPUQuota=100%
+TasksMax=512
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=alramlah-cdp-tfctours
+
+[Install]
+WantedBy=alramlah-mcp-coordinators.target

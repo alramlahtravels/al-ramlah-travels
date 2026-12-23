@@ -1,0 +1,21 @@
+[Unit]
+Description=Al Ramlah Travels Nightly Vendor Sync State and Session Backup
+After=local-fs.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/alramlah/al-ramlah-travels/web
+EnvironmentFile=-/etc/alramlah/env/vendor-sync.env
+ExecStart=/usr/bin/env bash /opt/alramlah/al-ramlah-travels/web/ops/linux-sync-vm/scripts/backup-sync-state.sh backup
+TimeoutStartSec=600
+NoNewPrivileges=yes
+UMask=0077
+MemoryHigh=256M
+MemoryMax=512M
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=alramlah-sync-backup
+
+[Install]
+WantedBy=default.target

@@ -225,15 +225,29 @@ export function normalizeFlightNumberKey(
  */
 export function buildHonestFlightSector(input: {
   explicitSector?: string | null
+  fallbackSector?: string | null
   gatewayCode?: string | null
+  originCode?: string | null
   arrivalAirportCode?: string | null
+  destinationCode?: string | null
   viaAirportCode?: string | null
   stopsCount?: number | null
+  isDirect?: boolean | null
   isRoundTrip?: boolean | null
   segments?: FlightSegmentsJson | null
 }): string | null {
-  const cleanExplicit = input.explicitSector?.trim()
-  if (cleanExplicit) return cleanExplicit
+  const origin =
+    (input.gatewayCode ?? input.originCode)?.trim().toUpperCase() || null
+  const dest =
+    (input.arrivalAirportCode ?? input.destinationCode)?.trim().toUpperCase() ||
+    null
+  const isConnecting =
+    input.isDirect === false || (input.stopsCount ?? 0) > 0
+  const via = isConnecting
+    ? input.viaAirportCode?.trim().toUpperCase() || null
+    : null
+  const cleanExplicit =
+    (input.explicitSector ?? input.fallbackSector)?.trim() || null
 
   const outSegs = input.segments?.outbound ?? []
   if (outSegs.length > 0) {
@@ -261,13 +275,16 @@ export function buildHonestFlightSector(input: {
     return outChain.join("-")
   }
 
-  const origin = input.gatewayCode?.trim().toUpperCase() || null
-  const dest = input.arrivalAirportCode?.trim().toUpperCase() || null
-  const via =
-    (input.stopsCount ?? 0) > 0
-      ? input.viaAirportCode?.trim().toUpperCase() || null
-      : null
-  if (!origin || !dest) return null
+  // Never trust a stripped explicit/fallback sector (e.g. "LHE-JED") when a connecting
+  // flight has a known transit hub (`viaAirportCode`) missing from the raw string.
+  if (
+    cleanExplicit &&
+    (!via || cleanExplicit.toUpperCase().includes(via))
+  ) {
+    return cleanExplicit
+  }
+
+  if (!origin || !dest) return cleanExplicit
 
   if (via && via !== origin && via !== dest) {
     return input.isRoundTrip

@@ -102,6 +102,57 @@ export interface UmrahGatewayCorridorPageData {
   otherGateways: PakistanGatewayCityInfo[]
 }
 
+interface TicketSegmentSummary {
+  readonly destinationCode?: string | null
+  readonly arrivalAirportCode?: string | null
+  readonly arrivalCode?: string | null
+  readonly to?: string | null
+}
+
+function resolveFinalTicketDestinationCode(ticket: PublicGroupTicketDto): string {
+  const rawDest = ticket.destinationCode.trim().toUpperCase()
+  const rawSegments: ReadonlyArray<TicketSegmentSummary> | undefined =
+    ticket.segments?.outbound
+  if (Array.isArray(rawSegments) && rawSegments.length > 1) {
+    const lastSeg = rawSegments[rawSegments.length - 1]
+    const lastArrival = (
+      lastSeg?.destinationCode?.trim() ||
+      lastSeg?.arrivalAirportCode?.trim() ||
+      lastSeg?.arrivalCode?.trim() ||
+      lastSeg?.to?.trim() ||
+      ""
+    ).toUpperCase()
+    if (/^[A-Z]{3}$/.test(lastArrival)) {
+      return lastArrival
+    }
+  }
+  return rawDest
+}
+
+function resolveTicketIsDirect(ticket: PublicGroupTicketDto): boolean {
+  const extended = ticket as PublicGroupTicketDto & {
+    isDirect?: boolean
+    stopsCount?: number
+    segments?: { outbound?: ReadonlyArray<unknown> } | null
+  }
+  if (typeof extended.isDirect === "boolean") {
+    return extended.isDirect
+  }
+  if (
+    typeof extended.stopsCount === "number" &&
+    Number.isFinite(extended.stopsCount)
+  ) {
+    return extended.stopsCount <= 0
+  }
+  if (
+    Array.isArray(extended.segments?.outbound) &&
+    extended.segments.outbound.length > 1
+  ) {
+    return false
+  }
+  return true
+}
+
 export function buildPopularCorridorsFromTickets(
   tickets: readonly PublicGroupTicketDto[]
 ): PopularTicketCorridorDto[] {
@@ -126,7 +177,7 @@ export function buildPopularCorridorsFromTickets(
 
   for (const ticket of tickets) {
     const rawOriginCode = ticket.originCode.trim().toUpperCase()
-    const rawDestCode = ticket.destinationCode.trim().toUpperCase()
+    const rawDestCode = resolveFinalTicketDestinationCode(ticket)
     if (!rawOriginCode || !rawDestCode) continue
 
     const routeSlug = buildCorridorRouteSlug(rawOriginCode, rawDestCode).trim()
@@ -145,7 +196,7 @@ export function buildPopularCorridorsFromTickets(
       ticket.status === "sold_out" || ticket.status === "closed"
         ? 0
         : Math.max(0, ticket.seatsRemaining)
-    const isDirect = ticket.airline?.isDirectAvailable ?? true
+    const isDirect = resolveTicketIsDirect(ticket)
 
     const existing = grouped.get(routeSlug)
     if (existing) {
@@ -229,7 +280,7 @@ const loadAllPopularTicketCorridorsCached = createPublicCachedLoader(
 
 export const getPopularPublicTicketCorridors = cache(
   async (limit = 24): Promise<PopularTicketCorridorDto[]> => {
-    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)))
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)))
     try {
       const corridors = await loadAllPopularTicketCorridorsCached()
       // satisfies AC-4
@@ -255,7 +306,7 @@ export const getTicketCorridorPageData = cache(
     const matchingTickets = allTickets
       .filter((t) => {
         const ticketOrigin = t.originCode.trim().toUpperCase()
-        const ticketDest = t.destinationCode.trim().toUpperCase()
+        const ticketDest = resolveFinalTicketDestinationCode(t)
         return (
           (ticketOrigin === parsed.originCode &&
             ticketDest === parsed.destCode) ||

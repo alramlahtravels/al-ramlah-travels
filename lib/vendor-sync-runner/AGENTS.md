@@ -13,7 +13,7 @@ OS-agnostic single-runner orchestration library behind [vendor-sync.ts](../../sc
 | [state-store.ts](./state-store.ts) | Atomic `state.json` + `.bak` recovery, `sync.lock` (`hostname` + `heartbeatAtMs` renewal, `15m` silent-heartbeat stale TTL), `scrubRunnerSecrets` |
 | [mcp-transport.ts](./mcp-transport.ts) | Registry-driven 7-vendor endpoint config (`*_MCP_DIR`/`*_MCP_HOME`/`ALRAMLAH_MCP_ROOT`), envelope-first `v2`/`v2.1` unwrapping, CDP scheduled `LocalCore` block, `classifyVendorError()` |
 | [delta-ingestor.ts](./delta-ingestor.ts) | Mode-prefixed SHA-256 hashes (`pub:`/`stg:`), `65s` chunk POSTs, independent per-vertical reconciliation, `quarantinedRefs[]` hash skip, `/revalidate` recovery |
-| [priority-queue.ts](./priority-queue.ts) | PKT clock window checks, SAER deep-expansion priority queue, UpSky/TFC/Jinnah secondary cursors |
+| [priority-queue.ts](./priority-queue.ts) | PKT clock window checks, SAER deep-expansion (`<= 10`/RPC) + 12h land/hotel cursors, UpSky/TFC/Jinnah/KPT secondary cursors |
 | [orchestrator.ts](./orchestrator.ts) | CLI execution, `3m` startup jitter, `34m` post-jitter deadline, `cadenceMinutes` + `roundRobinCursor` fairness, telemetry posting |
 
 ## Commands (run inside `web/`)
@@ -34,7 +34,7 @@ npm run vendor:sync -- schedule:status           # Inspect win32 / systemd / man
 
 ## Gotchas
 
-- **No Scheduled CDP Fallback**: `invokeMcpEndpoint` refuses in-process `LocalCore` fallback for CDP-backed vendors (`upsky`, `tfc`, `saer`) during `--scheduled` runs (including on `ECONNREFUSED`).
+- **No Scheduled CDP Fallback**: `invokeMcpEndpoint` refuses in-process `LocalCore` fallback for CDP-backed vendors (`upsky`, `tfc`) during `--scheduled` runs (including on `ECONNREFUSED`). Pure-HTTP vendors (`saer`, `rahimia`, `skypass`, `kpt`, `jinnah`) have `usesCdp: false`.
 - **Per-Row Quarantine Preservation**: Never add whole-payload strict Zod validation to `unwrapExportPayload` — envelope-level `vendorSyncEnvelopeSchema` + per-row `safeParse` passthrough ensures malformed rows reach server-side quarantine.
 - **Zero Hardcoded Win32 Coupling**: Never import `./scheduler-win32` directly in `orchestrator.ts` or `index.ts`; route through [scheduler.ts](./scheduler.ts).
 

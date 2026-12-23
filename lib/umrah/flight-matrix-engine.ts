@@ -4,12 +4,18 @@ import { and, asc, desc, eq, gte, inArray, ne, or, sql } from "drizzle-orm"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
 import {
+  parseFlightSegmentsJsonb,
   parseMultiHotelOptionsJsonb,
   parseRoomOccupancyRulesJsonb,
+  type FlightSegmentsJson,
 } from "@/db/schema/jsonb-parsers"
 import type { PackageTier, UmrahPackageMode } from "@/db/schema/packages"
 import type { MarkupMode } from "@/db/schema/suppliers"
 import { createPublicCachedLoader } from "@/lib/cache/safe-unstable-cache"
+import {
+  inferCitySequenceFromStays,
+  type CitySequence,
+} from "@/lib/domain/date-chaining"
 import { getCurrentInventoryRevision } from "@/lib/domain/inventory-revision"
 import { supportsSupplierCommission } from "@/lib/domain/vendor-registry"
 import {
@@ -45,6 +51,7 @@ import {
   resolveAnyPakistanGatewayCity,
 } from "@/lib/seo/slugs"
 import {
+  buildHonestFlightSector,
   formatHotelDisplayName,
   maskPublicVendorCode,
 } from "@/lib/umrah/display-formatters"
@@ -56,7 +63,7 @@ import {
   isVendorCandidateOpen,
   resolveWholeRoomMultipleValidation,
   type PublicFlightHotelStayLegDto,
-  type PublicTierWinnerAttributionDto,
+  type PublicTierWinnerAttributionDto as BasePublicTierWinnerAttributionDto,
   type RoomOccupancyRules,
   type RoomTierKey,
   type SupplierTierRankKey,
@@ -64,10 +71,22 @@ import {
   type VisibilityModeKey,
 } from "@/lib/umrah/vendor-winner-comparator"
 
+export type HotelMealPlanType =
+  | "room_only"
+  | "breakfast"
+  | "half_board"
+  | "full_board"
+
+export interface PublicTierWinnerAttributionDto
+  extends BasePublicTierWinnerAttributionDto {
+  makkahOrSimilar?: boolean
+  madinahOrSimilar?: boolean
+  hotelMealPlan?: HotelMealPlanType | null
+}
+
 export {
   resolveWholeRoomMultipleValidation,
   type PublicFlightHotelStayLegDto,
-  type PublicTierWinnerAttributionDto,
   type RoomOccupancyRules,
   type RoomTierKey,
 }
@@ -156,6 +175,7 @@ export interface PublicFlightHotelOptionDto {
   includesZiyarat?: boolean
   giftedInclusions?: string[]
   mealIncluded?: boolean | null
+  hotelMealPlan?: HotelMealPlanType | null
   baggageAllowance?: string | null
   roomOccupancyRules?: RoomOccupancyRules
   tierWinners?: Partial<Record<RoomTierKey, PublicTierWinnerAttributionDto>>
@@ -203,8 +223,13 @@ export interface PublicFlightGroupCardDto {
   returnArrivalTime: string | null
   returnArrivesNextDay?: boolean
   baggageAllowance: string | null
-  mealIncluded: boolean
+  mealIncluded: boolean | null
   isDirect: boolean
+  stopsCount?: number
+  viaAirportCode?: string | null
+  segments?: FlightSegmentsJson | null
+  seatsPlus?: boolean
+  citySequence?: CitySequence | null
   seatsRemaining: number
   totalSeats: number
   departureStatus: "open" | "filling_fast" | "sold_out" | "land_only"
@@ -290,7 +315,18 @@ export interface ServerResolvedBookingOptionPricing {
   includesZiyarat: boolean
   giftedInclusions?: string[]
   mealIncluded?: boolean | null
+  hotelMealPlan?: HotelMealPlanType | null
   baggageAllowance?: string | null
+  arrivalAirportCode?: string | null
+  isDirect?: boolean
+  stopsCount?: number
+  viaAirportCode?: string | null
+  segments?: FlightSegmentsJson | null
+  stays?: PublicFlightHotelStayLegDto[]
+  citySequence?: CitySequence | null
+  makkahOrSimilar?: boolean
+  madinahOrSimilar?: boolean
+  roomOccupancyRules?: RoomOccupancyRules
   supplierId: string | null
   airlineId: string | null
   departureId: string | null
@@ -394,6 +430,7 @@ interface BoardMatrixOption {
   includesZiyarat: boolean
   giftedInclusions: string[]
   mealIncluded: boolean | null
+  hotelMealPlan?: HotelMealPlanType | null
   baggageAllowance: string | null
   roomOccupancyRules: RoomOccupancyRules
   tierWinners?: Partial<Record<RoomTierKey, PublicTierWinnerAttributionDto>>
@@ -1234,19 +1271,157 @@ function resolveLeadPackageInfantPricePkr(pkg: {
   netInfantPkr?: number | null
   infantPricePkr: number
 }): number {
-  const hasNetInfant =
-    typeof pkg.netInfantPkr === "number" &&
-    Number.isFinite(pkg.netInfantPkr) &&
-    pkg.netInfantPkr > 0
+  const retail = toNonNegInt(pkg.infantPricePkr)
+  // BUG-11 (Spec 0068): Uncurated synced packages with no reported infant net
+  // should not leak the legacy SQL schema default of 65,000 PKR. Curated Studio
+  // packages, manual packages, and synced packages with explicit netInfantPkr > 0
+  // always preserve 65,000 PKR cleanly (FLOW-06).
   if (
-    pkg.vendorExternalRef &&
+    Boolean(pkg.vendorExternalRef) &&
     !pkg.isCuratedInStudio &&
-    !hasNetInfant &&
-    pkg.infantPricePkr === 65_000
+    (pkg.netInfantPkr == null || pkg.netInfantPkr <= 0) &&
+    retail === 65_000
   ) {
     return 0
   }
-  return toNonNegInt(pkg.infantPricePkr)
+  return retail
+}
+
+function resolveInheritedOptionStays(params: {
+  rawStays: PublicFlightHotelStayLegDto[] | undefined
+  leadStays: PublicFlightHotelStayLegDto[] | undefined
+  makkahEntry: HotelEntry
+  madinahEntry: HotelEntry | null
+  makkahNights: number
+  madinahNights: number
+  makkahOrSimilar: boolean
+  madinahOrSimilar: boolean
+}): PublicFlightHotelStayLegDto[] | undefined {
+  if (params.rawStays && params.rawStays.length > 0) {
+    return params.rawStays
+  }
+  if (!params.leadStays || params.leadStays.length === 0) {
+    return undefined
+  }
+  const makkahLegs = params.leadStays.filter((l) => l.city === "makkah")
+  const madinahLegs = params.leadStays.filter((l) => l.city === "madinah")
+  return params.leadStays.map((leg, idx) => {
+    if (leg.city === "makkah") {
+      return {
+        ...leg,
+        leg: leg.leg || idx + 1,
+        hotelName: params.makkahEntry.name,
+        stars: params.makkahEntry.stars,
+        distanceMeters: params.makkahEntry.distanceMeters,
+        isShuttle: params.makkahEntry.isShuttle,
+        orSimilar: params.makkahOrSimilar,
+        nights:
+          makkahLegs.length === 1 && params.makkahNights > 0
+            ? params.makkahNights
+            : leg.nights,
+      }
+    }
+    const madName = params.madinahEntry?.name ?? leg.hotelName
+    return {
+      ...leg,
+      leg: leg.leg || idx + 1,
+      hotelName: madName,
+      stars: params.madinahEntry?.stars ?? leg.stars,
+      distanceMeters: params.madinahEntry?.distanceMeters ?? leg.distanceMeters,
+      isShuttle: params.madinahEntry?.isShuttle ?? leg.isShuttle,
+      orSimilar: params.madinahOrSimilar,
+      nights:
+        madinahLegs.length === 1 && params.madinahNights > 0
+          ? params.madinahNights
+          : leg.nights,
+    }
+  })
+}
+
+function resolveDepartureRoutingAndStops(params: {
+  packageMode: UmrahPackageMode
+  gatewayCode: string
+  arrivalAirportCode: string | null
+  isRoundTrip: boolean
+  dep: SlimMatrixDepartureRow | null
+  syncOutbound: RawOutboundFlightShape | null
+  syncSectorSummary?: string | null
+  airlineIsDirectAvailable?: boolean | null
+}): {
+  isDirect: boolean
+  stopsCount: number
+  viaAirportCode: string | null
+  segments: FlightSegmentsJson | null
+  sectorSummary: string
+} {
+  const segments = parseFlightSegmentsJsonb(params.dep?.segmentsJson)
+  const viaAirportCode =
+    toTrimmedStringOrNull(params.dep?.viaAirportCode)?.toUpperCase() ?? null
+  const stopsCount =
+    typeof params.dep?.stopsCount === "number" &&
+    Number.isFinite(params.dep.stopsCount) &&
+    params.dep.stopsCount > 0
+      ? Math.round(params.dep.stopsCount)
+      : params.dep?.isDirect === false ||
+          params.syncOutbound?.isDirect === false ||
+          Boolean(viaAirportCode)
+        ? 1
+        : 0
+  const isDirect =
+    typeof params.dep?.isDirect === "boolean"
+      ? params.dep.isDirect && stopsCount === 0
+      : stopsCount > 0
+        ? false
+        : params.syncOutbound?.isDirect !== undefined
+          ? params.syncOutbound.isDirect === true
+          : (params.airlineIsDirectAvailable ?? true)
+
+  if (params.packageMode === "land_only") {
+    const rawLand =
+      toTrimmedStringOrNull(params.dep?.routingNote) ??
+      toTrimmedStringOrNull(params.syncSectorSummary) ??
+      "Land-Only Hotel & Ground Arrangement"
+    return {
+      isDirect: true,
+      stopsCount: 0,
+      viaAirportCode: null,
+      segments: null,
+      sectorSummary: sanitizeVendorFreeText(rawLand) || rawLand,
+    }
+  }
+
+  const rawExplicit =
+    toTrimmedStringOrNull(params.dep?.routingNote) ??
+    toTrimmedStringOrNull(params.syncSectorSummary)
+  const needsViaPreservation =
+    !isDirect &&
+    Boolean(viaAirportCode) &&
+    (!rawExplicit ||
+      !rawExplicit.toUpperCase().includes(viaAirportCode!.toUpperCase()))
+
+  const computedSector =
+    buildHonestFlightSector({
+      originCode: params.gatewayCode,
+      destinationCode: params.arrivalAirportCode ?? "JED",
+      isRoundTrip: params.isRoundTrip,
+      isDirect,
+      stopsCount,
+      viaAirportCode,
+      segments,
+      fallbackSector: rawExplicit,
+    }) ?? `${params.gatewayCode}-${params.arrivalAirportCode ?? "JED"}`
+  const rawSectorSummary =
+    rawExplicit && !needsViaPreservation ? rawExplicit : computedSector
+  const sectorSummary =
+    sanitizeVendorFreeText(rawSectorSummary) || rawSectorSummary
+
+  return {
+    isDirect,
+    stopsCount,
+    viaAirportCode,
+    segments,
+    sectorSummary,
+  }
 }
 
 function resolveFlightMealIncludedRaw(
@@ -1747,6 +1922,7 @@ function buildHydratedPublicOptionDto(params: {
   includesZiyarat?: boolean
   giftedInclusions?: string[]
   mealIncluded?: boolean | null
+  hotelMealPlan?: HotelMealPlanType | null
   baggageAllowance?: string | null
   roomOccupancyRules?: RoomOccupancyRules
   tierWinners?: Partial<Record<RoomTierKey, PublicTierWinnerAttributionDto>>
@@ -1826,6 +2002,9 @@ function buildHydratedPublicOptionDto(params: {
       : {}),
     ...(params.mealIncluded !== undefined
       ? { mealIncluded: params.mealIncluded }
+      : {}),
+    ...(params.hotelMealPlan !== undefined
+      ? { hotelMealPlan: params.hotelMealPlan }
       : {}),
     ...(params.baggageAllowance !== undefined
       ? { baggageAllowance: params.baggageAllowance }
@@ -1953,6 +2132,7 @@ interface OptionScopedPackageMeta {
   includesZiyarat: boolean
   giftedInclusions: string[]
   mealIncluded: boolean | null
+  hotelMealPlan?: HotelMealPlanType | null
   baggageAllowance: string | null
   roomOccupancyRules: RoomOccupancyRules
 }
@@ -1972,7 +2152,8 @@ function buildOptionFromSyncPayload(
   commissionDeltaPkr = 0,
   optionMeta?: OptionScopedPackageMeta,
   cwbMarkupValue?: number | null,
-  infantMarkup?: SupplierInfantMarkupOverride
+  infantMarkup?: SupplierInfantMarkupOverride,
+  leadStays?: PublicFlightHotelStayLegDto[]
 ): InternalMatrixOption | null {
   const rawMakkah =
     rawOpt.makkahHotel && typeof rawOpt.makkahHotel === "object"
@@ -2052,7 +2233,24 @@ function buildOptionFromSyncPayload(
   const makkahOrSimilar =
     rawMakkah.orSimilar === true || makkahCanonical.orSimilar
   const orSimilar = makkahOrSimilar || madinahOrSimilar
-  const stays = normalizePublicStayLegs(rawOpt.stays)
+  const makkahNights =
+    typeof rawOpt.makkahNights === "number" && rawOpt.makkahNights >= 0
+      ? Math.round(rawOpt.makkahNights)
+      : fallbackMakkahNights
+  const madinahNights =
+    typeof rawOpt.madinahNights === "number" && rawOpt.madinahNights >= 0
+      ? Math.round(rawOpt.madinahNights)
+      : fallbackMadinahNights
+  const stays = resolveInheritedOptionStays({
+    rawStays: normalizePublicStayLegs(rawOpt.stays),
+    leadStays,
+    makkahEntry,
+    madinahEntry,
+    makkahNights,
+    madinahNights,
+    makkahOrSimilar,
+    madinahOrSimilar,
+  })
 
   const netObj =
     rawOpt.trueNetPkr && typeof rawOpt.trueNetPkr === "object"
@@ -2125,14 +2323,6 @@ function buildOptionFromSyncPayload(
 
   const rawRef = toTrimmedStringOrNull(rawOpt.optionRef) ?? `opt-${optIndex}`
   const optionCode = buildOptionCode(packageId, rawRef)
-  const makkahNights =
-    typeof rawOpt.makkahNights === "number" && rawOpt.makkahNights >= 0
-      ? Math.round(rawOpt.makkahNights)
-      : fallbackMakkahNights
-  const madinahNights =
-    typeof rawOpt.madinahNights === "number" && rawOpt.madinahNights >= 0
-      ? Math.round(rawOpt.madinahNights)
-      : fallbackMadinahNights
 
   const cleanTitle = madinahEntry
     ? `${makkahEntry.name} & ${madinahEntry.name}`
@@ -2164,6 +2354,7 @@ function buildOptionFromSyncPayload(
     includesZiyarat: optionMeta?.includesZiyarat,
     giftedInclusions: optionMeta?.giftedInclusions,
     mealIncluded: optionMeta?.mealIncluded,
+    hotelMealPlan: optionMeta?.hotelMealPlan ?? null,
     baggageAllowance: optionMeta?.baggageAllowance,
     roomOccupancyRules: optionMeta?.roomOccupancyRules,
     sourcePackageId: packageId,
@@ -2288,6 +2479,7 @@ const MATRIX_DEPARTURE_SELECT = {
   isDirect: schema.groupDepartures.isDirect,
   stopsCount: schema.groupDepartures.stopsCount,
   viaAirportCode: schema.groupDepartures.viaAirportCode,
+  segmentsJson: schema.groupDepartures.segmentsJson,
   seatsPlus: schema.groupDepartures.seatsPlus,
   canonicalFlightKey: schema.groupDepartures.canonicalFlightKey,
 }
@@ -2313,6 +2505,9 @@ const HOME_FEATURED_PACKAGE_SELECT = {
   madinahDistanceMeters: schema.groupPackages.madinahDistanceMeters,
   madinahStars: schema.groupPackages.madinahStars,
   madinahIsShuttle: schema.groupPackages.madinahIsShuttle,
+  hotelMealPlan: schema.groupPackages.hotelMealPlan,
+  inFlightMealIncluded: schema.groupPackages.inFlightMealIncluded,
+  stayLegsJson: schema.groupPackages.stayLegsJson,
   includesVisa: schema.groupPackages.includesVisa,
   includesTransport: schema.groupPackages.includesTransport,
   includesZiyarat: schema.groupPackages.includesZiyarat,
@@ -2336,8 +2531,6 @@ const MATRIX_PACKAGE_SELECT = {
   visibilityMode: schema.groupPackages.visibilityMode,
   makkahOrSimilar: schema.groupPackages.makkahOrSimilar,
   madinahOrSimilar: schema.groupPackages.madinahOrSimilar,
-  stayLegsJson: schema.groupPackages.stayLegsJson,
-  inFlightMealIncluded: schema.groupPackages.inFlightMealIncluded,
   roomOccupancyRulesJson: schema.groupPackages.roomOccupancyRulesJson,
   netSharingPkr: schema.groupPackages.netSharingPkr,
   netQuintPkr: schema.groupPackages.netQuintPkr,
@@ -2435,6 +2628,7 @@ interface SlimMatrixDepartureRow {
   isDirect?: boolean | null
   stopsCount?: number | null
   viaAirportCode?: string | null
+  segmentsJson?: FlightSegmentsJson | null
   seatsPlus?: boolean | null
   canonicalFlightKey?: string | null
 }
@@ -2469,6 +2663,9 @@ interface SlimHomePackageRow {
   madinahDistanceMeters: number | null
   madinahStars: number | null
   madinahIsShuttle: boolean
+  hotelMealPlan?: HotelMealPlanType | null
+  inFlightMealIncluded?: boolean | null
+  stayLegsJson?: unknown
   includesVisa: boolean
   includesTransport: boolean
   includesZiyarat: boolean
@@ -2492,8 +2689,6 @@ interface SlimMatrixPackageRow extends SlimHomePackageRow {
   visibilityMode?: VisibilityModeKey | null
   makkahOrSimilar?: boolean | null
   madinahOrSimilar?: boolean | null
-  stayLegsJson?: unknown
-  inFlightMealIncluded?: boolean | null
   roomOccupancyRulesJson?: unknown
   netSharingPkr: number | null
   netQuintPkr: number | null
@@ -2586,6 +2781,7 @@ function buildPackageFlightEntries(params: {
     includesZiyarat: pkg.includesZiyarat,
     giftedInclusions: safeGiftedInclusions,
     mealIncluded: mealIncludedRaw,
+    hotelMealPlan: pkg.hotelMealPlan ?? "room_only",
     baggageAllowance: resolveAuthoritativeBaggageAllowance({
       depBaggageAllowance: dep?.baggageAllowance,
       outboundBaggageKg: dep?.outboundBaggageKg,
@@ -2772,6 +2968,7 @@ function buildPackageFlightEntries(params: {
         includesZiyarat: optionMeta.includesZiyarat,
         giftedInclusions: optionMeta.giftedInclusions,
         mealIncluded: optionMeta.mealIncluded,
+        hotelMealPlan: optionMeta.hotelMealPlan ?? null,
         baggageAllowance: optionMeta.baggageAllowance,
         roomOccupancyRules: optionMeta.roomOccupancyRules,
         sourcePackageId: pkg.id,
@@ -2881,25 +3078,61 @@ function buildPackageFlightEntries(params: {
         pkg.id,
         opt.vendorExternalRef || opt.pkgCode || `multi-${i}`
       )
+      const optMakkahNights =
+        typeof opt.makkahNights === "number" && opt.makkahNights >= 0
+          ? Math.round(opt.makkahNights)
+          : pkg.makkahNights
+      const optMadinahNights =
+        typeof opt.madinahNights === "number" && opt.madinahNights >= 0
+          ? Math.round(opt.madinahNights)
+          : pkg.madinahNights
+      const optMakkahOrSimilar = Boolean(
+        opt.makkahOrSimilar === true || mCanonical.orSimilar
+      )
+      const optMadinahOrSimilar = Boolean(
+        dEntry && (opt.madinahOrSimilar === true || dCanonical?.orSimilar)
+      )
+      const optCwbPricePkr =
+        typeof opt.childWithoutBedPricePkr === "number" &&
+        Number.isFinite(opt.childWithoutBedPricePkr)
+          ? toNonNegInt(opt.childWithoutBedPricePkr)
+          : childWithoutBedPricePkr
+      const optInfantPricePkr =
+        typeof opt.infantPricePkr === "number" &&
+        Number.isFinite(opt.infantPricePkr)
+          ? toNonNegInt(opt.infantPricePkr)
+          : infantPricePkr
+      const optStays = resolveInheritedOptionStays({
+        rawStays: normalizePublicStayLegs(opt.stays),
+        leadStays,
+        makkahEntry: mEntry,
+        madinahEntry: dEntry,
+        makkahNights: optMakkahNights,
+        madinahNights: optMadinahNights,
+        makkahOrSimilar: optMakkahOrSimilar,
+        madinahOrSimilar: optMadinahOrSimilar,
+      })
       result.push({
         publicDto: buildHydratedPublicOptionDto({
           optionCode: optCode,
           title: dEntry ? `${mEntry.name} & ${dEntry.name}` : mEntry.name,
-          makkahNights: pkg.makkahNights,
-          madinahNights: pkg.madinahNights,
+          makkahNights: optMakkahNights,
+          madinahNights: optMadinahNights,
           makkahEntry: mEntry,
           madinahEntry: dEntry,
           makkahDistanceLabel: opt.makkahDistance || undefined,
           madinahDistanceLabel: opt.madinahDistance || null,
-          orSimilar: Boolean(mCanonical.orSimilar || dCanonical?.orSimilar),
-          makkahOrSimilar: Boolean(mCanonical.orSimilar),
-          madinahOrSimilar: Boolean(dCanonical?.orSimilar),
+          orSimilar: Boolean(optMakkahOrSimilar || optMadinahOrSimilar),
+          makkahOrSimilar: optMakkahOrSimilar,
+          madinahOrSimilar: optMadinahOrSimilar,
+          stays: optStays,
           seatsRemaining: optionMeta.seatsRemaining,
           includesVisa: optionMeta.includesVisa,
           includesTransport: optionMeta.includesTransport,
           includesZiyarat: optionMeta.includesZiyarat,
           giftedInclusions: optionMeta.giftedInclusions,
           mealIncluded: optionMeta.mealIncluded,
+          hotelMealPlan: optionMeta.hotelMealPlan ?? null,
           baggageAllowance: optionMeta.baggageAllowance,
           roomOccupancyRules: optionMeta.roomOccupancyRules,
           sourcePackageId: pkg.id,
@@ -2909,8 +3142,8 @@ function buildPackageFlightEntries(params: {
           quadPricePkr: optQuad,
           triplePricePkr: optTriple,
           doublePricePkr: optDouble,
-          childWithoutBedPricePkr,
-          infantPricePkr,
+          childWithoutBedPricePkr: optCwbPricePkr,
+          infantPricePkr: optInfantPricePkr,
           lowestPositivePricePkr: optLowest.lowestPositivePricePkr,
           lowestPositiveRoomType: optLowest.lowestPositiveRoomType,
         }),
@@ -2925,8 +3158,14 @@ function buildPackageFlightEntries(params: {
         netQuadPkr: opt.netQuadPkr ?? null,
         netTriplePkr: opt.netTriplePkr ?? null,
         netDoublePkr: opt.netDoublePkr ?? null,
-        netChildWithoutBedPkr: pkg.netChildWithoutBedPkr ?? null,
-        netInfantPkr: pkg.netInfantPkr ?? null,
+        netChildWithoutBedPkr:
+          opt.netChildWithoutBedPkr !== undefined
+            ? opt.netChildWithoutBedPkr
+            : (pkg.netChildWithoutBedPkr ?? null),
+        netInfantPkr:
+          opt.netInfantPkr !== undefined
+            ? opt.netInfantPkr
+            : (pkg.netInfantPkr ?? null),
         searchTextLower: [
           mEntry.name,
           mEntry.road ?? "",
@@ -2974,7 +3213,8 @@ function buildPackageFlightEntries(params: {
         commissionDeltaPkr,
         initialOptionMeta,
         supplierCwbMarkup,
-        supplierInfantMarkup
+        supplierInfantMarkup,
+        leadStays
       )
       if (!parsedOpt || seenCodes.has(parsedOpt.publicDto.optionCode)) {
         continue
@@ -3030,14 +3270,26 @@ function buildPackageFlightEntries(params: {
       toTrimmedStringOrNull(syncPayload?.returnAirportCode)?.toUpperCase() ??
       arrivalAirportCode
 
-    const rawSectorSummary =
-      toTrimmedStringOrNull(dep?.routingNote) ??
-      toTrimmedStringOrNull(syncPayload?.sectorSummary) ??
-      (pkg.packageMode === "land_only"
-        ? "Land-Only Hotel & Ground Arrangement"
-        : `${gatewayCode}-${arrivalAirportCode ?? "JED"}`)
-    const sectorSummary =
-      sanitizeVendorFreeText(rawSectorSummary) || rawSectorSummary
+    const routingInfo = resolveDepartureRoutingAndStops({
+      packageMode: pkg.packageMode,
+      gatewayCode,
+      arrivalAirportCode,
+      isRoundTrip: Boolean(
+        dep?.returnDate ||
+          dep?.returnFlightNumber ||
+          syncReturn?.departureDate ||
+          syncReturn?.flightNumber
+      ),
+      dep,
+      syncOutbound,
+      syncSectorSummary: toTrimmedStringOrNull(syncPayload?.sectorSummary),
+      airlineIsDirectAvailable: airline?.isDirectAvailable,
+    })
+    const sectorSummary = routingInfo.sectorSummary
+    const entryCitySequence = inferCitySequenceFromStays(
+      leadStays ?? entryOptions[0]?.publicDto.stays,
+      arrivalAirportCode
+    )
 
     const outboundDepartureTime =
       toTrimmedStringOrNull(dep?.outboundTime) ??
@@ -3203,13 +3455,13 @@ function buildPackageFlightEntries(params: {
           dep?.returnArrivesNextDay === true ||
           syncReturn?.arrivesNextDay === true,
         baggageAllowance,
-        mealIncluded: entryMealIncludedRaw === true,
-        isDirect:
-          typeof dep?.isDirect === "boolean"
-            ? dep.isDirect
-            : syncOutbound?.isDirect !== undefined
-              ? syncOutbound.isDirect === true
-              : (airline?.isDirectAvailable ?? true),
+        mealIncluded: entryMealIncludedRaw,
+        isDirect: routingInfo.isDirect,
+        stopsCount: routingInfo.stopsCount,
+        viaAirportCode: routingInfo.viaAirportCode,
+        segments: routingInfo.segments,
+        seatsPlus: dep?.seatsPlus === true,
+        citySequence: entryCitySequence,
         seatsRemaining,
         totalSeats,
         departureStatus,
@@ -3313,6 +3565,7 @@ function materializeBoardOptionDto(
     includesZiyarat: opt.includesZiyarat,
     giftedInclusions: opt.giftedInclusions,
     mealIncluded: opt.mealIncluded,
+    hotelMealPlan: opt.hotelMealPlan ?? null,
     baggageAllowance: opt.baggageAllowance,
     roomOccupancyRules: opt.roomOccupancyRules,
     tierWinners: opt.tierWinners,
@@ -3413,6 +3666,7 @@ function buildBoardOptionsFromCompactSync(params: {
   optionMeta: OptionScopedPackageMeta
   cwbMarkupValue?: number | null
   infantMarkup?: SupplierInfantMarkupOverride
+  leadStays?: PublicFlightHotelStayLegDto[]
 }): { options: BoardMatrixOption[]; totalDeclaredCount: number } | null {
   const {
     packageId,
@@ -3429,6 +3683,7 @@ function buildBoardOptionsFromCompactSync(params: {
     optionMeta,
     cwbMarkupValue,
     infantMarkup,
+    leadStays,
   } = params
 
   if (
@@ -3579,9 +3834,26 @@ function buildBoardOptionsFromCompactSync(params: {
           triplePricePkr,
           doublePricePkr,
         })
-      const stays = normalizePublicStayLegs(tuple[13])
       const makkahOrSimilar = makkahResolved.orSimilar
       const madinahOrSimilar = Boolean(madinahResolved?.orSimilar)
+      const optMakkahNights =
+        typeof tuple[3] === "number" && tuple[3] >= 0
+          ? Math.round(tuple[3])
+          : fallbackMakkahNights
+      const optMadinahNights =
+        typeof tuple[4] === "number" && tuple[4] >= 0
+          ? Math.round(tuple[4])
+          : fallbackMadinahNights
+      const stays = resolveInheritedOptionStays({
+        rawStays: normalizePublicStayLegs(tuple[13]),
+        leadStays,
+        makkahEntry: makkahResolved.entry,
+        madinahEntry: madinahResolved?.entry ?? null,
+        makkahNights: optMakkahNights,
+        madinahNights: optMadinahNights,
+        makkahOrSimilar,
+        madinahOrSimilar,
+      })
 
       built.push({
         packageId,
@@ -3589,14 +3861,8 @@ function buildBoardOptionsFromCompactSync(params: {
         rawRef,
         makkah: makkahResolved.entry,
         madinah: madinahResolved?.entry ?? null,
-        makkahNights:
-          typeof tuple[3] === "number" && tuple[3] >= 0
-            ? Math.round(tuple[3])
-            : fallbackMakkahNights,
-        madinahNights:
-          typeof tuple[4] === "number" && tuple[4] >= 0
-            ? Math.round(tuple[4])
-            : fallbackMadinahNights,
+        makkahNights: optMakkahNights,
+        madinahNights: optMadinahNights,
         orSimilar: makkahOrSimilar || madinahOrSimilar,
         makkahOrSimilar,
         madinahOrSimilar,
@@ -3607,6 +3873,7 @@ function buildBoardOptionsFromCompactSync(params: {
         includesZiyarat: optionMeta.includesZiyarat,
         giftedInclusions: optionMeta.giftedInclusions,
         mealIncluded: optionMeta.mealIncluded,
+        hotelMealPlan: optionMeta.hotelMealPlan ?? null,
         baggageAllowance: optionMeta.baggageAllowance,
         roomOccupancyRules: optionMeta.roomOccupancyRules,
         netSharingPkr,
@@ -3788,13 +4055,30 @@ function buildBoardOptionsFromCompactSync(params: {
         triplePricePkr,
         doublePricePkr,
       })
-    const stays = normalizePublicStayLegs(rawOpt.stays)
     const makkahOrSimilar = Boolean(
       rawMakkah.orSimilar === true || mCanonical.orSimilar
     )
     const madinahOrSimilar = Boolean(
       rawMadinah && (rawMadinah.orSimilar === true || dCanonical?.orSimilar)
     )
+    const optMakkahNights =
+      typeof rawOpt.makkahNights === "number" && rawOpt.makkahNights >= 0
+        ? Math.round(rawOpt.makkahNights)
+        : fallbackMakkahNights
+    const optMadinahNights =
+      typeof rawOpt.madinahNights === "number" && rawOpt.madinahNights >= 0
+        ? Math.round(rawOpt.madinahNights)
+        : fallbackMadinahNights
+    const stays = resolveInheritedOptionStays({
+      rawStays: normalizePublicStayLegs(rawOpt.stays),
+      leadStays,
+      makkahEntry: makkah,
+      madinahEntry: madinah,
+      makkahNights: optMakkahNights,
+      madinahNights: optMadinahNights,
+      makkahOrSimilar,
+      madinahOrSimilar,
+    })
 
     built.push({
       packageId,
@@ -3802,14 +4086,8 @@ function buildBoardOptionsFromCompactSync(params: {
       rawRef,
       makkah,
       madinah,
-      makkahNights:
-        typeof rawOpt.makkahNights === "number" && rawOpt.makkahNights >= 0
-          ? Math.round(rawOpt.makkahNights)
-          : fallbackMakkahNights,
-      madinahNights:
-        typeof rawOpt.madinahNights === "number" && rawOpt.madinahNights >= 0
-          ? Math.round(rawOpt.madinahNights)
-          : fallbackMadinahNights,
+      makkahNights: optMakkahNights,
+      madinahNights: optMadinahNights,
       orSimilar: makkahOrSimilar || madinahOrSimilar,
       makkahOrSimilar,
       madinahOrSimilar,
@@ -3820,6 +4098,7 @@ function buildBoardOptionsFromCompactSync(params: {
       includesZiyarat: optionMeta.includesZiyarat,
       giftedInclusions: optionMeta.giftedInclusions,
       mealIncluded: optionMeta.mealIncluded,
+      hotelMealPlan: optionMeta.hotelMealPlan ?? null,
       baggageAllowance: optionMeta.baggageAllowance,
       roomOccupancyRules: optionMeta.roomOccupancyRules,
       netSharingPkr,
@@ -3986,6 +4265,7 @@ function buildBoardPackageFlightEntries(params: {
     includesZiyarat: pkg.includesZiyarat,
     giftedInclusions: safeGiftedInclusions,
     mealIncluded: mealIncludedRaw,
+    hotelMealPlan: pkg.hotelMealPlan ?? "room_only",
     baggageAllowance: resolveAuthoritativeBaggageAllowance({
       depBaggageAllowance: dep?.baggageAllowance,
       outboundBaggageKg: dep?.outboundBaggageKg,
@@ -4023,6 +4303,7 @@ function buildBoardPackageFlightEntries(params: {
                 mode: supplier?.infantMarkupMode,
                 value: supplier?.infantMarkupValue,
               },
+          leadStays,
         })
       : null
 
@@ -4187,6 +4468,7 @@ function buildBoardPackageFlightEntries(params: {
       includesZiyarat: optionMeta.includesZiyarat,
       giftedInclusions: optionMeta.giftedInclusions,
       mealIncluded: optionMeta.mealIncluded,
+      hotelMealPlan: optionMeta.hotelMealPlan ?? null,
       baggageAllowance: optionMeta.baggageAllowance,
       roomOccupancyRules: optionMeta.roomOccupancyRules,
       netSharingPkr: pkg.netSharingPkr ?? null,
@@ -4276,23 +4558,60 @@ function buildBoardPackageFlightEntries(params: {
         doublePricePkr: optDouble,
       })
 
+      const optMakkahNights =
+        typeof opt.makkahNights === "number" && opt.makkahNights >= 0
+          ? Math.round(opt.makkahNights)
+          : pkg.makkahNights
+      const optMadinahNights =
+        typeof opt.madinahNights === "number" && opt.madinahNights >= 0
+          ? Math.round(opt.madinahNights)
+          : pkg.madinahNights
+      const optMakkahOrSimilar = Boolean(
+        opt.makkahOrSimilar === true || mCanonical.orSimilar
+      )
+      const optMadinahOrSimilar = Boolean(
+        dEntry && (opt.madinahOrSimilar === true || dCanonical?.orSimilar)
+      )
+      const optCwbPricePkr =
+        typeof opt.childWithoutBedPricePkr === "number" &&
+        Number.isFinite(opt.childWithoutBedPricePkr)
+          ? toNonNegInt(opt.childWithoutBedPricePkr)
+          : childWithoutBedPricePkr
+      const optInfantPricePkr =
+        typeof opt.infantPricePkr === "number" &&
+        Number.isFinite(opt.infantPricePkr)
+          ? toNonNegInt(opt.infantPricePkr)
+          : infantPricePkr
+      const optStays = resolveInheritedOptionStays({
+        rawStays: normalizePublicStayLegs(opt.stays),
+        leadStays,
+        makkahEntry: mEntry,
+        madinahEntry: dEntry,
+        makkahNights: optMakkahNights,
+        madinahNights: optMadinahNights,
+        makkahOrSimilar: optMakkahOrSimilar,
+        madinahOrSimilar: optMadinahOrSimilar,
+      })
+
       result.push({
         packageId: pkg.id,
         departureId: depId,
         rawRef: opt.vendorExternalRef || opt.pkgCode || `multi-${i}`,
         makkah: mEntry,
         madinah: dEntry,
-        makkahNights: pkg.makkahNights,
-        madinahNights: pkg.madinahNights,
-        orSimilar: Boolean(mCanonical.orSimilar || dCanonical?.orSimilar),
-        makkahOrSimilar: Boolean(mCanonical.orSimilar),
-        madinahOrSimilar: Boolean(dCanonical?.orSimilar),
+        makkahNights: optMakkahNights,
+        madinahNights: optMadinahNights,
+        orSimilar: Boolean(optMakkahOrSimilar || optMadinahOrSimilar),
+        makkahOrSimilar: optMakkahOrSimilar,
+        madinahOrSimilar: optMadinahOrSimilar,
+        ...(optStays ? { stays: optStays } : {}),
         seatsRemaining: optionMeta.seatsRemaining,
         includesVisa: optionMeta.includesVisa,
         includesTransport: optionMeta.includesTransport,
         includesZiyarat: optionMeta.includesZiyarat,
         giftedInclusions: optionMeta.giftedInclusions,
         mealIncluded: optionMeta.mealIncluded,
+        hotelMealPlan: optionMeta.hotelMealPlan ?? null,
         baggageAllowance: optionMeta.baggageAllowance,
         roomOccupancyRules: optionMeta.roomOccupancyRules,
         netSharingPkr: opt.netSharingPkr ?? null,
@@ -4305,8 +4624,8 @@ function buildBoardPackageFlightEntries(params: {
         quadPricePkr: optQuad,
         triplePricePkr: optTriple,
         doublePricePkr: optDouble,
-        childWithoutBedPricePkr,
-        infantPricePkr,
+        childWithoutBedPricePkr: optCwbPricePkr,
+        infantPricePkr: optInfantPricePkr,
         lowestPositivePricePkr: optLowest.lowestPositivePricePkr,
         lowestPositiveRoomType: optLowest.lowestPositiveRoomType,
       })
@@ -4359,14 +4678,26 @@ function buildBoardPackageFlightEntries(params: {
       toTrimmedStringOrNull(syncPayload?.returnAirportCode)?.toUpperCase() ??
       arrivalAirportCode
 
-    const rawSectorSummary =
-      toTrimmedStringOrNull(dep?.routingNote) ??
-      toTrimmedStringOrNull(syncPayload?.sectorSummary) ??
-      (pkg.packageMode === "land_only"
-        ? "Land-Only Hotel & Ground Arrangement"
-        : `${gatewayCode}-${arrivalAirportCode ?? "JED"}`)
-    const sectorSummary =
-      sanitizeVendorFreeText(rawSectorSummary) || rawSectorSummary
+    const routingInfo = resolveDepartureRoutingAndStops({
+      packageMode: pkg.packageMode,
+      gatewayCode,
+      arrivalAirportCode,
+      isRoundTrip: Boolean(
+        dep?.returnDate ||
+          dep?.returnFlightNumber ||
+          syncReturn?.departureDate ||
+          syncReturn?.flightNumber
+      ),
+      dep,
+      syncOutbound,
+      syncSectorSummary: toTrimmedStringOrNull(syncPayload?.sectorSummary),
+      airlineIsDirectAvailable: airline?.isDirectAvailable,
+    })
+    const sectorSummary = routingInfo.sectorSummary
+    const entryCitySequence = inferCitySequenceFromStays(
+      leadStays ?? entryOptions[0]?.stays,
+      arrivalAirportCode
+    )
 
     const outboundDepartureTime =
       toTrimmedStringOrNull(dep?.outboundTime) ??
@@ -4487,13 +4818,13 @@ function buildBoardPackageFlightEntries(params: {
           dep?.returnArrivesNextDay === true ||
           syncReturn?.arrivesNextDay === true,
         baggageAllowance,
-        mealIncluded: entryMealIncludedRaw === true,
-        isDirect:
-          typeof dep?.isDirect === "boolean"
-            ? dep.isDirect
-            : syncOutbound?.isDirect !== undefined
-              ? syncOutbound.isDirect === true
-              : (airline?.isDirectAvailable ?? true),
+        mealIncluded: entryMealIncludedRaw,
+        isDirect: routingInfo.isDirect,
+        stopsCount: routingInfo.stopsCount,
+        viaAirportCode: routingInfo.viaAirportCode,
+        segments: routingInfo.segments,
+        seatsPlus: dep?.seatsPlus === true,
+        citySequence: entryCitySequence,
         seatsRemaining,
         totalSeats,
         departureStatus,
@@ -4713,6 +5044,9 @@ function deduplicateCanonicalBoardFlights(
             roomOccupancyRules: { ...opt.roomOccupancyRules },
             childWithoutBedPricePkr: toNonNegInt(opt.childWithoutBedPricePkr),
             infantPricePkr: toNonNegInt(opt.infantPricePkr),
+            makkahOrSimilar: opt.makkahOrSimilar,
+            madinahOrSimilar: opt.madinahOrSimilar,
+            hotelMealPlan: opt.hotelMealPlan ?? null,
           },
         }
         const bucket = candidatesByPairKey.get(pairKey)
@@ -5790,13 +6124,21 @@ async function fetchPublicHomeFeaturedFlightsTop(
       toTrimmedStringOrNull(dep?.arrivalAirportCode)?.toUpperCase() ??
       (pkg.packageMode === "land_only" ? null : "JED")
     const returnAirportCode = arrivalAirportCode
-    const rawSectorSummary =
-      toTrimmedStringOrNull(dep?.routingNote) ??
-      (pkg.packageMode === "land_only"
-        ? "Land-Only Hotel & Ground Arrangement"
-        : `${gatewayCode}-${arrivalAirportCode ?? "JED"}`)
-    const sectorSummary =
-      sanitizeVendorFreeText(rawSectorSummary) || rawSectorSummary
+    const homeRoutingInfo = resolveDepartureRoutingAndStops({
+      packageMode: pkg.packageMode,
+      gatewayCode,
+      arrivalAirportCode,
+      isRoundTrip: Boolean(dep?.returnDate || dep?.returnFlightNumber),
+      dep,
+      syncOutbound: null,
+      airlineIsDirectAvailable: airline?.isDirectAvailable,
+    })
+    const sectorSummary = homeRoutingInfo.sectorSummary
+    const homeLeadStays = normalizePublicStayLegs(pkg.stayLegsJson)
+    const homeCitySequence = inferCitySequenceFromStays(
+      homeLeadStays,
+      arrivalAirportCode
+    )
 
     const outboundDepartureTime =
       toTrimmedStringOrNull(dep?.outboundTime) ??
@@ -5907,12 +6249,17 @@ async function fetchPublicHomeFeaturedFlightsTop(
       orSimilar: Boolean(homeMakkahOrSimilar || homeMadinahOrSimilar),
       makkahOrSimilar: homeMakkahOrSimilar,
       madinahOrSimilar: homeMadinahOrSimilar,
+      stays: homeLeadStays,
       seatsRemaining,
       includesVisa: pkg.includesVisa,
       includesTransport: pkg.includesTransport,
       includesZiyarat: pkg.includesZiyarat,
       giftedInclusions: homeGifted,
-      mealIncluded: null,
+      mealIncluded:
+        typeof pkg.inFlightMealIncluded === "boolean"
+          ? pkg.inFlightMealIncluded
+          : null,
+      hotelMealPlan: pkg.hotelMealPlan ?? "room_only",
       baggageAllowance: homeBaggage,
       sourcePackageId: pkg.id,
       sourceDepartureId: dep?.id ?? null,
@@ -5969,8 +6316,16 @@ async function fetchPublicHomeFeaturedFlightsTop(
       returnArrivalTime: null,
       returnArrivesNextDay: false,
       baggageAllowance: homeBaggage,
-      mealIncluded: false,
-      isDirect: airline?.isDirectAvailable ?? true,
+      mealIncluded:
+        typeof pkg.inFlightMealIncluded === "boolean"
+          ? pkg.inFlightMealIncluded
+          : null,
+      isDirect: homeRoutingInfo.isDirect,
+      stopsCount: homeRoutingInfo.stopsCount,
+      viaAirportCode: homeRoutingInfo.viaAirportCode,
+      segments: homeRoutingInfo.segments,
+      seatsPlus: dep?.seatsPlus === true,
+      citySequence: homeCitySequence,
       seatsRemaining,
       totalSeats,
       departureStatus,
@@ -7752,6 +8107,9 @@ function mergeCanonicalInternalFlightEntries(
           },
           childWithoutBedPricePkr: toNonNegInt(dto.childWithoutBedPricePkr),
           infantPricePkr: toNonNegInt(dto.infantPricePkr),
+          makkahOrSimilar: dto.makkahOrSimilar ?? false,
+          madinahOrSimilar: dto.madinahOrSimilar ?? false,
+          hotelMealPlan: dto.hotelMealPlan ?? null,
         },
       }
       const bucket = candidatesByPairKey.get(pairKey)
@@ -8079,7 +8437,23 @@ export async function resolveServerBookingOptionPricing(input: {
   const requestedCode = input.optionCode?.trim()
   if (requestedCode) {
     matchedOption = matchedEntry.optionByCode.get(requestedCode)
-    if (!matchedOption && matchedEntry.cardBase.canonicalFlightKey) {
+    const matchedHasPriceForRoom =
+      matchedOption !== undefined &&
+      (getOptionPriceForRoom(matchedOption.publicDto, input.roomType) ?? 0) > 0
+    if (
+      (!matchedOption || !matchedHasPriceForRoom) &&
+      matchedEntry.cardBase.canonicalFlightKey
+    ) {
+      const requestedPairKey = matchedOption
+        ? buildCanonicalOptionPairKey({
+            makkahHotelName: matchedOption.publicDto.makkahHotelName,
+            madinahHotelName: matchedOption.publicDto.madinahHotelName,
+            makkahNights: matchedOption.publicDto.makkahNights,
+            madinahNights: matchedOption.publicDto.madinahNights,
+            stayLegCount: matchedOption.publicDto.stays?.length,
+            stays: matchedOption.publicDto.stays,
+          })
+        : null
       const siblingIds = await findCanonicalSiblingPackageIds(matchedEntry)
       const otherIds = siblingIds.filter(
         (id) => id !== matchedEntry!.cardBase.packageId
@@ -8115,9 +8489,38 @@ export async function resolveServerBookingOptionPricing(input: {
             ) {
               continue
             }
-            const opt = sEntry.optionByCode.get(requestedCode)
-            if (opt) {
-              siblingHits.push({ entry: sEntry, option: opt })
+            const directOpt = sEntry.optionByCode.get(requestedCode)
+            if (
+              directOpt &&
+              (!matchedOption ||
+                (getOptionPriceForRoom(directOpt.publicDto, input.roomType) ??
+                  0) > 0)
+            ) {
+              siblingHits.push({ entry: sEntry, option: directOpt })
+              continue
+            }
+            if (requestedPairKey) {
+              for (const candidateOpt of sEntry.options) {
+                if (
+                  (getOptionPriceForRoom(
+                    candidateOpt.publicDto,
+                    input.roomType
+                  ) ?? 0) <= 0
+                ) {
+                  continue
+                }
+                const candPairKey = buildCanonicalOptionPairKey({
+                  makkahHotelName: candidateOpt.publicDto.makkahHotelName,
+                  madinahHotelName: candidateOpt.publicDto.madinahHotelName,
+                  makkahNights: candidateOpt.publicDto.makkahNights,
+                  madinahNights: candidateOpt.publicDto.madinahNights,
+                  stayLegCount: candidateOpt.publicDto.stays?.length,
+                  stays: candidateOpt.publicDto.stays,
+                })
+                if (candPairKey === requestedPairKey) {
+                  siblingHits.push({ entry: sEntry, option: candidateOpt })
+                }
+              }
             }
           }
         }
@@ -8284,16 +8687,32 @@ export async function resolveServerBookingOptionPricing(input: {
     packageTitle: matchedEntry.cardBase.title,
     packageMode: matchedEntry.cardBase.packageMode,
     durationDays: matchedEntry.cardBase.durationDays,
-    makkahNights: matchedEntry.cardBase.makkahNights,
-    madinahNights: matchedEntry.cardBase.madinahNights,
+    makkahNights: dto.makkahNights ?? matchedEntry.cardBase.makkahNights,
+    madinahNights: dto.madinahNights ?? matchedEntry.cardBase.madinahNights,
     includesVisa: dto.includesVisa ?? matchedEntry.cardBase.includesVisa,
     includesTransport:
       dto.includesTransport ?? matchedEntry.cardBase.includesTransport,
     includesZiyarat:
       dto.includesZiyarat ?? matchedEntry.cardBase.includesZiyarat,
     giftedInclusions: dto.giftedInclusions ? [...dto.giftedInclusions] : [],
-    mealIncluded: dto.mealIncluded ?? null,
+    mealIncluded: dto.mealIncluded ?? matchedEntry.cardBase.mealIncluded ?? null,
+    hotelMealPlan: dto.hotelMealPlan ?? null,
     baggageAllowance: dto.baggageAllowance ?? null,
+    arrivalAirportCode: matchedEntry.cardBase.arrivalAirportCode ?? null,
+    isDirect: matchedEntry.cardBase.isDirect,
+    stopsCount: matchedEntry.cardBase.stopsCount ?? 0,
+    viaAirportCode: matchedEntry.cardBase.viaAirportCode ?? null,
+    segments: matchedEntry.cardBase.segments ?? null,
+    stays: dto.stays,
+    citySequence:
+      matchedEntry.cardBase.citySequence ??
+      inferCitySequenceFromStays(
+        dto.stays,
+        matchedEntry.cardBase.arrivalAirportCode
+      ),
+    makkahOrSimilar: dto.makkahOrSimilar ?? false,
+    madinahOrSimilar: dto.madinahOrSimilar ?? false,
+    roomOccupancyRules: dto.roomOccupancyRules ?? matchedEntry.roomOccupancyRules,
     supplierId: matchedEntry.supplierId,
     airlineId: matchedEntry.airlineId,
     departureId: matchedEntry.cardBase.departureId,

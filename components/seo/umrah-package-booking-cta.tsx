@@ -30,7 +30,12 @@ import {
   getTodayPktIso,
   toWaMeUrl,
 } from "@/components/public/public-utils"
-import { formatTierPriceOrOnRequest } from "@/components/seo/umrah-pricing-helpers"
+import {
+  formatTierPriceOrOnRequest,
+  resolveInitialUmrahRoomAndAdults,
+  snapAdultsForUmrahRoomTier,
+} from "@/components/seo/umrah-pricing-helpers"
+import { resolveWholeRoomMultipleValidation } from "@/lib/umrah/vendor-winner-comparator"
 import { Button } from "@/components/ui/button"
 import {
   Field,
@@ -213,20 +218,70 @@ export function UmrahPackageBookingCta({
     useState<string>("")
   const [userRoomType, setUserRoomType] = useState<OccupancyKey | null>(null)
 
-  const [adults, setAdults] = useState<number>(() => {
-    const firstBatch = pkg.departures.find(
-      (d) =>
-        (d.status === "open" || d.status === "filling_fast") &&
-        d.departureDate >= todayPkt &&
-        d.totalSeats - d.bookedSeats > 0
-    )
-    if (firstBatch && firstBatch.totalSeats - firstBatch.bookedSeats === 1) {
-      return 1
-    }
-    return 2
-  })
+  const initialRoomAndAdults = useMemo(() => {
+    const firstBatch = openFutureBatches[0]
+    const initialTiers: Array<{ key: OccupancyKey; price: number }> = [
+      {
+        key: "sharing",
+        price: normalizeModalTierPrice(
+          firstBatch?.sharingPriceOverridePkr ?? pkg.sharingPricePkr
+        ),
+      },
+      {
+        key: "quint",
+        price: normalizeModalTierPrice(
+          firstBatch?.quintPriceOverridePkr ?? pkg.quintPricePkr
+        ),
+      },
+      {
+        key: "quad",
+        price: normalizeModalTierPrice(
+          firstBatch?.quadPriceOverridePkr ?? pkg.quadPricePkr
+        ),
+      },
+      {
+        key: "triple",
+        price: normalizeModalTierPrice(
+          firstBatch?.triplePriceOverridePkr ?? pkg.triplePricePkr
+        ),
+      },
+      {
+        key: "double",
+        price: normalizeModalTierPrice(
+          firstBatch?.doublePriceOverridePkr ?? pkg.doublePricePkr
+        ),
+      },
+    ]
+    const seatsCap =
+      pkg.packageMode !== "land_only" && firstBatch
+        ? Math.max(0, firstBatch.totalSeats - firstBatch.bookedSeats)
+        : null
+    return resolveInitialUmrahRoomAndAdults({
+      tiers: initialTiers,
+      preferredRoomType: queryDefaults.tier ?? null,
+      preferredAdults: seatsCap === 1 ? 1 : 2,
+      childrenWithBed: 0,
+      roomOccupancyRules: pkg.roomOccupancyRulesJson ?? null,
+      maxSeats: seatsCap,
+    })
+  }, [
+    openFutureBatches,
+    pkg.doublePricePkr,
+    pkg.packageMode,
+    pkg.quadPricePkr,
+    pkg.quintPricePkr,
+    pkg.roomOccupancyRulesJson,
+    pkg.sharingPricePkr,
+    pkg.triplePricePkr,
+    queryDefaults.tier,
+  ])
+
+  const [adults, setAdults] = useState<number>(() => initialRoomAndAdults.adults)
   const [children, setChildren] = useState<number>(0)
+  const [childrenWithoutBed, setChildrenWithoutBed] = useState<number>(0)
   const [infants, setInfants] = useState<number>(0)
+  const [preferredArrivalDate, setPreferredArrivalDate] = useState("")
+  const [ownFlightDetails, setOwnFlightDetails] = useState("")
 
   const [showPilgrimForm, setShowPilgrimForm] = useState(false)
   const [customerName, setCustomerName] = useState("")
@@ -283,8 +338,6 @@ export function UmrahPackageBookingCta({
   const remainingSeats = activeBatch
     ? Math.max(0, activeBatch.totalSeats - activeBatch.bookedSeats)
     : 0
-  const partySeatCount = adults + children
-  const isOverCapacity = activeBatch !== null && partySeatCount > remainingSeats
 
   const validHotelOptions = useMemo(
     () => sanitizedPkg.multiHotelOptions ?? [],
@@ -300,6 +353,16 @@ export function UmrahPackageBookingCta({
       ) ?? null,
     [validHotelOptions, selectedHotelOptionCode]
   )
+
+  const effectiveChildNoBedUnitPkr = normalizeModalTierPrice(
+    matchedHotelOption?.childWithoutBedPricePkr ?? pkg.childWithoutBedPricePkr
+  )
+  const effectiveChildrenWithoutBed =
+    effectiveChildNoBedUnitPkr > 0 ? childrenWithoutBed : 0
+  const hotelBedCount = adults + children
+  const partySeatCount = adults + children + effectiveChildrenWithoutBed
+  const isOverCapacity =
+    !isLandOnly && activeBatch !== null && partySeatCount > remainingSeats
 
   // OD-09b: Preserve 0-value tiers as 0 ("On Request") instead of masking with quadPricePkr
   const sharingTierRate = normalizeModalTierPrice(
@@ -406,16 +469,33 @@ export function UmrahPackageBookingCta({
     null
   const activeTierRate = activeTierCard?.rawPrice ?? 0
 
-  const effectiveInfantUnitPkr = normalizeModalTierPrice(pkg.infantPricePkr)
-  const infantFormatted = formatTierPriceOrOnRequest(effectiveInfantUnitPkr)
-  const effectiveChildNoBedUnitPkr = normalizeModalTierPrice(
-    pkg.childWithoutBedPricePkr
+  const effectiveInfantUnitPkr = normalizeModalTierPrice(
+    matchedHotelOption?.infantPricePkr ?? pkg.infantPricePkr
   )
+  const infantFormatted = formatTierPriceOrOnRequest(effectiveInfantUnitPkr)
+  const activeRoomKey = activeTierCard?.key ?? resolvedRoomTier
+  const roomValidation = resolveWholeRoomMultipleValidation(
+    activeRoomKey,
+    hotelBedCount,
+    pkg.roomOccupancyRulesJson ?? null
+  )
+  const isRoomOccupancyInvalid = activeTierRate > 0 && !roomValidation.valid
+  const snappedValidAdults = snapAdultsForUmrahRoomTier({
+    roomType: activeRoomKey,
+    desiredAdults: adults,
+    childrenWithBed: children,
+    roomOccupancyRules: pkg.roomOccupancyRulesJson ?? null,
+    maxSeats: !isLandOnly && remainingSeats > 0 ? remainingSeats : null,
+  })
   const bedsSubtotalPkr =
-    activeTierRate > 0 ? partySeatCount * activeTierRate : 0
+    activeTierRate > 0 ? hotelBedCount * activeTierRate : 0
+  const childrenNoBedSubtotalPkr =
+    effectiveChildrenWithoutBed * effectiveChildNoBedUnitPkr
   const infantSubtotalPkr = infants * effectiveInfantUnitPkr
   const estimatedTotalPkr =
-    activeTierRate > 0 ? bedsSubtotalPkr + infantSubtotalPkr : 0
+    activeTierRate > 0
+      ? bedsSubtotalPkr + childrenNoBedSubtotalPkr + infantSubtotalPkr
+      : 0
 
   const canSubmitBooking =
     (isLandOnly || openFutureBatches.length > 0) && activeTierRate > 0
@@ -429,7 +509,7 @@ export function UmrahPackageBookingCta({
       : ""
     return toWaMeUrl(
       agencyWhatsapp,
-      `Assalam-o-Alaikum Al Ramlah Travels, I am viewing ${pkg.title} (${pkg.durationDays} Days) at /umrah-packages/${pkg.slug} for ${adults} Adults, ${children} Children, ${infants} Infants (${tierNote}${batchNote}).`
+      `Assalam-o-Alaikum Al Ramlah Travels, I am viewing ${pkg.title} (${pkg.durationDays} Days) at /umrah-packages/${pkg.slug} for ${adults} Adults, ${children} Children${effectiveChildrenWithoutBed > 0 ? `, ${effectiveChildrenWithoutBed} Children (No Bed)` : ""}, ${infants} Infants (${tierNote}${batchNote}).`
     )
   }, [
     activeBatch,
@@ -437,6 +517,7 @@ export function UmrahPackageBookingCta({
     adults,
     agencyWhatsapp,
     children,
+    effectiveChildrenWithoutBed,
     infants,
     pkg.durationDays,
     pkg.slug,
@@ -462,10 +543,14 @@ export function UmrahPackageBookingCta({
   }
 
   function handleAdultsChange(delta: number) {
-    const maxSeats = activeBatch ? Math.min(30, remainingSeats) : 30
+    const maxSeats =
+      !isLandOnly && activeBatch ? Math.min(30, remainingSeats) : 30
     const nextAdults = Math.max(
       1,
-      Math.min(maxSeats - children, adults + delta)
+      Math.min(
+        Math.max(1, maxSeats - children - effectiveChildrenWithoutBed),
+        adults + delta
+      )
     )
     setAdults(nextAdults)
     if (infants > nextAdults) {
@@ -475,12 +560,33 @@ export function UmrahPackageBookingCta({
   }
 
   function handleChildrenChange(delta: number) {
-    const maxSeats = activeBatch ? Math.min(20 + adults, remainingSeats) : 30
+    const maxSeats =
+      !isLandOnly && activeBatch ? Math.min(30, remainingSeats) : 30
     const nextChildren = Math.max(
       0,
-      Math.min(20, maxSeats - adults, children + delta)
+      Math.min(
+        20 - effectiveChildrenWithoutBed,
+        Math.max(0, maxSeats - adults - effectiveChildrenWithoutBed),
+        children + delta
+      )
     )
     setChildren(nextChildren)
+    setSubmissionKey(createSubmissionKey("grp"))
+  }
+
+  function handleChildrenWithoutBedChange(delta: number) {
+    if (effectiveChildNoBedUnitPkr <= 0) return
+    const maxSeats =
+      !isLandOnly && activeBatch ? Math.min(30, remainingSeats) : 30
+    const next = Math.max(
+      0,
+      Math.min(
+        20 - children,
+        Math.max(0, maxSeats - adults - children),
+        childrenWithoutBed + delta
+      )
+    )
+    setChildrenWithoutBed(next)
     setSubmissionKey(createSubmissionKey("grp"))
   }
 
@@ -495,6 +601,7 @@ export function UmrahPackageBookingCta({
     if (
       loading ||
       isOverCapacity ||
+      isRoomOccupancyInvalid ||
       (!isLandOnly && !activeBatch) ||
       activeTierRate <= 0
     ) {
@@ -513,7 +620,18 @@ export function UmrahPackageBookingCta({
         groupDepartureId: activeBatch?.id || undefined,
         roomOccupancyTier: activeTierCard?.key ?? resolvedRoomTier,
         selectedHotelOptionCode: selectedHotelOptionCode || undefined,
-        passengers: { adults, children, infants },
+        ...(isLandOnly
+          ? {
+              preferredArrivalDate: preferredArrivalDate.trim() || null,
+              ownFlightDetails: ownFlightDetails.trim() || null,
+            }
+          : {}),
+        passengers: {
+          adults,
+          children,
+          childrenWithoutBed: effectiveChildrenWithoutBed,
+          infants,
+        },
         contact: {
           customerName,
           customerPhone,
@@ -884,6 +1002,23 @@ export function UmrahPackageBookingCta({
                       onClick={() => {
                         if (tier.formatted.isBookable) {
                           setUserRoomType(tier.key)
+                          const nextAdults = snapAdultsForUmrahRoomTier({
+                            roomType: tier.key,
+                            desiredAdults: adults,
+                            childrenWithBed: children,
+                            roomOccupancyRules:
+                              pkg.roomOccupancyRulesJson ?? null,
+                            maxSeats:
+                              !isLandOnly && remainingSeats > 0
+                                ? remainingSeats
+                                : null,
+                          })
+                          if (nextAdults !== adults) {
+                            setAdults(nextAdults)
+                            if (infants > nextAdults) {
+                              setInfants(nextAdults)
+                            }
+                          }
                           setSubmissionKey(createSubmissionKey("grp"))
                         }
                       }}
@@ -927,7 +1062,9 @@ export function UmrahPackageBookingCta({
                       Adults (12+ yrs)
                     </span>
                     <span className="block text-xs text-muted-foreground">
-                      1 hotel bed, 1 KSA coach seat
+                      {isLandOnly
+                        ? "1 hotel bed, ground package"
+                        : "1 hotel bed, 1 flight & coach seat"}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -948,7 +1085,9 @@ export function UmrahPackageBookingCta({
                       aria-label="Increase Adults"
                       disabled={
                         adults >= 30 ||
-                        (activeBatch !== null && partySeatCount >= maxSeatsLeft)
+                        (!isLandOnly &&
+                          activeBatch !== null &&
+                          partySeatCount >= maxSeatsLeft)
                       }
                       onClick={() => handleAdultsChange(1)}
                       className="inline-flex size-10 items-center justify-center rounded-lg border border-border bg-background text-primary transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none"
@@ -965,7 +1104,9 @@ export function UmrahPackageBookingCta({
                       Children (2 to 11 yrs)
                     </span>
                     <span className="block text-xs text-muted-foreground">
-                      1 hotel bed, 1 KSA coach seat
+                      {isLandOnly
+                        ? "1 hotel bed, ground package"
+                        : "1 hotel bed, 1 flight & coach seat"}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -985,8 +1126,10 @@ export function UmrahPackageBookingCta({
                       type="button"
                       aria-label="Increase Children"
                       disabled={
-                        children >= 20 ||
-                        (activeBatch !== null && partySeatCount >= maxSeatsLeft)
+                        children + effectiveChildrenWithoutBed >= 20 ||
+                        (!isLandOnly &&
+                          activeBatch !== null &&
+                          partySeatCount >= maxSeatsLeft)
                       }
                       onClick={() => handleChildrenChange(1)}
                       className="inline-flex size-10 items-center justify-center rounded-lg border border-border bg-background text-primary transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none"
@@ -995,6 +1138,48 @@ export function UmrahPackageBookingCta({
                     </button>
                   </div>
                 </div>
+
+                {effectiveChildNoBedUnitPkr > 0 ? (
+                  <div className="flex items-center justify-between gap-3 rounded-xl bg-secondary/65 px-3 py-2">
+                    <div>
+                      <span className="block text-xs font-bold text-foreground">
+                        Children (No Bed, 2 to 11 yrs)
+                      </span>
+                      <span className="block font-mono text-xs text-muted-foreground tabular-nums">
+                        {formatPkr(effectiveChildNoBedUnitPkr)}{" "}
+                        {isLandOnly ? "(0 beds)" : "(0 beds, 1 seat)"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        aria-label="Decrease Children Without Bed"
+                        disabled={childrenWithoutBed <= 0}
+                        onClick={() => handleChildrenWithoutBedChange(-1)}
+                        className="inline-flex size-10 items-center justify-center rounded-lg border border-border bg-background text-primary transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none"
+                      >
+                        <Minus className="size-4" aria-hidden="true" />
+                      </button>
+                      <span className="w-6 text-center font-mono text-sm font-bold text-foreground tabular-nums">
+                        {childrenWithoutBed}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase Children Without Bed"
+                        disabled={
+                          children + effectiveChildrenWithoutBed >= 20 ||
+                          (!isLandOnly &&
+                            activeBatch !== null &&
+                            partySeatCount >= maxSeatsLeft)
+                        }
+                        onClick={() => handleChildrenWithoutBedChange(1)}
+                        className="inline-flex size-10 items-center justify-center rounded-lg border border-border bg-background text-primary transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none"
+                      >
+                        <Plus className="size-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
 
                 {/* Infants <2 yrs */}
                 <div className="flex items-center justify-between gap-3 rounded-xl bg-secondary/65 px-3 py-2">
@@ -1032,7 +1217,47 @@ export function UmrahPackageBookingCta({
                 </div>
               </div>
 
-              {isOverCapacity ? (
+              {isRoomOccupancyInvalid ? (
+                <div
+                  role="alert"
+                  className="flex flex-col gap-2 rounded-xl border border-status-warning-border bg-status-warning-bg p-3 text-xs font-medium text-foreground"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertCircle
+                      className="mt-0.5 size-4 shrink-0 text-status-warning"
+                      aria-hidden="true"
+                    />
+                    <span>{roomValidation.message}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdults(snappedValidAdults)
+                        setSubmissionKey(createSubmissionKey("grp"))
+                      }}
+                      className="inline-flex min-h-8 items-center rounded-lg bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    >
+                      Adjust to {snappedValidAdults} Adult
+                      {snappedValidAdults === 1 ? "" : "s"}
+                    </button>
+                    {sharingTierRate > 0 && activeRoomKey !== "sharing" ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUserRoomType("sharing")
+                          setSubmissionKey(createSubmissionKey("grp"))
+                        }}
+                        className="inline-flex min-h-8 items-center rounded-lg bg-secondary px-2.5 py-1 text-xs font-semibold text-primary hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                      >
+                        Switch to Sharing ({formatPkr(sharingTierRate)})
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {isOverCapacity && activeBatch ? (
                 <div
                   role="alert"
                   className="flex items-start gap-2 rounded-xl bg-status-danger-bg p-3 text-xs font-medium text-status-danger"
@@ -1055,8 +1280,8 @@ export function UmrahPackageBookingCta({
             <div className="flex flex-col gap-2.5 rounded-2xl bg-secondary/70 p-4 text-xs">
               <div className="flex items-center justify-between gap-2 text-muted-foreground">
                 <span className="tabular-nums">
-                  Beds &amp; KSA Seats ({partySeatCount} x{" "}
-                  {activeTierCard?.shortLabel ?? "Room"})
+                  {isLandOnly ? "Hotel Beds" : "Beds & Flight Seats"} (
+                  {hotelBedCount} x {activeTierCard?.shortLabel ?? "Room"})
                 </span>
                 {activeTierRate > 0 ? (
                   <span className="font-mono font-semibold text-foreground tabular-nums">
@@ -1068,6 +1293,18 @@ export function UmrahPackageBookingCta({
                   </span>
                 )}
               </div>
+
+              {effectiveChildrenWithoutBed > 0 ? (
+                <div className="flex items-center justify-between gap-2 text-muted-foreground">
+                  <span className="tabular-nums">
+                    Children Without Bed ({effectiveChildrenWithoutBed} x{" "}
+                    {formatPkr(effectiveChildNoBedUnitPkr)})
+                  </span>
+                  <span className="font-mono font-semibold text-foreground tabular-nums">
+                    {formatPkr(childrenNoBedSubtotalPkr)}
+                  </span>
+                </div>
+              ) : null}
 
               {infants > 0 ? (
                 <div className="flex items-center justify-between gap-2 text-muted-foreground">
@@ -1163,6 +1400,50 @@ export function UmrahPackageBookingCta({
                     ) : null}
 
                     <FieldGroup className="gap-3">
+                      {isLandOnly ? (
+                        <div className="flex flex-col gap-2.5 rounded-xl border border-gold-border/60 bg-secondary/55 p-3">
+                          <span className="text-xs font-bold text-primary">
+                            Land-Only Arrival &amp; Own-Flight Schedule
+                          </span>
+                          <Field>
+                            <FieldLabel
+                              htmlFor="calc-arrival-date"
+                              className="text-xs font-semibold"
+                            >
+                              Preferred Arrival Date
+                            </FieldLabel>
+                            <Input
+                              id="calc-arrival-date"
+                              type="date"
+                              min={todayPkt}
+                              value={preferredArrivalDate}
+                              onChange={(e) =>
+                                setPreferredArrivalDate(e.target.value)
+                              }
+                              className="h-10 bg-background font-mono tabular-nums"
+                            />
+                          </Field>
+                          <Field>
+                            <FieldLabel
+                              htmlFor="calc-own-flight"
+                              className="text-xs font-semibold"
+                            >
+                              Own-Flight Details (Optional)
+                            </FieldLabel>
+                            <Input
+                              id="calc-own-flight"
+                              value={ownFlightDetails}
+                              onChange={(e) =>
+                                setOwnFlightDetails(e.target.value)
+                              }
+                              placeholder="e.g. SV-735 arriving JED 08:15"
+                              maxLength={300}
+                              className="h-10 bg-background"
+                            />
+                          </Field>
+                        </div>
+                      ) : null}
+
                       <Field
                         data-invalid={Boolean(
                           fieldErrors["contact.customerName"]
@@ -1323,6 +1604,7 @@ export function UmrahPackageBookingCta({
                       disabled={
                         loading ||
                         isOverCapacity ||
+                        isRoomOccupancyInvalid ||
                         (!isLandOnly && !activeBatch) ||
                         activeTierRate <= 0
                       }
@@ -1343,8 +1625,12 @@ export function UmrahPackageBookingCta({
                       )}
                       <span>
                         {loading
-                          ? "Recording Seat Hold…"
-                          : "Confirm Seat Reservation"}
+                          ? isLandOnly
+                            ? "Recording Land-Only Reservation…"
+                            : "Recording Seat Hold…"
+                          : isLandOnly
+                            ? "Confirm Land-Only Reservation"
+                            : "Confirm Seat Reservation"}
                       </span>
                     </Button>
 
@@ -1359,7 +1645,7 @@ export function UmrahPackageBookingCta({
                 ) : (
                   <button
                     type="button"
-                    disabled={isOverCapacity}
+                    disabled={isOverCapacity || isRoomOccupancyInvalid}
                     onClick={() => setShowPilgrimForm(true)}
                     className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold whitespace-nowrap text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:cursor-not-allowed disabled:opacity-55 motion-reduce:transition-none sm:text-sm"
                   >
@@ -1415,8 +1701,15 @@ export function UmrahPackageBookingCta({
         <div className="mx-auto flex max-w-lg items-center justify-between gap-3">
           <div className="min-w-0">
             <span className="block truncate text-xs text-muted-foreground tabular-nums">
-              {partySeatCount} {partySeatCount === 1 ? "seat" : "seats"} (
-              {activeTierCard?.shortLabel ?? "Custom"})
+              {partySeatCount}{" "}
+              {isLandOnly
+                ? partySeatCount === 1
+                  ? "guest"
+                  : "guests"
+                : partySeatCount === 1
+                  ? "seat"
+                  : "seats"}{" "}
+              ({activeTierCard?.shortLabel ?? "Custom"})
             </span>
             {activeTierRate > 0 ? (
               <span className="block font-mono text-base font-bold text-primary tabular-nums">
@@ -1433,7 +1726,11 @@ export function UmrahPackageBookingCta({
             onClick={handleMobileReserveJump}
             className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:cursor-not-allowed disabled:opacity-55 motion-reduce:transition-none"
           >
-            {successResult ? "View Confirmation" : "Reserve Seats"}
+            {successResult
+              ? "View Confirmation"
+              : isLandOnly
+                ? "Reserve Package"
+                : "Reserve Seats"}
           </button>
         </div>
       </div>

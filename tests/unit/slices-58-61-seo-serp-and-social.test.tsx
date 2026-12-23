@@ -355,7 +355,7 @@ describe("Slices 58–61 (Specs 0038–0041): SERP Footprint, Facets, Authority 
     }
   })
 
-  it("Spec 0039 AC-1..AC-4: enforces whitelisted Umrah facets (incl. 15-days 13..16d match) and individual Haramain hotel spoke metadata", async () => {
+  it("Spec 0039 AC-1..AC-4: enforces whitelisted Umrah facets (incl. 15-days 13..18d match per Spec 0069) and individual Haramain hotel spoke metadata", async () => {
     // covers: Spec 0039 AC-1, AC-2, AC-4
     const facetsMod = await import("@/lib/seo/umrah-facets")
     const dur15 = facetsMod.UMRAH_DURATION_FACETS.find(
@@ -363,7 +363,7 @@ describe("Slices 58–61 (Specs 0038–0041): SERP Footprint, Facets, Authority 
     )
     expect(dur15).toBeDefined()
     expect(dur15?.minDays).toBe(13)
-    expect(dur15?.maxDays).toBe(16)
+    expect(dur15?.maxDays).toBe(18)
     expect(facetsMod.isEvergreenCoreUmrahFacet("lahore", { kind: "duration" })).toBe(true)
     expect(facetsMod.isEvergreenCoreUmrahFacet("karachi", { kind: "tier" })).toBe(true)
     expect(facetsMod.isEvergreenCoreUmrahFacet("lahore", { kind: "month" })).toBe(false)

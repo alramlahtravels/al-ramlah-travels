@@ -28,11 +28,12 @@ const TRANSIENT_RELOAD_DEFER_MS = 4 * 60 * 1000
 const RETRY_AFTER_BUFFER_SECONDS = 120
 const DEFAULT_COOLDOWN_PROBE_TIMEOUT_MS = 1_500
 const DEFAULT_RPC_TIMEOUT_MS = 300_000
+export const MAX_SAER_DEEP_FLIGHTS_PER_RPC = 10
+export const MAX_SKYPASS_PROBE_DETAILS_PER_RPC = 8
 
 const CDP_BACKED_RUNNER_VENDORS = new Set<RunnerVendorKey>([
   "upsky",
   "tfc",
-  "saer",
 ])
 
 export interface VendorMcpEndpointConfig {
@@ -96,8 +97,8 @@ const VENDOR_ENV_KEYS: Record<
     host: ["SKYPASS_MCP_HOST", "ALRAMLAH_MCP_HOST"],
     port: ["SKYPASS_MCP_PORT"],
     cooldown: ["SKYPASS_MCP_COOLDOWN_FILE"],
-    loginHint: (dir, home) =>
-      `Configure ${path.join(home, ".env")} or run: cd ${dir} && npm run login`,
+    loginHint: (_dir, home) =>
+      `Configure ${path.join(home, ".env")} (SKYPASS_EMAIL / SKYPASS_PASSWORD)`,
   },
   kpt: {
     dir: ["KPTTRAVELS_MCP_DIR", "KPT_MCP_DIR"],
@@ -105,8 +106,8 @@ const VENDOR_ENV_KEYS: Record<
     host: ["KPTTRAVELS_MCP_HOST", "KPT_MCP_HOST", "ALRAMLAH_MCP_HOST"],
     port: ["KPTTRAVELS_MCP_PORT", "KPT_MCP_PORT"],
     cooldown: ["KPTTRAVELS_MCP_COOLDOWN_FILE", "KPT_MCP_COOLDOWN_FILE"],
-    loginHint: (dir) =>
-      `cd ${dir} && npm run login (24h trusted-device 2FA required)`,
+    loginHint: (dir, home) =>
+      `Configure ${path.join(home, ".env")} (KPT_EMAIL / KPT_PASSWORD + optional KPT_TOTP_SECRET) or run: cd ${dir} && npm run login (24h trusted-device 2FA)`,
   },
   jinnah: {
     dir: ["JINNAH_MCP_DIR"],
@@ -123,7 +124,8 @@ const VENDOR_ENV_KEYS: Record<
     host: ["SAER_MCP_HOST", "ALRAMLAH_MCP_HOST"],
     port: ["SAER_MCP_PORT"],
     cooldown: ["SAER_MCP_COOLDOWN_FILE"],
-    loginHint: (dir) => `cd ${dir} && npm run login`,
+    loginHint: (dir, home) =>
+      `Configure ${path.join(home, ".env")} (SAER_EMAIL / SAER_PASSWORD) or run: cd ${dir} && npm run login (optional 2FA)`,
   },
   tfc: {
     dir: ["TFCTOURS_MCP_DIR", "TFC_MCP_DIR"],
@@ -273,12 +275,14 @@ export class VendorCooldownRpcError extends Error {
   public readonly status: number
   public readonly cooldownUntilIso: string
   public readonly reason: string
+  public readonly failureKind?: string
 
   constructor(params: {
     message: string
     httpStatus: number
     cooldownUntilIso: string
     reason?: string
+    failureKind?: string
   }) {
     super(params.message)
     this.name = "VendorCooldownRpcError"
@@ -286,6 +290,9 @@ export class VendorCooldownRpcError extends Error {
     this.status = params.httpStatus
     this.cooldownUntilIso = params.cooldownUntilIso
     this.reason = params.reason ?? params.message
+    if (params.failureKind) {
+      this.failureKind = params.failureKind
+    }
   }
 }
 
@@ -362,9 +369,11 @@ export function classifyVendorError(
       ? (err as {
           name?: unknown
           code?: unknown
+          failureKind?: unknown
           status?: unknown
           httpStatus?: unknown
           cooldownUntilIso?: unknown
+          deferredUntilIso?: unknown
           retryAfterSeconds?: unknown
           isLocalTimeout?: unknown
           postsSent?: unknown
@@ -378,6 +387,8 @@ export function classifyVendorError(
         ? errObj.httpStatus
         : null
   const rawCode = typeof errObj?.code === "string" ? errObj.code : ""
+  const rawFailureKind =
+    typeof errObj?.failureKind === "string" ? errObj.failureKind.trim() : ""
   const errName =
     err instanceof Error
       ? err.name
@@ -388,6 +399,11 @@ export function classifyVendorError(
     typeof errObj?.cooldownUntilIso === "string" &&
     Number.isFinite(Date.parse(errObj.cooldownUntilIso))
       ? errObj.cooldownUntilIso
+      : null
+  const explicitDeferredIso =
+    typeof errObj?.deferredUntilIso === "string" &&
+    Number.isFinite(Date.parse(errObj.deferredUntilIso))
+      ? errObj.deferredUntilIso
       : null
   const msgRetryAfterMatch = /retry[\s_-]*after[\s:=]+(\d+)/i.exec(msg)
   const retryAfterSeconds =
@@ -418,6 +434,7 @@ export function classifyVendorError(
   // 1. Coordinator-reported active cooldown
   if (err instanceof VendorCooldownRpcError) {
     const isTotp =
+      err.failureKind === "totp_required" ||
       /\b(?:totp|2fa|two[\s_-]*factor|authenticator|clock\s*skew|otp)\b/i.test(
         err.reason
       )
@@ -459,6 +476,8 @@ export function classifyVendorError(
 
   // 3. 2FA / TOTP / clock skew -> totp_required (60m cooldown + operator alert)
   if (
+    rawFailureKind === "totp_required" ||
+    rawCode === "TOTP_REQUIRED" ||
     /\b(?:totp_required|totp|2fa|two[\s_-]*factor|authenticator|trusted[\s_-]*device|clock\s*skew|otp\s+required)\b/i.test(
       msg
     )
@@ -477,6 +496,8 @@ export function classifyVendorError(
   // 4. Auth expiry (401 or portal login redirect) -> auth_expired (0 retries, NO 60m WAF ban)
   const isAuthExpired =
     rawStatus === 401 ||
+    rawFailureKind === "auth_expired" ||
+    rawCode === "AUTH_EXPIRED" ||
     /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s+401|401\s+unauthorized|auth_expired|session\s+expired|token\s+expired|not\s+authenticated|login\s+required|re-?login\s+required)\b/i.test(
       msg
     ) ||
@@ -495,19 +516,26 @@ export function classifyVendorError(
     }
   }
 
-  // 5. SAER hourly :59..:03 502 reload window -> transient_reload (4m deferral, NO 60m WAF ban)
+  // 5. Structured TRANSIENT_RELOAD (502) or SAER hourly :59..:03 502 reload window -> transient_reload (4m deferral, NO 60m WAF ban)
   const pktMinute = getPktMinuteOfHour(nowMs)
   const inSaerReloadWindow = pktMinute === 59 || pktMinute <= 3
   const isBadGatewayOrReset =
     rawStatus === 502 ||
     rawCode === "ECONNRESET" ||
     /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s+502|502\s+bad\s+gateway)\b/i.test(msg)
-  if (vendor === "saer" && inSaerReloadWindow && isBadGatewayOrReset) {
+  const isStructuredTransientReload =
+    rawCode === "TRANSIENT_RELOAD" || rawFailureKind === "transient_reload"
+  if (
+    isStructuredTransientReload ||
+    (vendor === "saer" && inSaerReloadWindow && isBadGatewayOrReset)
+  ) {
     return {
       failureKind: "transient_reload",
       status: "partial",
       cooldownUntilIso: null,
-      deferredUntilIso: new Date(nowMs + TRANSIENT_RELOAD_DEFER_MS).toISOString(),
+      deferredUntilIso:
+        explicitDeferredIso ??
+        new Date(nowMs + TRANSIENT_RELOAD_DEFER_MS).toISOString(),
       httpStatus: rawStatus ?? 502,
       reason,
       shouldSetCooldown: false,
@@ -766,6 +794,8 @@ export type SaerExportPayload = AlRamlahVendorSyncPayloadV2 & {
   failedFlightIds?: string[]
   churnedExternalIds?: string[]
   expandedFlightIds?: string[]
+  deferredFlightIds?: string[]
+  hotelTariffHash?: string | null
   ticketsComplete?: boolean
 }
 
@@ -773,6 +803,8 @@ function extractSaerExportMetadata(raw: unknown): {
   failedFlightIds?: string[]
   churnedExternalIds?: string[]
   expandedFlightIds?: string[]
+  deferredFlightIds?: string[]
+  hotelTariffHash?: string | null
   ticketsComplete: boolean
 } {
   const rawObj =
@@ -809,6 +841,16 @@ function extractSaerExportMetadata(raw: unknown): {
   const expandedFlightIds =
     pickStringArray(rawObj?.expandedFlightIds) ??
     pickStringArray(payloadObj?.expandedFlightIds)
+  const deferredFlightIds =
+    pickStringArray(rawObj?.deferredFlightIds) ??
+    pickStringArray(payloadObj?.deferredFlightIds)
+  const rawTariffHash =
+    typeof rawObj?.hotelTariffHash === "string" && rawObj.hotelTariffHash.trim()
+      ? rawObj.hotelTariffHash.trim()
+      : typeof payloadObj?.hotelTariffHash === "string" &&
+          payloadObj.hotelTariffHash.trim()
+        ? payloadObj.hotelTariffHash.trim()
+        : undefined
 
   const ticketsComplete =
     rawObj?.ticketsComplete === false || payloadObj?.ticketsComplete === false
@@ -819,6 +861,8 @@ function extractSaerExportMetadata(raw: unknown): {
     ...(failedFlightIds !== undefined ? { failedFlightIds } : {}),
     ...(churnedExternalIds !== undefined ? { churnedExternalIds } : {}),
     ...(expandedFlightIds !== undefined ? { expandedFlightIds } : {}),
+    ...(deferredFlightIds !== undefined ? { deferredFlightIds } : {}),
+    ...(rawTariffHash !== undefined ? { hotelTariffHash: rawTariffHash } : {}),
     ticketsComplete,
   }
 }
@@ -1003,10 +1047,20 @@ export async function invokeMcpEndpoint(
 
       if (!rpcRes.ok) {
         const errCode = typeof rpcJson?.code === "string" ? rpcJson.code : null
+        const rawFailureKind =
+          typeof rpcJson?.failureKind === "string" &&
+          rpcJson.failureKind.trim().length > 0
+            ? rpcJson.failureKind.trim()
+            : null
         const cooldownUntilIso =
           typeof rpcJson?.cooldownUntilIso === "string" &&
           Number.isFinite(Date.parse(rpcJson.cooldownUntilIso))
             ? rpcJson.cooldownUntilIso
+            : null
+        const deferredUntilIso =
+          typeof rpcJson?.deferredUntilIso === "string" &&
+          Number.isFinite(Date.parse(rpcJson.deferredUntilIso))
+            ? rpcJson.deferredUntilIso
             : null
         const httpStatus =
           typeof rpcJson?.httpStatus === "number" &&
@@ -1037,12 +1091,16 @@ export async function invokeMcpEndpoint(
               typeof rpcJson?.reason === "string" && rpcJson.reason.trim()
                 ? rpcJson.reason
                 : prefixedMsg,
+            ...(rawFailureKind ? { failureKind: rawFailureKind } : {}),
           })
         }
 
         throw Object.assign(new Error(prefixedMsg), {
           status: rpcRes.status,
           httpStatus,
+          ...(errCode ? { code: errCode } : {}),
+          ...(rawFailureKind ? { failureKind: rawFailureKind } : {}),
+          ...(deferredUntilIso ? { deferredUntilIso } : {}),
           ...(retryAfterSeconds !== null ? { retryAfterSeconds } : {}),
         })
       }
@@ -1088,15 +1146,44 @@ export interface JinnahPackagesPageResult {
   pagination: JinnahPackagesPagination
 }
 
+export interface SaerSummaryCallOptions {
+  includeDiscountCanary?: boolean
+}
+
+export interface SkypassProbeDetailsOptions {
+  todayPkt?: string
+  maxDetails?: number
+  ticketRefs?: readonly string[]
+  refreshList?: boolean
+}
+
+export interface KptSummaryCallOptions {
+  runCanaryProbe?: boolean
+}
+
 export interface VendorMcpTransport {
   getEndpointConfig: (vendor: RunnerVendorKey) => VendorMcpEndpointConfig
   readCooldown: (vendor: RunnerVendorKey, nowMs?: number) => VendorCooldownStatus
   fetchSaerSummary: (
     todayPkt: string,
-    callOpts?: McpCallOptions
+    callOpts?: McpCallOptions,
+    summaryOpts?: SaerSummaryCallOptions
   ) => Promise<SaerExportPayload>
   fetchSaerDeepFlights: (
     flightIds: readonly string[],
+    todayPkt: string,
+    callOpts?: McpCallOptions
+  ) => Promise<SaerExportPayload>
+  fetchSaerTickets?: (
+    todayPkt: string,
+    callOpts?: McpCallOptions
+  ) => Promise<SaerExportPayload>
+  fetchSaerLandPackages?: (
+    todayPkt: string,
+    callOpts?: McpCallOptions,
+    landOpts?: SaerSummaryCallOptions
+  ) => Promise<SaerExportPayload>
+  fetchSaerHotelStays?: (
     todayPkt: string,
     callOpts?: McpCallOptions
   ) => Promise<SaerExportPayload>
@@ -1141,7 +1228,24 @@ export interface VendorMcpTransport {
     todayPkt?: string,
     callOpts?: McpCallOptions
   ) => Promise<AlRamlahVendorSyncPayloadV2>
+  fetchSkypassTickets?: (
+    todayPkt?: string,
+    callOpts?: McpCallOptions
+  ) => Promise<AlRamlahVendorSyncPayloadV2>
+  fetchSkypassUmrahCatalog?: (
+    todayPkt?: string,
+    callOpts?: McpCallOptions
+  ) => Promise<AlRamlahVendorSyncPayloadV2>
+  probeSkypassBookingDetails?: (
+    probeOpts?: SkypassProbeDetailsOptions,
+    callOpts?: McpCallOptions
+  ) => Promise<AlRamlahVendorSyncPayloadV2>
   fetchKptSummary?: (
+    todayPkt?: string,
+    callOpts?: McpCallOptions,
+    summaryOpts?: KptSummaryCallOptions
+  ) => Promise<AlRamlahVendorSyncPayloadV2>
+  fetchKptCatalogRates?: (
     todayPkt?: string,
     callOpts?: McpCallOptions
   ) => Promise<AlRamlahVendorSyncPayloadV2>
@@ -1167,17 +1271,22 @@ export function createMcpTransport(
       return readVendorCooldownFile(configs[vendor].cooldownFile, nowMs)
     },
 
-    async fetchSaerSummary(todayPkt, callOpts) {
+    async fetchSaerSummary(todayPkt, callOpts, summaryOpts) {
       const raw = await invokeMcpEndpoint(
         configs.saer,
-        "exportAlramlah",
+        "exportSummary",
         {
+          todayPkt,
+          departureDateFrom: todayPkt,
           includePackages: true,
           includeTickets: true,
           expandAllRows: false,
+          deduplicatePhysicalFlights: true,
           groupByFlightMatrix: true,
           includeCalculatorCatalog: true,
-          departureDateFrom: todayPkt,
+          ...(summaryOpts?.includeDiscountCanary !== undefined
+            ? { includeDiscountCanary: summaryOpts.includeDiscountCanary }
+            : {}),
           limit: 0,
           refresh: true,
           ticketFilters: {
@@ -1200,14 +1309,15 @@ export function createMcpTransport(
     },
 
     async fetchSaerDeepFlights(flightIds, todayPkt, callOpts) {
-      const bounded = Array.from(new Set(flightIds.map((f) => f.trim()).filter(Boolean))).slice(
-        0,
-        15
+      const unique = Array.from(
+        new Set(flightIds.map((f) => f.trim()).filter(Boolean))
       )
+      const bounded = unique.slice(0, MAX_SAER_DEEP_FLIGHTS_PER_RPC)
+      const overflowDeferred = unique.slice(MAX_SAER_DEEP_FLIGHTS_PER_RPC)
       if (bounded.length === 0) {
         return {
           ...alRamlahVendorSyncPayloadV2Schema.parse({
-            schemaVersion: "al-ramlah-vendor-sync/v2",
+            schemaVersion: "al-ramlah-vendor-sync/v2.1",
             vendor: "saer",
             exportedAtIso: new Date().toISOString(),
             packages: [],
@@ -1216,20 +1326,24 @@ export function createMcpTransport(
           failedFlightIds: [],
           churnedExternalIds: [],
           expandedFlightIds: [],
+          deferredFlightIds: [],
           ticketsComplete: true,
         }
       }
       const raw = await invokeMcpEndpoint(
         configs.saer,
-        "exportAlramlah",
+        "exportDeepFlights",
         {
           flightIds: bounded,
           includePackages: true,
           includeTickets: false,
           expandAllRows: true,
           maxFlightsToExpand: bounded.length,
+          deduplicatePhysicalFlights: true,
           groupByFlightMatrix: true,
           includeCalculatorCatalog: false,
+          minLeadDays: 0,
+          todayPkt,
           departureDateFrom: todayPkt,
           limit: 0,
           refresh: true,
@@ -1241,6 +1355,9 @@ export function createMcpTransport(
         todayPkt
       )
       const meta = extractSaerExportMetadata(raw)
+      const combinedDeferred = Array.from(
+        new Set([...(meta.deferredFlightIds ?? []), ...overflowDeferred])
+      )
       return {
         ...payload,
         failedFlightIds: meta.failedFlightIds ?? [],
@@ -1250,7 +1367,81 @@ export function createMcpTransport(
         ...(meta.expandedFlightIds !== undefined
           ? { expandedFlightIds: meta.expandedFlightIds }
           : {}),
+        ...(meta.deferredFlightIds !== undefined || combinedDeferred.length > 0
+          ? { deferredFlightIds: combinedDeferred }
+          : {}),
         ticketsComplete: meta.ticketsComplete,
+      }
+    },
+
+    async fetchSaerTickets(todayPkt, callOpts) {
+      const raw = await invokeMcpEndpoint(
+        configs.saer,
+        "exportTickets",
+        {
+          todayPkt,
+          departureDateFrom: todayPkt,
+          ticketFilters: {
+            departureDateFrom: todayPkt,
+            limit: 0,
+            refresh: true,
+          },
+          refresh: true,
+        },
+        mergeCallOpts(callOpts)
+      )
+      const payload = filterPayloadDepartureDates(
+        unwrapExportPayload(raw),
+        todayPkt
+      )
+      const meta = extractSaerExportMetadata(raw)
+      return {
+        ...payload,
+        ...meta,
+      }
+    },
+
+    async fetchSaerLandPackages(todayPkt, callOpts, landOpts) {
+      const raw = await invokeMcpEndpoint(
+        configs.saer,
+        "exportLandPackages",
+        {
+          todayPkt,
+          departureDateFrom: todayPkt,
+          groupByFlightMatrix: true,
+          ...(landOpts?.includeDiscountCanary !== undefined
+            ? { includeDiscountCanary: landOpts.includeDiscountCanary }
+            : {}),
+          refresh: true,
+        },
+        mergeCallOpts(callOpts)
+      )
+      const payload = filterPayloadDepartureDates(
+        unwrapExportPayload(raw),
+        todayPkt
+      )
+      const meta = extractSaerExportMetadata(raw)
+      return {
+        ...payload,
+        ...meta,
+      }
+    },
+
+    async fetchSaerHotelStays(todayPkt, callOpts) {
+      const raw = await invokeMcpEndpoint(
+        configs.saer,
+        "exportHotelStays",
+        {
+          todayPkt,
+          refresh: true,
+        },
+        mergeCallOpts(callOpts)
+      )
+      const payload = unwrapExportPayload(raw)
+      const meta = extractSaerExportMetadata(raw)
+      return {
+        ...payload,
+        ...meta,
       }
     },
 
@@ -1463,8 +1654,10 @@ export function createMcpTransport(
         configs.skypass,
         configs.skypass.exportMethod,
         {
+          engine: "both",
           includePackages: true,
           includeTickets: true,
+          maxDetailsToProbe: 0,
           groupByFlightMatrix: true,
           ...(todayPkt ? { departureDateFrom: todayPkt } : {}),
           limit: 0,
@@ -1475,14 +1668,79 @@ export function createMcpTransport(
       return filterPayloadDepartureDates(unwrapExportPayload(raw), todayPkt)
     },
 
-    async fetchKptSummary(todayPkt = "", callOpts) {
+    async fetchSkypassTickets(todayPkt = "", callOpts) {
+      const raw = await invokeMcpEndpoint(
+        configs.skypass,
+        "exportTickets",
+        {
+          ...(todayPkt ? { departureDateFrom: todayPkt } : {}),
+          maxDetailsToProbe: 0,
+          limit: 0,
+          refresh: true,
+        },
+        mergeCallOpts(callOpts)
+      )
+      return filterPayloadDepartureDates(unwrapExportPayload(raw), todayPkt)
+    },
+
+    async fetchSkypassUmrahCatalog(todayPkt = "", callOpts) {
+      const raw = await invokeMcpEndpoint(
+        configs.skypass,
+        "exportUmrahCatalog",
+        {
+          ...(todayPkt ? { departureDateFrom: todayPkt } : {}),
+          includeCalculatorCatalog: true,
+          limit: 0,
+          refresh: true,
+        },
+        mergeCallOpts(callOpts)
+      )
+      return filterPayloadDepartureDates(unwrapExportPayload(raw), todayPkt)
+    },
+
+    async probeSkypassBookingDetails(probeOpts, callOpts) {
+      const todayPkt = probeOpts?.todayPkt ?? ""
+      const maxDetails = Math.max(
+        1,
+        Math.min(
+          MAX_SKYPASS_PROBE_DETAILS_PER_RPC,
+          Math.round(probeOpts?.maxDetails ?? MAX_SKYPASS_PROBE_DETAILS_PER_RPC)
+        )
+      )
+      const ticketRefs = probeOpts?.ticketRefs
+        ? Array.from(
+            new Set(probeOpts.ticketRefs.map((r) => r.trim()).filter(Boolean))
+          )
+        : undefined
+      const raw = await invokeMcpEndpoint(
+        configs.skypass,
+        "probeBookingDetails",
+        {
+          ...(todayPkt ? { departureDateFrom: todayPkt } : {}),
+          maxDetails,
+          ...(ticketRefs && ticketRefs.length > 0 ? { ticketRefs } : {}),
+          ...(probeOpts?.refreshList !== undefined
+            ? { refreshList: probeOpts.refreshList }
+            : {}),
+        },
+        mergeCallOpts(callOpts)
+      )
+      return filterPayloadDepartureDates(unwrapExportPayload(raw), todayPkt)
+    },
+
+    async fetchKptSummary(todayPkt = "", callOpts, summaryOpts) {
       const raw = await invokeMcpEndpoint(
         configs.kpt,
         configs.kpt.exportMethod,
         {
           includePackages: true,
           includeTickets: true,
+          includeCalculatorCatalog: false,
+          includeStandaloneTickets: false,
           groupByFlightMatrix: true,
+          ...(summaryOpts?.runCanaryProbe === true
+            ? { runCanaryProbe: true }
+            : {}),
           ...(todayPkt ? { departureDateFrom: todayPkt } : {}),
           limit: 0,
           refresh: true,
@@ -1490,6 +1748,22 @@ export function createMcpTransport(
         mergeCallOpts(callOpts)
       )
       return filterPayloadDepartureDates(unwrapExportPayload(raw), todayPkt)
+    },
+
+    async fetchKptCatalogRates(todayPkt = "", callOpts) {
+      const raw = await invokeMcpEndpoint(
+        configs.kpt,
+        configs.kpt.exportMethod,
+        {
+          includePackages: false,
+          includeTickets: false,
+          includeCalculatorCatalog: true,
+          ...(todayPkt ? { departureDateFrom: todayPkt } : {}),
+          refresh: true,
+        },
+        mergeCallOpts(callOpts)
+      )
+      return unwrapExportPayload(raw)
     },
   }
 }

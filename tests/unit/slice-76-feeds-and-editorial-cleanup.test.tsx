@@ -74,7 +74,7 @@ describe("Slice 76 (Spec 0056): Package Feeds, Home Hero & Editorial Spoke Clean
 
     // Visible <h1> (not sr-only) via unified PublicPageHeader + 1 visible row of 4 corridors + <details> disclosure
     expect(pageSource).toContain("export const revalidate = 1800")
-    expect(pageSource).toContain("getPopularPublicTicketCorridors(12)")
+    expect(pageSource).toContain("getPopularPublicTicketCorridors(36)")
     expect(pageSource).toContain("popularCorridors.slice(0, 4)")
     expect(pageSource).toContain("popularCorridors.slice(4)")
     expect(pageSource).toContain("<details")

@@ -1,0 +1,35 @@
+[Unit]
+Description=Al Ramlah Travels TFC Tours MCP Coordinator (127.0.0.1:8790, CDP-backed)
+After=network-online.target alramlah-cdp-tfctours.service
+Wants=alramlah-cdp-tfctours.service
+PartOf=alramlah-mcp-coordinators.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/alramlah/tfctours-mcp
+Environment=NODE_ENV=production
+Environment=TFC_MCP_PORT=8790
+Environment=TFC_MCP_CDP_PORT=9336
+Environment=TFC_MCP_HOME=/var/lib/alramlah/mcp/tfctours
+Environment=TFC_MCP_CREDENTIALS_FILE=/etc/alramlah/env/mcp-tfctours.env
+EnvironmentFile=/etc/alramlah/env/mcp-tfctours.env
+Environment=TFC_MCP_HOST=127.0.0.1
+# Canonical non-symlinked entrypoint; tfctours-mcp requires TFC_MCP_* env prefix.
+ExecStart=/usr/bin/node /opt/alramlah/tfctours-mcp/dist/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+UMask=0077
+MemoryHigh=256M
+MemoryMax=384M
+CPUQuota=50%
+TasksMax=64
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=alramlah-mcp-tfctours
+
+[Install]
+WantedBy=alramlah-mcp-coordinators.target

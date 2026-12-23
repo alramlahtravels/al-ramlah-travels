@@ -52,6 +52,18 @@
         "../../rahimia-mcp/dist/index.js"
       ]
     },
+    "skypass": {
+      "command": "node",
+      "args": [
+        "../../skypass-mcp/dist/index.js"
+      ]
+    },
+    "kpttravels": {
+      "command": "node",
+      "args": [
+        "../../kpttravels-mcp/dist/index.js"
+      ]
+    },
     "gsc": {
       "command": "uv",
       "args": [

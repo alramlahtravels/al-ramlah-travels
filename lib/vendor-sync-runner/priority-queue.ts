@@ -6,6 +6,8 @@ import {
   type AlRamlahVendorSyncHotelOptionV2,
   type AlRamlahVendorSyncPackageV2,
   type JinnahPackagesCache,
+  type KptCursorState,
+  type SaerCursorState,
   type SaerDeepCache,
   type SaerPriorityBucket,
   type SaerQueueFlightEntry,
@@ -223,6 +225,9 @@ const BUCKET_RANK: Record<SaerPriorityBucket, number> = {
 }
 
 const NEAR_TERM_SAER_TTL_MS = 6 * 3_600_000
+export const MAX_SAER_FLIGHTS_PER_CYCLE = 10
+export const SAER_SECONDARY_TTL_HOURS = 12
+export const KPT_CATALOG_TTL_HOURS = 12
 
 export function patchCachedPackageSummaryMetadataInPlace(
   cachedPkg: AlRamlahVendorSyncPackageV2,
@@ -297,7 +302,10 @@ export function planSaerFlightQueue(
   const nowMs = input.nowMs ?? Date.now()
   const nowIso = new Date(nowMs).toISOString()
   const refreshTtlMs = Math.max(1, input.refreshTtlHours) * 3_600_000
-  const maxPerCycle = Math.max(1, Math.min(15, Math.round(input.maxFlightsPerCycle)))
+  const maxPerCycle = Math.max(
+    1,
+    Math.min(MAX_SAER_FLIGHTS_PER_CYCLE, Math.round(input.maxFlightsPerCycle))
+  )
 
   const nextFlights: Record<string, SaerQueueFlightEntry> = {}
   const nextDeepCache: SaerDeepCache = { ...input.deepCache }
@@ -547,7 +555,10 @@ export function selectPendingSaerFlightsFromQueue(input: {
   remainingUnhydratedCount: number
 } {
   const nowMs = input.nowMs ?? Date.now()
-  const maxPerCycle = Math.max(1, Math.min(15, Math.round(input.maxFlightsPerCycle)))
+  const maxPerCycle = Math.max(
+    1,
+    Math.min(MAX_SAER_FLIGHTS_PER_CYCLE, Math.round(input.maxFlightsPerCycle))
+  )
   const refreshTtlMs = Math.max(1, input.refreshTtlHours ?? 24) * 3_600_000
 
   const candidates: Array<{
@@ -677,6 +688,70 @@ export function planTfcSecondaryWork(input: {
     !Number.isFinite(lastMs) || nowMs - lastMs >= ttlMs
 
   return { shouldFetchCalculatorCatalog }
+}
+
+export interface SaerSecondaryPlan {
+  shouldFetchLandPackages: boolean
+  shouldFetchHotelStays: boolean
+  shouldFetchDiscountCanary: boolean
+}
+
+export function planSaerSecondaryWork(input: {
+  cursor: SaerCursorState
+  nowMs?: number
+  landPackagesTtlHours?: number
+  hotelStaysTtlHours?: number
+  discountCanaryTtlHours?: number
+}): SaerSecondaryPlan {
+  const nowMs = input.nowMs ?? Date.now()
+  const isDue = (lastIso: string | null | undefined, ttlHours: number): boolean => {
+    const ttlMs = Math.max(1, ttlHours) * 3_600_000
+    const lastMs = lastIso ? Date.parse(lastIso) : NaN
+    return !Number.isFinite(lastMs) || nowMs - lastMs >= ttlMs
+  }
+  return {
+    shouldFetchLandPackages: isDue(
+      input.cursor.lastLandPackagesAtIso,
+      input.landPackagesTtlHours ?? SAER_SECONDARY_TTL_HOURS
+    ),
+    shouldFetchHotelStays: isDue(
+      input.cursor.lastHotelStaysAtIso,
+      input.hotelStaysTtlHours ?? SAER_SECONDARY_TTL_HOURS
+    ),
+    shouldFetchDiscountCanary: isDue(
+      input.cursor.lastDiscountCanaryAtIso,
+      input.discountCanaryTtlHours ?? SAER_SECONDARY_TTL_HOURS
+    ),
+  }
+}
+
+export interface KptSecondaryPlan {
+  shouldFetchCatalogRates: boolean
+  shouldRunCanaryProbe: boolean
+}
+
+export function planKptSecondaryWork(input: {
+  cursor: KptCursorState
+  nowMs?: number
+  catalogTtlHours?: number
+  canaryTtlHours?: number
+}): KptSecondaryPlan {
+  const nowMs = input.nowMs ?? Date.now()
+  const isDue = (lastIso: string | null | undefined, ttlHours: number): boolean => {
+    const ttlMs = Math.max(1, ttlHours) * 3_600_000
+    const lastMs = lastIso ? Date.parse(lastIso) : NaN
+    return !Number.isFinite(lastMs) || nowMs - lastMs >= ttlMs
+  }
+  return {
+    shouldFetchCatalogRates: isDue(
+      input.cursor.lastCatalogAtIso,
+      input.catalogTtlHours ?? KPT_CATALOG_TTL_HOURS
+    ),
+    shouldRunCanaryProbe: isDue(
+      input.cursor.lastCanaryProbeAtIso,
+      input.canaryTtlHours ?? KPT_CATALOG_TTL_HOURS
+    ),
+  }
 }
 
 function lowestPositiveJinnahNetPrice(

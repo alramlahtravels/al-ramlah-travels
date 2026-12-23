@@ -1,0 +1,7 @@
+[Unit]
+Description=Al Ramlah Travels 7 B2B Vendor MCP Coordinators and 2 CDP Browsers
+Wants=alramlah-cdp-upsky.service alramlah-cdp-tfctours.service alramlah-mcp-upsky.service alramlah-mcp-saer.service alramlah-mcp-tfctours.service alramlah-mcp-jinnah.service alramlah-mcp-rahimia.service alramlah-mcp-kpttravels.service alramlah-mcp-skypass.service
+After=alramlah-cdp-upsky.service alramlah-cdp-tfctours.service
+
+[Install]
+WantedBy=default.target

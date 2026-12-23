@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/sheet"
 import { Switch } from "@/components/ui/switch"
 import { toast } from "@/components/ui/toast"
+import type { MultiHotelOption, StayLeg } from "@/db/schema/jsonb-parsers"
 import { cn } from "@/lib/utils"
 
 export interface StudioHotelOption {
@@ -56,7 +57,11 @@ export interface StudioHotelOption {
   accessType?: "walking" | "shuttle"
 }
 
-export type StudioBuilderPackage = PackageWithRelations & {
+export type StudioBuilderPackage = Omit<
+  PackageWithRelations,
+  "multiHotelOptions"
+> & {
+  multiHotelOptions?: MultiHotelOption[]
   optionsCount?: number
   multiOptionsDbCount?: number
   isCuratedInStudio?: boolean
@@ -86,24 +91,33 @@ interface MultiHotelOptionDraft {
   makkahHotelName: string
   makkahDistance: string
   makkahShuttle: boolean
+  makkahOrSimilar?: boolean
+  makkahNights?: number
   madinahHotelName: string
   madinahDistance: string
   madinahShuttle: boolean
+  madinahOrSimilar?: boolean
+  madinahNights?: number
+  stays?: StayLeg[]
   sharingPricePkr: number
   quintPricePkr: number
   quadPricePkr: number
   triplePricePkr: number
   doublePricePkr: number
+  childWithoutBedPricePkr?: number
+  infantPricePkr?: number
   vendorExternalRef?: string
   netSharingPkr?: number | null
   netQuintPkr?: number | null
   netQuadPkr?: number | null
   netTriplePkr?: number | null
   netDoublePkr?: number | null
+  netChildWithoutBedPkr?: number | null
+  netInfantPkr?: number | null
 }
 
 function mapPackageMultiHotelOptionsToDraft(
-  options: NonNullable<PackageWithRelations["multiHotelOptions"]>
+  options: ReadonlyArray<MultiHotelOption>
 ): MultiHotelOptionDraft[] {
   return options.map((opt, idx) => ({
     clientKey: `opt-${idx}-${opt.pkgCode}`,
@@ -112,20 +126,29 @@ function mapPackageMultiHotelOptionsToDraft(
     makkahHotelName: opt.makkahHotelName,
     makkahDistance: opt.makkahDistance,
     makkahShuttle: Boolean(opt.makkahShuttle),
+    makkahOrSimilar: Boolean(opt.makkahOrSimilar),
+    makkahNights: opt.makkahNights,
     madinahHotelName: opt.madinahHotelName,
     madinahDistance: opt.madinahDistance,
     madinahShuttle: Boolean(opt.madinahShuttle),
+    madinahOrSimilar: Boolean(opt.madinahOrSimilar),
+    madinahNights: opt.madinahNights,
+    stays: opt.stays ? [...opt.stays] : undefined,
     sharingPricePkr: opt.sharingPricePkr,
     quintPricePkr: opt.quintPricePkr ?? 0,
     quadPricePkr: opt.quadPricePkr,
     triplePricePkr: opt.triplePricePkr,
     doublePricePkr: opt.doublePricePkr,
+    childWithoutBedPricePkr: opt.childWithoutBedPricePkr,
+    infantPricePkr: opt.infantPricePkr,
     vendorExternalRef: opt.vendorExternalRef,
     netSharingPkr: opt.netSharingPkr,
     netQuintPkr: opt.netQuintPkr,
     netQuadPkr: opt.netQuadPkr,
     netTriplePkr: opt.netTriplePkr,
     netDoublePkr: opt.netDoublePkr,
+    netChildWithoutBedPkr: opt.netChildWithoutBedPkr,
+    netInfantPkr: opt.netInfantPkr,
   }))
 }
 
@@ -887,14 +910,33 @@ function PackageBuilderFormBody({
         makkahHotelName: opt.makkahHotelName.trim() || "Makkah Hotel",
         makkahDistance: opt.makkahDistance.trim() || "Near Haram",
         makkahShuttle: opt.makkahShuttle,
+        ...(opt.makkahOrSimilar !== undefined
+          ? { makkahOrSimilar: opt.makkahOrSimilar }
+          : {}),
+        ...(opt.makkahNights !== undefined
+          ? { makkahNights: opt.makkahNights }
+          : {}),
         madinahHotelName: opt.madinahHotelName.trim() || "Madinah Hotel",
         madinahDistance: opt.madinahDistance.trim() || "Near Masjid",
         madinahShuttle: opt.madinahShuttle,
+        ...(opt.madinahOrSimilar !== undefined
+          ? { madinahOrSimilar: opt.madinahOrSimilar }
+          : {}),
+        ...(opt.madinahNights !== undefined
+          ? { madinahNights: opt.madinahNights }
+          : {}),
+        ...(opt.stays && opt.stays.length > 0 ? { stays: opt.stays } : {}),
         sharingPricePkr: opt.sharingPricePkr,
         quintPricePkr: opt.quintPricePkr,
         quadPricePkr: opt.quadPricePkr,
         triplePricePkr: opt.triplePricePkr,
         doublePricePkr: opt.doublePricePkr,
+        ...(opt.childWithoutBedPricePkr !== undefined
+          ? { childWithoutBedPricePkr: opt.childWithoutBedPricePkr }
+          : {}),
+        ...(opt.infantPricePkr !== undefined
+          ? { infantPricePkr: opt.infantPricePkr }
+          : {}),
         ...(opt.vendorExternalRef
           ? { vendorExternalRef: opt.vendorExternalRef }
           : {}),
@@ -910,6 +952,12 @@ function PackageBuilderFormBody({
           : {}),
         ...(opt.netDoublePkr !== undefined
           ? { netDoublePkr: opt.netDoublePkr }
+          : {}),
+        ...(opt.netChildWithoutBedPkr !== undefined
+          ? { netChildWithoutBedPkr: opt.netChildWithoutBedPkr }
+          : {}),
+        ...(opt.netInfantPkr !== undefined
+          ? { netInfantPkr: opt.netInfantPkr }
           : {}),
       }))
 
@@ -2402,6 +2450,161 @@ function PackageBuilderFormBody({
                               />
                             </div>
                           ))}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 border-t border-border/70 pt-2 sm:grid-cols-4">
+                          <div className="flex flex-col gap-1">
+                            <Label className="text-[11px] font-medium">
+                              Child w/o Bed PKR
+                            </Label>
+                            <Input
+                              type="number"
+                              min={0}
+                              placeholder="Inherit lead"
+                              value={opt.childWithoutBedPricePkr ?? ""}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim()
+                                const nextVal = raw
+                                  ? Math.max(0, Number.parseInt(raw, 10) || 0)
+                                  : undefined
+                                setMultiHotelOptions((prev) =>
+                                  prev.map((item) =>
+                                    item.clientKey === opt.clientKey
+                                      ? {
+                                          ...item,
+                                          childWithoutBedPricePkr: nextVal,
+                                        }
+                                      : item
+                                  )
+                                )
+                              }}
+                              className="h-8 bg-card font-mono text-xs tabular-nums"
+                            />
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <Label className="text-[11px] font-medium">
+                              Infant PKR
+                            </Label>
+                            <Input
+                              type="number"
+                              min={0}
+                              placeholder="Inherit lead"
+                              value={opt.infantPricePkr ?? ""}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim()
+                                const nextVal = raw
+                                  ? Math.max(0, Number.parseInt(raw, 10) || 0)
+                                  : undefined
+                                setMultiHotelOptions((prev) =>
+                                  prev.map((item) =>
+                                    item.clientKey === opt.clientKey
+                                      ? { ...item, infantPricePkr: nextVal }
+                                      : item
+                                  )
+                                )
+                              }}
+                              className="h-8 bg-card font-mono text-xs tabular-nums"
+                            />
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <Label className="text-[11px] font-medium">
+                              Makkah Nights
+                            </Label>
+                            <Input
+                              type="number"
+                              min={0}
+                              max={90}
+                              placeholder={String(makkahNights)}
+                              value={opt.makkahNights ?? ""}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim()
+                                const nextVal = raw
+                                  ? Math.max(0, Number.parseInt(raw, 10) || 0)
+                                  : undefined
+                                setMultiHotelOptions((prev) =>
+                                  prev.map((item) =>
+                                    item.clientKey === opt.clientKey
+                                      ? { ...item, makkahNights: nextVal }
+                                      : item
+                                  )
+                                )
+                              }}
+                              className="h-8 bg-card font-mono text-xs tabular-nums"
+                            />
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <Label className="text-[11px] font-medium">
+                              Madinah Nights
+                            </Label>
+                            <Input
+                              type="number"
+                              min={0}
+                              max={90}
+                              placeholder={String(madinahNights)}
+                              value={opt.madinahNights ?? ""}
+                              onChange={(e) => {
+                                const raw = e.target.value.trim()
+                                const nextVal = raw
+                                  ? Math.max(0, Number.parseInt(raw, 10) || 0)
+                                  : undefined
+                                setMultiHotelOptions((prev) =>
+                                  prev.map((item) =>
+                                    item.clientKey === opt.clientKey
+                                      ? { ...item, madinahNights: nextVal }
+                                      : item
+                                  )
+                                )
+                              }}
+                              className="h-8 bg-card font-mono text-xs tabular-nums"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-4 text-[11px] text-foreground">
+                          <label className="flex cursor-pointer items-center gap-1.5">
+                            <Checkbox
+                              checked={Boolean(opt.makkahOrSimilar)}
+                              onCheckedChange={(checked) =>
+                                setMultiHotelOptions((prev) =>
+                                  prev.map((item) =>
+                                    item.clientKey === opt.clientKey
+                                      ? {
+                                          ...item,
+                                          makkahOrSimilar: Boolean(checked),
+                                        }
+                                      : item
+                                  )
+                                )
+                              }
+                            />
+                            <span>Makkah (or similar)</span>
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-1.5">
+                            <Checkbox
+                              checked={Boolean(opt.madinahOrSimilar)}
+                              onCheckedChange={(checked) =>
+                                setMultiHotelOptions((prev) =>
+                                  prev.map((item) =>
+                                    item.clientKey === opt.clientKey
+                                      ? {
+                                          ...item,
+                                          madinahOrSimilar: Boolean(checked),
+                                        }
+                                      : item
+                                  )
+                                )
+                              }
+                            />
+                            <span>Madinah (or similar)</span>
+                          </label>
+                          {opt.stays && opt.stays.length > 0 && (
+                            <Badge
+                              variant="outline"
+                              className="border-border bg-card text-[11px] font-medium text-muted-foreground"
+                            >
+                              {opt.stays.length}-Leg Split Stays Preserved
+                            </Badge>
+                          )}
                         </div>
                       </div>
                     ))

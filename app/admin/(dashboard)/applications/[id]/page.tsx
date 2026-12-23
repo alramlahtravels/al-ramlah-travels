@@ -2,14 +2,16 @@ import * as React from "react"
 import type { Metadata } from "next"
 import Link from "next/link"
 import { notFound } from "next/navigation"
-import { and, asc, desc, eq, gte, inArray, isNull, or } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm"
 import { ArrowLeft } from "lucide-react"
 import { z } from "zod"
 
 import { getAdminApplicationDocumentPortalData } from "@/app/actions/pilgrim-documents"
+import { getCompatibleInventoryTargetsForApplicationAction } from "@/app/actions/quotes"
 import {
   ApplicationDossier,
   type InventoryReassignCandidate,
+  type OperationalFulfillmentCue,
 } from "@/components/admin/applications/application-dossier"
 import { BookingPricingAndPaymentCard } from "@/components/admin/applications/booking-pricing-and-payment-card"
 import { PostTripReviewCard } from "@/components/admin/applications/post-trip-review-card"
@@ -24,8 +26,9 @@ import {
 import { db } from "@/db"
 import * as schema from "@/db/schema"
 import {
+  parseFlightSegmentsJsonb,
   parseInquirySnapshotJsonb,
-  parseMultiHotelOptionsJsonb,
+  type InquirySnapshotFulfillmentPolicy,
 } from "@/db/schema/jsonb-parsers"
 import { requireAdminPageSession } from "@/lib/auth-guard"
 import { BRAND_GOOGLE_REVIEW_URL } from "@/lib/constants/brand"
@@ -33,7 +36,6 @@ import {
   evaluateApplicationVendorDrift,
   sanitizeInquirySnapshotForStaff,
 } from "@/lib/domain/application-drift"
-import { getPktTodayIso } from "@/lib/domain/date-chaining"
 import { resolveAnchorReturnDateIso } from "@/lib/domain/pilgrim-documents"
 import { calculateApplicationRateHints } from "@/lib/domain/quote-hints"
 import {
@@ -117,7 +119,6 @@ export default async function ApplicationDetailPage({
   }
 
   const isSuperAdmin = session.user.role === "super_admin"
-  const todayPktIso = getPktTodayIso()
   const canReassignOrSwap =
     (application.source === "group_booking" ||
       application.source === "group_ticket") &&
@@ -131,6 +132,47 @@ export default async function ApplicationDetailPage({
   const superAdminInquirySnapshot = isSuperAdmin
     ? parseInquirySnapshotJsonb(application.inquirySnapshotJson)
     : null
+
+  // T-061 (`CONST-SEC-04`): Operational fulfillment cues (mode/settlement/2FA) are safe for both roles;
+  // raw `holdPolicySummary` (which may mention supplier names) and `upstreamRefs` remain `super_admin`-only.
+  const operationalFulfillment: OperationalFulfillmentCue | null =
+    staffInquirySnapshot?.fulfillmentPolicy
+      ? {
+          seatFulfillmentMode:
+            staffInquirySnapshot.fulfillmentPolicy.seatFulfillmentMode,
+          bankSettlementReady:
+            staffInquirySnapshot.fulfillmentPolicy.bankSettlementReady,
+          requiresPortal2fa:
+            staffInquirySnapshot.fulfillmentPolicy.requiresPortal2fa,
+        }
+      : application.supplier
+        ? {
+            seatFulfillmentMode: application.supplier.seatFulfillmentMode,
+            bankSettlementReady: application.supplier.bankSettlementReady,
+            requiresPortal2fa: application.supplier.requiresPortal2fa,
+          }
+        : null
+
+  const superAdminFulfillmentPolicy: InquirySnapshotFulfillmentPolicy | null =
+    isSuperAdmin
+      ? (superAdminInquirySnapshot?.vendor?.fulfillmentPolicy ??
+        (application.supplier
+          ? {
+              seatFulfillmentMode: application.supplier.seatFulfillmentMode,
+              bankSettlementReady: application.supplier.bankSettlementReady,
+              holdPolicySummary: application.supplier.holdPolicySummary ?? null,
+              requiresPortal2fa: application.supplier.requiresPortal2fa,
+            }
+          : null))
+      : null
+
+  const hasActiveSupplierPnr = Boolean(application.supplierPnr?.trim())
+  const voucherEarlyUnlocked = Boolean(
+    staffInquirySnapshot?.voucherEarlyUnlocked ??
+      (isSuperAdmin
+        ? superAdminInquirySnapshot?.voucherOverride?.earlyUnlocked
+        : false)
+  )
 
   const stayHotelIds = Array.from(
     new Set(
@@ -188,8 +230,7 @@ export default async function ApplicationDetailPage({
     documentPortalData,
     latestReviewOutreachRow,
     driftReport,
-    candidateDepartureRows,
-    candidateTicketRows,
+    compatibleTargetsResult,
   ] = await Promise.all([
     application.selectedZiyaratPlaceIds &&
     application.selectedZiyaratPlaceIds.length > 0
@@ -298,178 +339,104 @@ export default async function ApplicationDetailPage({
           return null
         })
       : Promise.resolve(null),
-    canReassignOrSwap && application.source === "group_booking"
-      ? db
-          .select({
-            id: schema.groupDepartures.id,
-            batchCode: schema.groupDepartures.batchCode,
-            departureDate: schema.groupDepartures.departureDate,
-            returnDate: schema.groupDepartures.returnDate,
-            totalSeats: schema.groupDepartures.totalSeats,
-            bookedSeats: schema.groupDepartures.bookedSeats,
-            packageId: schema.groupPackages.id,
-            packageTitle: schema.groupPackages.title,
-            quadPricePkr: schema.groupPackages.quadPricePkr,
-            quadPriceOverridePkr: schema.groupDepartures.quadPriceOverridePkr,
-            sharingPricePkr: schema.groupPackages.sharingPricePkr,
-            sharingPriceOverridePkr:
-              schema.groupDepartures.sharingPriceOverridePkr,
-            multiHotelOptions: schema.groupPackages.multiHotelOptions,
-            departureCityName: schema.departureCities.cityName,
-            airportCode: schema.departureCities.airportCode,
-            supplierId: schema.groupPackages.supplierId,
-          })
-          .from(schema.groupDepartures)
-          .innerJoin(
-            schema.groupPackages,
-            eq(schema.groupDepartures.packageId, schema.groupPackages.id)
-          )
-          .innerJoin(
-            schema.departureCities,
-            eq(schema.groupDepartures.departureCityId, schema.departureCities.id)
-          )
-          .where(
-            and(
-              eq(schema.groupPackages.isActive, true),
-              inArray(schema.groupDepartures.status, ["open", "filling_fast"]),
-              gte(schema.groupDepartures.departureDate, todayPktIso),
-              ...(isSuperAdmin
-                ? []
-                : [
-                    application.supplierId
-                      ? eq(
-                          schema.groupPackages.supplierId,
-                          application.supplierId
-                        )
-                      : isNull(schema.groupPackages.supplierId),
-                  ])
+    canReassignOrSwap
+      ? getCompatibleInventoryTargetsForApplicationAction(application.id).catch(
+          (err) => {
+            console.error(
+              "[application-detail] compatible inventory targets failed:",
+              err
             )
-          )
-          .orderBy(asc(schema.groupDepartures.departureDate))
-          .limit(80)
-          .catch((err) => {
-            console.error("[application-detail] departure candidates failed:", err)
-            return []
-          })
-      : Promise.resolve([]),
-    canReassignOrSwap && application.source === "group_ticket"
-      ? db
-          .select({
-            id: schema.groupTickets.id,
-            ticketCode: schema.groupTickets.ticketCode,
-            sector: schema.groupTickets.sector,
-            airlineNameSnapshot: schema.groupTickets.airlineNameSnapshot,
-            outboundDate: schema.groupTickets.outboundDate,
-            returnDate: schema.groupTickets.returnDate,
-            totalSeats: schema.groupTickets.totalSeats,
-            bookedSeats: schema.groupTickets.bookedSeats,
-            adultPricePkr: schema.groupTickets.adultPricePkr,
-            supplierId: schema.groupTickets.supplierId,
-          })
-          .from(schema.groupTickets)
-          .where(
-            and(
-              eq(schema.groupTickets.isActive, true),
-              inArray(schema.groupTickets.status, ["open", "filling_fast"]),
-              gte(schema.groupTickets.outboundDate, todayPktIso),
-              ...(isSuperAdmin
-                ? []
-                : [
-                    application.supplierId
-                      ? eq(
-                          schema.groupTickets.supplierId,
-                          application.supplierId
-                        )
-                      : isNull(schema.groupTickets.supplierId),
-                  ])
-            )
-          )
-          .orderBy(asc(schema.groupTickets.outboundDate))
-          .limit(80)
-          .catch((err) => {
-            console.error("[application-detail] ticket candidates failed:", err)
-            return []
-          })
-      : Promise.resolve([]),
+            return { success: false as const, candidates: [] as const }
+          }
+        )
+      : Promise.resolve({ success: true as const, candidates: [] as const }),
   ])
 
-  const supplierNameMap = new Map(
-    isSuperAdmin ? suppliers.map((s) => [s.id, s.name]) : []
-  )
-
   const inventoryCandidates: InventoryReassignCandidate[] =
-    application.source === "group_booking"
-      ? candidateDepartureRows.map((row) => {
-          const availableSeats = Math.max(0, row.totalSeats - row.bookedSeats)
+    compatibleTargetsResult.success
+      ? compatibleTargetsResult.candidates.map((candidate) => {
           const displayCode = isSuperAdmin
-            ? row.batchCode
-            : maskPublicVendorCode(row.batchCode)
-          const fromPrice =
-            row.sharingPriceOverridePkr ??
-            (row.sharingPricePkr > 0 ? row.sharingPricePkr : null) ??
-            row.quadPriceOverridePkr ??
-            (row.quadPricePkr > 0 ? row.quadPricePkr : null)
-          const parsedOptions = parseMultiHotelOptionsJsonb(
-            row.multiHotelOptions
-          ).map((opt) => ({
-            code: isSuperAdmin ? opt.pkgCode : maskPublicVendorCode(opt.pkgCode),
-            label: opt.label,
-            makkahHotelName: opt.makkahHotelName,
-            madinahHotelName: opt.madinahHotelName,
-          }))
-
-          return {
-            id: row.id,
-            kind: "departure",
-            code: displayCode,
-            label: `${row.packageTitle} · ${row.departureDate} (${availableSeats} left)`,
-            packageId: row.packageId,
-            packageTitle: row.packageTitle,
-            departureDate: row.departureDate,
-            returnDate: row.returnDate,
-            availableSeats,
-            departureCityLabel: `${row.departureCityName} (${row.airportCode})`,
-            priceSummary:
-              fromPrice && fromPrice > 0
-                ? `From PKR ${Math.round(fromPrice).toLocaleString("en-PK")}`
-                : null,
-            supplierId: isSuperAdmin ? row.supplierId : null,
-            supplierName:
-              isSuperAdmin && row.supplierId
-                ? (supplierNameMap.get(row.supplierId) ?? null)
-                : null,
-            options: parsedOptions,
-          }
-        })
-      : application.source === "group_ticket"
-        ? candidateTicketRows.map((row) => {
-            const availableSeats = Math.max(0, row.totalSeats - row.bookedSeats)
-            const displayCode = isSuperAdmin
-              ? row.ticketCode
-              : maskPublicVendorCode(row.ticketCode)
-
+            ? candidate.code
+            : maskPublicVendorCode(candidate.code)
+          const availableSeats = candidate.seatsRemaining ?? 0
+          const pricedRoomTypesSet = new Set<string>()
+          let minPricePkr: number | null = null
+          const mappedOptions = candidate.options.map((opt) => {
+            const optRoomTypes: string[] = []
+            const tierPrices: Array<[string, number]> = [
+              ["sharing", opt.sharingPricePkr],
+              ["quint", opt.quintPricePkr],
+              ["quad", opt.quadPricePkr],
+              ["triple", opt.triplePricePkr],
+              ["double", opt.doublePricePkr],
+            ]
+            for (const [tier, price] of tierPrices) {
+              if (price > 0) {
+                optRoomTypes.push(tier)
+                pricedRoomTypesSet.add(tier)
+                if (minPricePkr === null || price < minPricePkr) {
+                  minPricePkr = price
+                }
+              }
+            }
             return {
-              id: row.id,
-              kind: "ticket",
-              code: displayCode,
-              label: `${row.airlineNameSnapshot} · ${row.sector} · ${row.outboundDate} (${availableSeats} left)`,
-              sector: row.sector,
-              airlineName: row.airlineNameSnapshot,
-              departureDate: row.outboundDate,
-              returnDate: row.returnDate,
-              availableSeats,
-              priceSummary:
-                row.adultPricePkr > 0
-                  ? `PKR ${Math.round(row.adultPricePkr).toLocaleString("en-PK")}/adult`
-                  : null,
-              supplierId: isSuperAdmin ? row.supplierId : null,
-              supplierName:
-                isSuperAdmin && row.supplierId
-                  ? (supplierNameMap.get(row.supplierId) ?? null)
-                  : null,
+              code: isSuperAdmin
+                ? opt.optionCode
+                : maskPublicVendorCode(opt.optionCode),
+              label: opt.label,
+              makkahHotelName: opt.makkahHotelName,
+              madinahHotelName: opt.madinahHotelName ?? undefined,
+              makkahOrSimilar: opt.makkahOrSimilar,
+              madinahOrSimilar: opt.madinahOrSimilar,
+              availableRoomTypes: optRoomTypes,
             }
           })
-        : []
+
+          const labelSuffix =
+            candidate.kind === "land_only_package"
+              ? "Land-Only"
+              : `${candidate.departureDate ?? "Flexible"} (${availableSeats} left)`
+          const labelPrefix =
+            candidate.kind === "ticket" &&
+            candidate.airlineName &&
+            candidate.sector
+              ? `${candidate.airlineName} · ${candidate.sector}`
+              : candidate.title
+
+          return {
+            id: candidate.targetId,
+            kind: candidate.kind,
+            label: `${labelPrefix} · ${labelSuffix}`,
+            code: displayCode,
+            packageId: candidate.packageId,
+            packageTitle: candidate.title,
+            packageMode: candidate.packageMode,
+            sector: candidate.sector,
+            airlineName: candidate.airlineName,
+            departureDate: candidate.departureDate ?? "",
+            returnDate: candidate.returnDate,
+            availableSeats,
+            departureCityLabel: candidate.sector,
+            arrivalAirportCode: null,
+            isDirect: candidate.isDirect,
+            stopsCount: candidate.stopsCount,
+            viaAirportCode: candidate.viaAirportCode,
+            allowsChildren: candidate.allowsChildren,
+            allowsInfants: candidate.allowsInfants,
+            roomOccupancyRules: candidate.roomOccupancyRules,
+            availableRoomTypes: Array.from(pricedRoomTypesSet),
+            compatible: candidate.compatible,
+            compatibilityWarnings: candidate.compatibilityWarnings,
+            priceSummary:
+              minPricePkr !== null && minPricePkr > 0
+                ? `From PKR ${Math.round(minPricePkr).toLocaleString("en-PK")}`
+                : null,
+            supplierId: isSuperAdmin ? candidate.supplierId : null,
+            supplierName: isSuperAdmin ? candidate.supplierName : null,
+            options: mappedOptions,
+          }
+        })
+      : []
 
   const anchorReturnDateIso = resolveAnchorReturnDateIso({
     ksaDepartureDate: application.ksaDepartureDate,
@@ -611,6 +578,13 @@ export default async function ApplicationDetailPage({
         }
       : null
 
+  const parsedDepartureSegments = application.groupDeparture
+    ? parseFlightSegmentsJsonb(application.groupDeparture.segmentsJson)
+    : null
+  const parsedTicketSegments = application.groupTicket
+    ? parseFlightSegmentsJsonb(application.groupTicket.segmentsJson)
+    : null
+
   // T-061: Deep-redact wholesale net cost, commission, supplier attribution, SAR tariffs, snapshots & internal notes for non-super_admin
   const safeDossierApplication = isSuperAdmin
     ? {
@@ -631,6 +605,18 @@ export default async function ApplicationDetailPage({
                 application.groupPackage.madinahHotel,
                 false
               ),
+            }
+          : null,
+        groupDeparture: application.groupDeparture
+          ? {
+              ...application.groupDeparture,
+              segmentsJson: parsedDepartureSegments,
+            }
+          : null,
+        groupTicket: application.groupTicket
+          ? {
+              ...application.groupTicket,
+              segmentsJson: parsedTicketSegments,
             }
           : null,
         hotelStays: application.hotelStays.map((stay) => ({
@@ -689,6 +675,8 @@ export default async function ApplicationDetailPage({
                 netQuadPkr: null,
                 netTriplePkr: null,
                 netDoublePkr: null,
+                netChildWithoutBedPkr: null,
+                netInfantPkr: null,
               })),
               makkahHotel: normalizeDossierPackageHotel(
                 application.groupPackage.makkahHotel,
@@ -708,6 +696,7 @@ export default async function ApplicationDetailPage({
               ),
               vendorExternalRef: null,
               lastSyncedAt: null,
+              segmentsJson: parsedDepartureSegments,
             }
           : null,
         groupTicket: application.groupTicket
@@ -726,6 +715,7 @@ export default async function ApplicationDetailPage({
               markupValue: null,
               hasCustomMarkup: false,
               lastSyncedAt: null,
+              segmentsJson: parsedTicketSegments,
             }
           : null,
         hotelStays: application.hotelStays.map((stay) => ({
@@ -778,6 +768,17 @@ export default async function ApplicationDetailPage({
     customerPriceNotes: application.customerPriceNotes,
     internalAdminNotes: isSuperAdmin ? application.internalAdminNotes : null,
     voucherToken: application.voucherToken,
+    hasActiveSupplierPnr,
+    supplierPnr: isSuperAdmin ? application.supplierPnr : null,
+    seatFulfillmentMode: operationalFulfillment?.seatFulfillmentMode ?? null,
+    bankSettlementReady: operationalFulfillment?.bankSettlementReady ?? null,
+    voucherEarlyUnlocked,
+    voucherOverride: isSuperAdmin
+      ? (superAdminInquirySnapshot?.voucherOverride ?? null)
+      : null,
+    pricingBreakdown: isSuperAdmin
+      ? (superAdminInquirySnapshot?.pricing?.pricingBreakdown ?? null)
+      : null,
   }
 
   const mappedPaymentsHistory = paymentsHistory.map((p) => {
@@ -856,6 +857,12 @@ export default async function ApplicationDetailPage({
             }
             driftReport={isSuperAdmin ? driftReport : null}
             inventoryCandidates={inventoryCandidates}
+            operationalFulfillment={operationalFulfillment}
+            superAdminFulfillmentPolicy={
+              isSuperAdmin ? superAdminFulfillmentPolicy : null
+            }
+            hasActiveSupplierPnr={hasActiveSupplierPnr}
+            voucherEarlyUnlocked={voucherEarlyUnlocked}
           />
         </div>
 

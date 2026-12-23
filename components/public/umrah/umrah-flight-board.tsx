@@ -42,6 +42,10 @@ import { AirlineLogo } from "@/components/public/airline-logo"
 import { UmrahOptionBookingDrawer } from "@/components/public/booking/umrah-option-booking-drawer"
 import { formatPkr, toWaMeUrl } from "@/components/public/public-utils"
 import {
+  formatFlightStopSummary,
+  resolveOrderedHaramainStayDisplay,
+} from "@/components/seo/umrah-pricing-helpers"
+import {
   KaabaIcon,
   MadinahDomeIcon,
   SanctuaryHotelThumb,
@@ -120,6 +124,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import type {
   PublicFlightGroupCardDto,
   PublicFlightHotelOptionDto,
+  PublicTierWinnerAttributionDto,
   UmrahBoardDateStripItem,
   UmrahBoardFilterInput,
   UmrahBoardResultDto,
@@ -136,10 +141,7 @@ import {
   formatPublicUmrahTitle,
   maskPublicVendorCode,
 } from "@/lib/umrah/display-formatters"
-import type {
-  PublicFlightHotelStayLegDto,
-  PublicTierWinnerAttributionDto,
-} from "@/lib/umrah/vendor-winner-comparator"
+import type { PublicFlightHotelStayLegDto } from "@/lib/umrah/vendor-winner-comparator"
 import {
   diffDaysIso,
   formatCompactPkrFare,
@@ -453,6 +455,24 @@ const MobileFlightOptionCard = React.memo(function MobileFlightOptionCard({
       focusRoom === "quint"
   )
 
+  const orderedStay = resolveOrderedHaramainStayDisplay({
+    arrivalAirportCode: flight.arrivalAirportCode,
+    citySequence: flight.citySequence,
+    stays: option.stays,
+    makkahNights: option.makkahNights,
+    madinahNights: option.madinahNights,
+    packageMode: flight.packageMode,
+  })
+  const activeWinner = resolveOptionTierWinner(option, focusRoom)
+  const mobileMakkahOrSimilar =
+    activeWinner?.makkahOrSimilar !== undefined
+      ? activeWinner.makkahOrSimilar
+      : (option.makkahOrSimilar ?? option.orSimilar)
+  const mobileMadinahOrSimilar =
+    activeWinner?.madinahOrSimilar !== undefined
+      ? activeWinner.madinahOrSimilar
+      : (option.madinahOrSimilar ?? option.orSimilar)
+
   return (
     <article
       className={cn(
@@ -461,49 +481,70 @@ const MobileFlightOptionCard = React.memo(function MobileFlightOptionCard({
       )}
     >
       <div className="flex flex-col gap-3 border-b border-border pb-3">
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary">
-            <KaabaIcon className="size-3.5 text-gold-text" aria-hidden="true" />
-            <span>Makkah Hotel</span>
-          </span>
-          <HotelCellSummary
-            city="makkah"
-            hotelName={option.makkahHotelName}
-            nights={option.makkahNights}
-            stars={option.makkahStars}
-            distanceLabel={option.makkahDistanceLabel}
-            hotelSlug={option.makkahHotelSlug}
-            hotelImageUrl={option.makkahHotelImageUrl}
-            googleMapsUrl={option.makkahGoogleMapsUrl}
-            orSimilar={option.makkahOrSimilar ?? option.orSimilar}
-            isPinned={isPinned}
-          />
-        </div>
-
-        <div className="flex min-w-0 flex-col gap-1.5 border-t border-dashed border-border pt-2.5">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-gold-text">
-            <MadinahDomeIcon
-              className="size-3.5 text-gold-text"
-              aria-hidden="true"
-            />
-            <span>Madinah Hotel</span>
-          </span>
-          {option.madinahHotelName ? (
-            <HotelCellSummary
-              city="madinah"
-              hotelName={option.madinahHotelName}
-              nights={option.madinahNights}
-              stars={option.madinahStars}
-              distanceLabel={option.madinahDistanceLabel}
-              hotelSlug={option.madinahHotelSlug}
-              hotelImageUrl={option.madinahHotelImageUrl}
-              googleMapsUrl={option.madinahGoogleMapsUrl}
-              orSimilar={option.madinahOrSimilar ?? option.orSimilar}
-            />
+        {orderedStay.cityOrder.map((cityKey, idx) =>
+          cityKey === "makkah" ? (
+            <div
+              key="mobile-makkah"
+              className={cn(
+                "flex min-w-0 flex-col gap-1.5",
+                idx > 0 && "border-t border-dashed border-border pt-2.5"
+              )}
+            >
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary">
+                <KaabaIcon
+                  className="size-3.5 text-gold-text"
+                  aria-hidden="true"
+                />
+                <span>Makkah Hotel</span>
+              </span>
+              <HotelCellSummary
+                city="makkah"
+                hotelName={option.makkahHotelName}
+                nights={option.makkahNights}
+                stars={option.makkahStars}
+                distanceLabel={option.makkahDistanceLabel}
+                hotelSlug={option.makkahHotelSlug}
+                hotelImageUrl={option.makkahHotelImageUrl}
+                googleMapsUrl={option.makkahGoogleMapsUrl}
+                orSimilar={mobileMakkahOrSimilar}
+                isPinned={isPinned}
+              />
+            </div>
           ) : (
-            <span className="text-xs text-muted-foreground">Makkah Only</span>
-          )}
-        </div>
+            <div
+              key="mobile-madinah"
+              className={cn(
+                "flex min-w-0 flex-col gap-1.5",
+                idx > 0 && "border-t border-dashed border-border pt-2.5"
+              )}
+            >
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-gold-text">
+                <MadinahDomeIcon
+                  className="size-3.5 text-gold-text"
+                  aria-hidden="true"
+                />
+                <span>Madinah Hotel</span>
+              </span>
+              {option.madinahHotelName ? (
+                <HotelCellSummary
+                  city="madinah"
+                  hotelName={option.madinahHotelName}
+                  nights={option.madinahNights}
+                  stars={option.madinahStars}
+                  distanceLabel={option.madinahDistanceLabel}
+                  hotelSlug={option.madinahHotelSlug}
+                  hotelImageUrl={option.madinahHotelImageUrl}
+                  googleMapsUrl={option.madinahGoogleMapsUrl}
+                  orSimilar={mobileMadinahOrSimilar}
+                />
+              ) : (
+                <span className="text-xs text-muted-foreground">
+                  Makkah Only
+                </span>
+              )}
+            </div>
+          )
+        )}
 
         {optionMeta.splitStaySummary ||
         !isLandOnly ||
@@ -1518,24 +1559,44 @@ export function ExpandedFlightMatrixPanel({
               </colgroup>
               <TableHeader className="bg-secondary text-primary">
                 <TableRow className="hover:bg-secondary">
-                  <TableHead scope="col" className="px-2.5 py-2.5 font-bold">
-                    <span className="inline-flex items-center gap-1.5">
-                      <KaabaIcon
-                        className="size-3.5 text-gold-text"
-                        aria-hidden="true"
-                      />
-                      <span>Makkah Hotel</span>
-                    </span>
-                  </TableHead>
-                  <TableHead scope="col" className="px-2.5 py-2.5 font-bold">
-                    <span className="inline-flex items-center gap-1.5">
-                      <MadinahDomeIcon
-                        className="size-3.5 text-gold-text"
-                        aria-hidden="true"
-                      />
-                      <span>Madinah Hotel</span>
-                    </span>
-                  </TableHead>
+                  {(resolveOrderedHaramainStayDisplay({
+                    arrivalAirportCode: flight.arrivalAirportCode,
+                    citySequence: flight.citySequence,
+                    stays: visibleOptions[0]?.stays,
+                    makkahNights: flight.makkahNights,
+                    madinahNights: flight.madinahNights,
+                    packageMode: flight.packageMode,
+                  }).cityOrder).map((cityKey) =>
+                    cityKey === "makkah" ? (
+                      <TableHead
+                        key="hdr-makkah"
+                        scope="col"
+                        className="px-2.5 py-2.5 font-bold"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <KaabaIcon
+                            className="size-3.5 text-gold-text"
+                            aria-hidden="true"
+                          />
+                          <span>Makkah Hotel</span>
+                        </span>
+                      </TableHead>
+                    ) : (
+                      <TableHead
+                        key="hdr-madinah"
+                        scope="col"
+                        className="px-2.5 py-2.5 font-bold"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <MadinahDomeIcon
+                            className="size-3.5 text-gold-text"
+                            aria-hidden="true"
+                          />
+                          <span>Madinah Hotel</span>
+                        </span>
+                      </TableHead>
+                    )
+                  )}
                   {activeRoomColumns.map((col) => (
                     <TableHead
                       key={col.key}
@@ -1565,6 +1626,18 @@ export function ExpandedFlightMatrixPanel({
                     opt,
                     filters.roomType
                   )
+                  const rowWinner = resolveOptionTierWinner(
+                    opt,
+                    filters.roomType
+                  )
+                  const rowOrdered = resolveOrderedHaramainStayDisplay({
+                    arrivalAirportCode: flight.arrivalAirportCode,
+                    citySequence: flight.citySequence,
+                    stays: opt.stays,
+                    makkahNights: opt.makkahNights,
+                    madinahNights: opt.madinahNights,
+                    packageMode: flight.packageMode,
+                  })
                   const preferredBookingRoom: UmrahRoomOccupancyKey =
                     filters.roomType !== "any" &&
                     getRoomPrice(opt, filters.roomType) > 0
@@ -1575,68 +1648,117 @@ export function ExpandedFlightMatrixPanel({
                       key={opt.optionCode}
                       className="transition-colors hover:bg-secondary/35 motion-reduce:transition-none"
                     >
-                      <TableCell className="px-2.5 py-2.5 align-top whitespace-normal">
-                        <HotelCellSummary
-                          city="makkah"
-                          hotelName={opt.makkahHotelName}
-                          nights={opt.makkahNights}
-                          stars={opt.makkahStars}
-                          distanceLabel={opt.makkahDistanceLabel}
-                          hotelSlug={opt.makkahHotelSlug}
-                          hotelImageUrl={opt.makkahHotelImageUrl}
-                          googleMapsUrl={opt.makkahGoogleMapsUrl}
-                          orSimilar={opt.makkahOrSimilar ?? opt.orSimilar}
-                        />
-                        {optionMeta.splitStaySummary ? (
-                          <div className="mt-1.5 inline-flex rounded-md bg-secondary px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums">
-                            {optionMeta.splitStaySummary}
-                          </div>
-                        ) : null}
-                        {flight.packageMode !== "land_only" ||
-                        optionMeta.inclusionsLabel ? (
-                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                            {flight.packageMode !== "land_only" ? (
-                              <span
-                                className={cn(
-                                  "font-mono font-semibold tabular-nums",
-                                  optionMeta.seatsRemaining <= 0
-                                    ? "text-status-danger"
-                                    : optionMeta.seatsRemaining <= 5
-                                      ? "text-status-warning"
-                                      : "text-status-success"
-                                )}
-                              >
-                                {optionMeta.seatsRemaining <= 0
-                                  ? "Sold out"
-                                  : `${optionMeta.seatsRemaining} ${optionMeta.seatsRemaining === 1 ? "seat" : "seats"}`}
-                              </span>
+                      {rowOrdered.cityOrder.map((cityKey, cityIdx) =>
+                        cityKey === "makkah" ? (
+                          <TableCell
+                            key="cell-makkah"
+                            className="px-2.5 py-2.5 align-top whitespace-normal"
+                          >
+                            <HotelCellSummary
+                              city="makkah"
+                              hotelName={opt.makkahHotelName}
+                              nights={opt.makkahNights}
+                              stars={opt.makkahStars}
+                              distanceLabel={opt.makkahDistanceLabel}
+                              hotelSlug={opt.makkahHotelSlug}
+                              hotelImageUrl={opt.makkahHotelImageUrl}
+                              googleMapsUrl={opt.makkahGoogleMapsUrl}
+                              orSimilar={
+                                rowWinner?.makkahOrSimilar ??
+                                opt.makkahOrSimilar ??
+                                opt.orSimilar
+                              }
+                            />
+                            {cityIdx === 0 && optionMeta.splitStaySummary ? (
+                              <div className="mt-1.5 inline-flex rounded-md bg-secondary px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums">
+                                {optionMeta.splitStaySummary}
+                              </div>
                             ) : null}
-                            {optionMeta.inclusionsLabel ? (
-                              <span>{optionMeta.inclusionsLabel}</span>
+                            {cityIdx === 0 &&
+                            (flight.packageMode !== "land_only" ||
+                              optionMeta.inclusionsLabel) ? (
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                                {flight.packageMode !== "land_only" ? (
+                                  <span
+                                    className={cn(
+                                      "font-mono font-semibold tabular-nums",
+                                      optionMeta.seatsRemaining <= 0
+                                        ? "text-status-danger"
+                                        : optionMeta.seatsRemaining <= 5
+                                          ? "text-status-warning"
+                                          : "text-status-success"
+                                    )}
+                                  >
+                                    {optionMeta.seatsRemaining <= 0
+                                      ? "Sold out"
+                                      : `${optionMeta.seatsRemaining} ${optionMeta.seatsRemaining === 1 ? "seat" : "seats"}`}
+                                  </span>
+                                ) : null}
+                                {optionMeta.inclusionsLabel ? (
+                                  <span>{optionMeta.inclusionsLabel}</span>
+                                ) : null}
+                              </div>
                             ) : null}
-                          </div>
-                        ) : null}
-                      </TableCell>
-
-                      <TableCell className="px-2.5 py-2.5 align-top whitespace-normal">
-                        {opt.madinahHotelName ? (
-                          <HotelCellSummary
-                            city="madinah"
-                            hotelName={opt.madinahHotelName}
-                            nights={opt.madinahNights}
-                            stars={opt.madinahStars}
-                            distanceLabel={opt.madinahDistanceLabel}
-                            hotelSlug={opt.madinahHotelSlug}
-                            hotelImageUrl={opt.madinahHotelImageUrl}
-                            googleMapsUrl={opt.madinahGoogleMapsUrl}
-                            orSimilar={opt.madinahOrSimilar ?? opt.orSimilar}
-                          />
+                          </TableCell>
                         ) : (
-                          <span className="text-muted-foreground">
-                            Makkah Only
-                          </span>
-                        )}
-                      </TableCell>
+                          <TableCell
+                            key="cell-madinah"
+                            className="px-2.5 py-2.5 align-top whitespace-normal"
+                          >
+                            {opt.madinahHotelName ? (
+                              <HotelCellSummary
+                                city="madinah"
+                                hotelName={opt.madinahHotelName}
+                                nights={opt.madinahNights}
+                                stars={opt.madinahStars}
+                                distanceLabel={opt.madinahDistanceLabel}
+                                hotelSlug={opt.madinahHotelSlug}
+                                hotelImageUrl={opt.madinahHotelImageUrl}
+                                googleMapsUrl={opt.madinahGoogleMapsUrl}
+                                orSimilar={
+                                  rowWinner?.madinahOrSimilar ??
+                                  opt.madinahOrSimilar ??
+                                  opt.orSimilar
+                                }
+                              />
+                            ) : (
+                              <span className="text-muted-foreground">
+                                Makkah Only
+                              </span>
+                            )}
+                            {cityIdx === 0 && optionMeta.splitStaySummary ? (
+                              <div className="mt-1.5 inline-flex rounded-md bg-secondary px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums">
+                                {optionMeta.splitStaySummary}
+                              </div>
+                            ) : null}
+                            {cityIdx === 0 &&
+                            (flight.packageMode !== "land_only" ||
+                              optionMeta.inclusionsLabel) ? (
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                                {flight.packageMode !== "land_only" ? (
+                                  <span
+                                    className={cn(
+                                      "font-mono font-semibold tabular-nums",
+                                      optionMeta.seatsRemaining <= 0
+                                        ? "text-status-danger"
+                                        : optionMeta.seatsRemaining <= 5
+                                          ? "text-status-warning"
+                                          : "text-status-success"
+                                    )}
+                                  >
+                                    {optionMeta.seatsRemaining <= 0
+                                      ? "Sold out"
+                                      : `${optionMeta.seatsRemaining} ${optionMeta.seatsRemaining === 1 ? "seat" : "seats"}`}
+                                  </span>
+                                ) : null}
+                                {optionMeta.inclusionsLabel ? (
+                                  <span>{optionMeta.inclusionsLabel}</span>
+                                ) : null}
+                              </div>
+                            ) : null}
+                          </TableCell>
+                        )
+                      )}
 
                       {activeRoomColumns.map((col) => {
                         const val = getRoomPrice(opt, col.key)
@@ -2696,6 +2818,35 @@ export function UmrahFlightBoardCard({
   const previewMakkahDistance = previewOption
     ? formatPublicHotelDistanceLabel(previewOption.makkahDistanceLabel)
     : null
+  const flightStopInfo = formatFlightStopSummary({
+    isDirect: flight.isDirect,
+    stopsCount: flight.stopsCount,
+    viaAirportCode: flight.viaAirportCode,
+    segments: flight.segments,
+  })
+  const orderedStay = resolveOrderedHaramainStayDisplay({
+    arrivalAirportCode: flight.arrivalAirportCode,
+    citySequence: flight.citySequence,
+    stays: previewOption?.stays,
+    makkahNights: previewOption?.makkahNights ?? flight.makkahNights,
+    madinahNights: previewOption?.madinahNights ?? flight.madinahNights,
+    packageMode: flight.packageMode,
+  })
+  const previewWinningRoom =
+    filters.roomType !== "any"
+      ? filters.roomType
+      : (previewOption?.lowestPositiveRoomType ??
+        flight.lowestMatchingRoomType ??
+        "quad")
+  const previewWinnerInfantPkr =
+    previewOption?.tierWinners?.[previewWinningRoom]?.infantPricePkr
+  const displayInfantPricePkr =
+    typeof previewWinnerInfantPkr === "number" && previewWinnerInfantPkr > 0
+      ? previewWinnerInfantPkr
+      : typeof previewOption?.infantPricePkr === "number" &&
+          previewOption.infantPricePkr > 0
+        ? previewOption.infantPricePkr
+        : flight.infantPricePkr
 
   return (
     <article className="overflow-hidden rounded-2xl border border-border bg-card transition-colors hover:border-primary/40 motion-reduce:transition-none">
@@ -2776,8 +2927,15 @@ export function UmrahFlightBoardCard({
                 </div>
 
                 <div className="flex min-w-0 flex-col items-center gap-1 px-1 text-center">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    {flight.isDirect ? "Non-stop" : "Connecting"}
+                  <span
+                    className={cn(
+                      "text-xs font-medium",
+                      !flightStopInfo.isDirect
+                        ? "rounded-md border border-gold-border/60 bg-accent/60 px-1.5 py-0.5 font-mono font-semibold text-primary tabular-nums"
+                        : "text-muted-foreground"
+                    )}
+                  >
+                    {flightStopInfo.badgeLabel}
                   </span>
                   <div className="flex w-full items-center gap-1">
                     <span className="h-px flex-1 bg-border" />
@@ -2787,6 +2945,11 @@ export function UmrahFlightBoardCard({
                     />
                     <span className="h-px flex-1 bg-border" />
                   </div>
+                  {orderedStay.startsInMadinah ? (
+                    <span className="rounded bg-accent/60 px-1.5 py-0.5 font-mono text-xs font-semibold text-primary tabular-nums">
+                      {orderedStay.sequencePill}
+                    </span>
+                  ) : null}
                   {flight.baggageAllowance ? (
                     <span className="inline-flex max-w-full items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
                       <Luggage className="size-3 shrink-0" aria-hidden="true" />
@@ -2887,14 +3050,28 @@ export function UmrahFlightBoardCard({
               {previewOption ? (
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-dashed border-border pt-2 text-xs text-muted-foreground">
                   <span className="min-w-0 truncate">
-                    <span className="font-medium text-foreground">
-                      {formatHotelDisplayName(previewOption.makkahHotelName)}
-                    </span>
-                    {previewOption.madinahHotelName
-                      ? ` & ${formatHotelDisplayName(
-                          previewOption.madinahHotelName
-                        )}`
-                      : ""}
+                    {orderedStay.startsInMadinah &&
+                    previewOption.madinahHotelName ? (
+                      <>
+                        <span className="font-medium text-foreground">
+                          {formatHotelDisplayName(
+                            previewOption.madinahHotelName
+                          )}
+                        </span>
+                        {` & ${formatHotelDisplayName(previewOption.makkahHotelName)}`}
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-medium text-foreground">
+                          {formatHotelDisplayName(previewOption.makkahHotelName)}
+                        </span>
+                        {previewOption.madinahHotelName
+                          ? ` & ${formatHotelDisplayName(
+                              previewOption.madinahHotelName
+                            )}`
+                          : ""}
+                      </>
+                    )}
                   </span>
                   {previewMakkahStars !== null ? (
                     <span className="inline-flex shrink-0 items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-xs font-semibold text-gold-text tabular-nums">
@@ -2928,14 +3105,29 @@ export function UmrahFlightBoardCard({
           ) : (
             <div className="flex flex-col gap-1.5 rounded-xl bg-secondary/55 p-3 text-xs">
               <div className="flex flex-wrap items-center gap-2 font-semibold text-foreground">
-                <span className="text-primary tabular-nums">
-                  {flight.makkahNights}N Makkah
-                </span>
-                {flight.madinahNights > 0 ? (
-                  <span className="text-primary tabular-nums">
-                    {flight.madinahNights}N Madinah
-                  </span>
-                ) : null}
+                {orderedStay.startsInMadinah ? (
+                  <>
+                    {flight.madinahNights > 0 ? (
+                      <span className="text-primary tabular-nums">
+                        {flight.madinahNights}N Madinah
+                      </span>
+                    ) : null}
+                    <span className="text-primary tabular-nums">
+                      {flight.makkahNights}N Makkah
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-primary tabular-nums">
+                      {flight.makkahNights}N Makkah
+                    </span>
+                    {flight.madinahNights > 0 ? (
+                      <span className="text-primary tabular-nums">
+                        {flight.madinahNights}N Madinah
+                      </span>
+                    ) : null}
+                  </>
+                )}
                 <span className="text-muted-foreground">
                   {serviceInclusions.length > 0
                     ? serviceInclusions.join(" & ")
@@ -2946,14 +3138,28 @@ export function UmrahFlightBoardCard({
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
                   <span className="min-w-0 truncate">
                     From{" "}
-                    <span className="font-medium text-foreground">
-                      {formatHotelDisplayName(previewOption.makkahHotelName)}
-                    </span>
-                    {previewOption.madinahHotelName
-                      ? ` & ${formatHotelDisplayName(
-                          previewOption.madinahHotelName
-                        )}`
-                      : ""}
+                    {orderedStay.startsInMadinah &&
+                    previewOption.madinahHotelName ? (
+                      <>
+                        <span className="font-medium text-foreground">
+                          {formatHotelDisplayName(
+                            previewOption.madinahHotelName
+                          )}
+                        </span>
+                        {` & ${formatHotelDisplayName(previewOption.makkahHotelName)}`}
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-medium text-foreground">
+                          {formatHotelDisplayName(previewOption.makkahHotelName)}
+                        </span>
+                        {previewOption.madinahHotelName
+                          ? ` & ${formatHotelDisplayName(
+                              previewOption.madinahHotelName
+                            )}`
+                          : ""}
+                      </>
+                    )}
                   </span>
                   {previewMakkahStars !== null ? (
                     <span className="inline-flex shrink-0 items-center gap-1 rounded bg-background px-1.5 py-0.5 text-xs font-semibold text-gold-text tabular-nums">
@@ -3041,8 +3247,8 @@ export function UmrahFlightBoardCard({
                 : ""}
             </span>
             <span className="text-xs font-medium text-gold-text tabular-nums">
-              {flight.infantPricePkr > 0
-                ? `Infant ${formatPkr(flight.infantPricePkr)}`
+              {displayInfantPricePkr > 0
+                ? `Infant ${formatPkr(displayInfantPricePkr)}`
                 : "Infant on request"}
             </span>
           </div>
@@ -5966,7 +6172,13 @@ export function UmrahFlightOptionsMatrix({
     UmrahRoomOccupancyKey | undefined
   >(undefined)
   const [drawerPassengers, setDrawerPassengers] = useState<
-    { adults?: number; children?: number; infants?: number } | undefined
+    | {
+        adults?: number
+        children?: number
+        childrenWithoutBed?: number
+        infants?: number
+      }
+    | undefined
   >(undefined)
 
   const combinedOptionsRef = useRef(combinedOptions)
@@ -5998,6 +6210,7 @@ export function UmrahFlightOptionsMatrix({
           roomType?: UmrahRoomOccupancyKey
           adults?: number
           children?: number
+          childrenWithoutBed?: number
           infants?: number
         }>
       ).detail
@@ -6025,12 +6238,14 @@ export function UmrahFlightOptionsMatrix({
       const hasPassengers =
         detail?.adults !== undefined ||
         detail?.children !== undefined ||
+        detail?.childrenWithoutBed !== undefined ||
         detail?.infants !== undefined
       setDrawerPassengers(
         hasPassengers
           ? {
               adults: detail?.adults,
               children: detail?.children,
+              childrenWithoutBed: detail?.childrenWithoutBed,
               infants: detail?.infants,
             }
           : undefined
@@ -6471,30 +6686,44 @@ export function UmrahFlightOptionsMatrix({
           </colgroup>
           <TableHeader className="bg-secondary text-primary">
             <TableRow className="hover:bg-secondary">
-              <TableHead
-                scope="col"
-                className="px-2.5 py-3 font-bold lg:px-3.5"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <KaabaIcon
-                    className="size-3.5 text-gold-text"
-                    aria-hidden="true"
-                  />
-                  <span>Makkah Hotel</span>
-                </span>
-              </TableHead>
-              <TableHead
-                scope="col"
-                className="px-2.5 py-3 font-bold lg:px-3.5"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <MadinahDomeIcon
-                    className="size-3.5 text-gold-text"
-                    aria-hidden="true"
-                  />
-                  <span>Madinah Hotel</span>
-                </span>
-              </TableHead>
+              {resolveOrderedHaramainStayDisplay({
+                arrivalAirportCode: activeFlight.arrivalAirportCode,
+                citySequence: activeFlight.citySequence,
+                stays: pagedOptions[0]?.stays,
+                makkahNights: activeFlight.makkahNights,
+                madinahNights: activeFlight.madinahNights,
+                packageMode: activeFlight.packageMode,
+              }).cityOrder.map((cityKey) =>
+                cityKey === "makkah" ? (
+                  <TableHead
+                    key="detail-hdr-makkah"
+                    scope="col"
+                    className="px-2.5 py-3 font-bold lg:px-3.5"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <KaabaIcon
+                        className="size-3.5 text-gold-text"
+                        aria-hidden="true"
+                      />
+                      <span>Makkah Hotel</span>
+                    </span>
+                  </TableHead>
+                ) : (
+                  <TableHead
+                    key="detail-hdr-madinah"
+                    scope="col"
+                    className="px-2.5 py-3 font-bold lg:px-3.5"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <MadinahDomeIcon
+                        className="size-3.5 text-gold-text"
+                        aria-hidden="true"
+                      />
+                      <span>Madinah Hotel</span>
+                    </span>
+                  </TableHead>
+                )
+              )}
               {activeRoomColumns.map((col) => (
                 <TableHead
                   key={col.key}
@@ -6579,6 +6808,18 @@ export function UmrahFlightOptionsMatrix({
                 const makkahDisplay = formatHotelDisplayName(
                   opt.makkahHotelName
                 )
+                const detailRowWinner = resolveOptionTierWinner(
+                  opt,
+                  deferredFocusRoom
+                )
+                const detailOrdered = resolveOrderedHaramainStayDisplay({
+                  arrivalAirportCode: activeFlight.arrivalAirportCode,
+                  citySequence: activeFlight.citySequence,
+                  stays: opt.stays,
+                  makkahNights: opt.makkahNights,
+                  madinahNights: opt.madinahNights,
+                  packageMode: activeFlight.packageMode,
+                })
                 return (
                   <TableRow
                     key={opt.optionCode}
@@ -6589,69 +6830,118 @@ export function UmrahFlightOptionsMatrix({
                         : "hover:bg-secondary/40"
                     )}
                   >
-                    <TableCell className="px-2.5 py-3 align-top whitespace-normal lg:px-3.5">
-                      <HotelCellSummary
-                        city="makkah"
-                        hotelName={opt.makkahHotelName}
-                        nights={opt.makkahNights}
-                        stars={opt.makkahStars}
-                        distanceLabel={opt.makkahDistanceLabel}
-                        hotelSlug={opt.makkahHotelSlug}
-                        hotelImageUrl={opt.makkahHotelImageUrl}
-                        googleMapsUrl={opt.makkahGoogleMapsUrl}
-                        orSimilar={opt.makkahOrSimilar ?? opt.orSimilar}
-                        isPinned={isPinned}
-                      />
-                      {optionMeta.splitStaySummary ? (
-                        <div className="mt-1.5 inline-flex rounded-md bg-secondary px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums">
-                          {optionMeta.splitStaySummary}
-                        </div>
-                      ) : null}
-                      {activeFlight.packageMode !== "land_only" ||
-                      optionMeta.inclusionsLabel ? (
-                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                          {activeFlight.packageMode !== "land_only" ? (
-                            <span
-                              className={cn(
-                                "font-mono font-semibold tabular-nums",
-                                optionMeta.seatsRemaining <= 0
-                                  ? "text-status-danger"
-                                  : optionMeta.seatsRemaining <= 5
-                                    ? "text-status-warning"
-                                    : "text-status-success"
-                              )}
-                            >
-                              {optionMeta.seatsRemaining <= 0
-                                ? "Sold out"
-                                : `${optionMeta.seatsRemaining} ${optionMeta.seatsRemaining === 1 ? "seat" : "seats"}`}
-                            </span>
+                    {detailOrdered.cityOrder.map((cityKey, cityIdx) =>
+                      cityKey === "makkah" ? (
+                        <TableCell
+                          key="detail-makkah"
+                          className="px-2.5 py-3 align-top whitespace-normal lg:px-3.5"
+                        >
+                          <HotelCellSummary
+                            city="makkah"
+                            hotelName={opt.makkahHotelName}
+                            nights={opt.makkahNights}
+                            stars={opt.makkahStars}
+                            distanceLabel={opt.makkahDistanceLabel}
+                            hotelSlug={opt.makkahHotelSlug}
+                            hotelImageUrl={opt.makkahHotelImageUrl}
+                            googleMapsUrl={opt.makkahGoogleMapsUrl}
+                            orSimilar={
+                              detailRowWinner?.makkahOrSimilar ??
+                              opt.makkahOrSimilar ??
+                              opt.orSimilar
+                            }
+                            isPinned={isPinned}
+                          />
+                          {cityIdx === 0 && optionMeta.splitStaySummary ? (
+                            <div className="mt-1.5 inline-flex rounded-md bg-secondary px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums">
+                              {optionMeta.splitStaySummary}
+                            </div>
                           ) : null}
-                          {optionMeta.inclusionsLabel ? (
-                            <span>{optionMeta.inclusionsLabel}</span>
+                          {cityIdx === 0 &&
+                          (activeFlight.packageMode !== "land_only" ||
+                            optionMeta.inclusionsLabel) ? (
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                              {activeFlight.packageMode !== "land_only" ? (
+                                <span
+                                  className={cn(
+                                    "font-mono font-semibold tabular-nums",
+                                    optionMeta.seatsRemaining <= 0
+                                      ? "text-status-danger"
+                                      : optionMeta.seatsRemaining <= 5
+                                        ? "text-status-warning"
+                                        : "text-status-success"
+                                  )}
+                                >
+                                  {optionMeta.seatsRemaining <= 0
+                                    ? "Sold out"
+                                    : `${optionMeta.seatsRemaining} ${optionMeta.seatsRemaining === 1 ? "seat" : "seats"}`}
+                                </span>
+                              ) : null}
+                              {optionMeta.inclusionsLabel ? (
+                                <span>{optionMeta.inclusionsLabel}</span>
+                              ) : null}
+                            </div>
                           ) : null}
-                        </div>
-                      ) : null}
-                    </TableCell>
-
-                    <TableCell className="px-2.5 py-3 align-top whitespace-normal lg:px-3.5">
-                      {opt.madinahHotelName ? (
-                        <HotelCellSummary
-                          city="madinah"
-                          hotelName={opt.madinahHotelName}
-                          nights={opt.madinahNights}
-                          stars={opt.madinahStars}
-                          distanceLabel={opt.madinahDistanceLabel}
-                          hotelSlug={opt.madinahHotelSlug}
-                          hotelImageUrl={opt.madinahHotelImageUrl}
-                          googleMapsUrl={opt.madinahGoogleMapsUrl}
-                          orSimilar={opt.madinahOrSimilar ?? opt.orSimilar}
-                        />
+                        </TableCell>
                       ) : (
-                        <span className="text-xs text-muted-foreground">
-                          Makkah Only
-                        </span>
-                      )}
-                    </TableCell>
+                        <TableCell
+                          key="detail-madinah"
+                          className="px-2.5 py-3 align-top whitespace-normal lg:px-3.5"
+                        >
+                          {opt.madinahHotelName ? (
+                            <HotelCellSummary
+                              city="madinah"
+                              hotelName={opt.madinahHotelName}
+                              nights={opt.madinahNights}
+                              stars={opt.madinahStars}
+                              distanceLabel={opt.madinahDistanceLabel}
+                              hotelSlug={opt.madinahHotelSlug}
+                              hotelImageUrl={opt.madinahHotelImageUrl}
+                              googleMapsUrl={opt.madinahGoogleMapsUrl}
+                              orSimilar={
+                                detailRowWinner?.madinahOrSimilar ??
+                                opt.madinahOrSimilar ??
+                                opt.orSimilar
+                              }
+                            />
+                          ) : (
+                            <span className="text-xs text-muted-foreground">
+                              Makkah Only
+                            </span>
+                          )}
+                          {cityIdx === 0 && optionMeta.splitStaySummary ? (
+                            <div className="mt-1.5 inline-flex rounded-md bg-secondary px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums">
+                              {optionMeta.splitStaySummary}
+                            </div>
+                          ) : null}
+                          {cityIdx === 0 &&
+                          (activeFlight.packageMode !== "land_only" ||
+                            optionMeta.inclusionsLabel) ? (
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                              {activeFlight.packageMode !== "land_only" ? (
+                                <span
+                                  className={cn(
+                                    "font-mono font-semibold tabular-nums",
+                                    optionMeta.seatsRemaining <= 0
+                                      ? "text-status-danger"
+                                      : optionMeta.seatsRemaining <= 5
+                                        ? "text-status-warning"
+                                        : "text-status-success"
+                                  )}
+                                >
+                                  {optionMeta.seatsRemaining <= 0
+                                    ? "Sold out"
+                                    : `${optionMeta.seatsRemaining} ${optionMeta.seatsRemaining === 1 ? "seat" : "seats"}`}
+                                </span>
+                              ) : null}
+                              {optionMeta.inclusionsLabel ? (
+                                <span>{optionMeta.inclusionsLabel}</span>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </TableCell>
+                      )
+                    )}
 
                     {activeRoomColumns.map((col) => {
                       const val = getRoomPrice(opt, col.key)

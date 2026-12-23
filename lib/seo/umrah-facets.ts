@@ -35,6 +35,7 @@ export const NATIONAL_UMRAH_DURATION_SLUGS = [
   "10-days",
   "15-days",
   "21-days",
+  "28-days",
 ] as const
 
 export type NationalUmrahDurationSlug =
@@ -196,7 +197,7 @@ export const UMRAH_DURATION_FACETS: readonly UmrahDurationFacetDefinition[] = [
     label: "15 Days",
     shortLabel: "15D",
     minDays: 13,
-    maxDays: 16,
+    maxDays: 18,
     plannerNights: 14,
     makkahNights: 7,
     madinahNights: 7,
@@ -207,7 +208,7 @@ export const UMRAH_DURATION_FACETS: readonly UmrahDurationFacetDefinition[] = [
     label: "21 Days",
     shortLabel: "21D",
     minDays: 19,
-    maxDays: 23,
+    maxDays: 24,
     plannerNights: 21,
     makkahNights: 11,
     madinahNights: 10,
@@ -849,6 +850,30 @@ const CITY_SEASONAL_WEATHER_AND_HUB_FLAVOR: Record<
       "Balochistan travelers complete biometric checks over WhatsApp video support and receive high-DPI printable visa & hotel vouchers by email.",
     airportReportingTip:
       "Plan Samungli Road arrival at Quetta International (UET) 3.5 to 4 hours early for smooth Umrah boarding.",
+  },
+  "dera-ghazi-khan": {
+    miqatProtocol:
+      "Dera Ghazi Khan (DGK) travelers flying via UAE hubs or seasonal Saudi sectors prepare Ihram prior to their Jeddah-bound leg unless arriving directly at Madinah (MED) first.",
+    corridorHighlight:
+      "Dera Ghazi Khan International Airport gives Rajanpur, Layyah, and Taunsa Sharif families a close regional departure point without driving hours north to Lahore.",
+    regionalCatchmentNote:
+      "Households across Dera Ghazi Khan, Taunsa Sharif, Jampur, Kot Addu, and Rajanpur share consolidated family passport handling with our Askari 10 Lahore desk.",
+    intakeDispatchNote:
+      "Families verify passports and Saudi Visa Bio digitally over WhatsApp and receive finalized Nusuk hotel vouchers and tickets ahead of departure.",
+    airportReportingTip:
+      "Reach Dera Ghazi Khan International Airport (DGK) 3.5 hours before departure with printed visa, hotel voucher, and baggage allowances ready.",
+  },
+  "rahim-yar-khan": {
+    miqatProtocol:
+      "Rahim Yar Khan (RYK) departures connecting through Abu Dhabi, Dubai, or seasonal direct sectors align Ihram Niyyah ahead of the Jeddah-bound Miqat crossing.",
+    corridorHighlight:
+      "Shaikh Zayed International Airport (RYK) offers convenient regional departures for Southern Punjab and upper-Sindh border families seeking calm airport transfers.",
+    regionalCatchmentNote:
+      "Pilgrims from Rahim Yar Khan, Sadiqabad, Khanpur, Liaquatpur, and Ghotki book fixed PKR group departures and custom stays remotely over WhatsApp.",
+    intakeDispatchNote:
+      "Passports, family B-Forms, and biometric instructions are verified remotely by our Lahore operations team with insured courier delivery if needed.",
+    airportReportingTip:
+      "Arrive at Shaikh Zayed International Airport (RYK) 3.5 hours early for international check-in and smooth boarding.",
   },
 }
 
@@ -2336,9 +2361,20 @@ const LEGACY_NATIONAL_DURATION_ALIASES: Readonly<
   "14-day": "15-days",
   "14-days": "15-days",
   "15-day": "15-days",
+  "17-day": "15-days",
+  "17-days": "15-days",
+  "18-day": "15-days",
+  "18-days": "15-days",
   "20-day": "21-days",
   "20-days": "21-days",
   "21-day": "21-days",
+  "24-day": "21-days",
+  "24-days": "21-days",
+  "28-day": "28-days",
+  "29-day": "28-days",
+  "29-days": "28-days",
+  "30-day": "28-days",
+  "30-days": "28-days",
 }
 
 export function isNationalUmrahDurationSlug(

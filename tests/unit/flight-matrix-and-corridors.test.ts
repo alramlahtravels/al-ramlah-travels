@@ -59,7 +59,7 @@ describe("Full-Catalog Flight-Matrix Engine, Corridor Routing & Vendor Anonymiza
     expect(parsed.page).toBe(2)
   })
 
-  it("resolves all 8 Pakistan gateways and parses dynamic group-ticket corridor slugs", () => {
+  it("resolves all 10 Pakistan gateways and parses dynamic group-ticket corridor slugs", () => {
     expect(ALL_PAKISTAN_GATEWAY_CITY_SLUGS).toEqual([
       "lahore",
       "karachi",
@@ -69,6 +69,8 @@ describe("Full-Catalog Flight-Matrix Engine, Corridor Routing & Vendor Anonymiza
       "faisalabad",
       "peshawar",
       "quetta",
+      "dera-ghazi-khan",
+      "rahim-yar-khan",
     ])
 
     expect(resolveAnyPakistanGatewayCity("from-multan")?.airportCode).toBe("MUX")

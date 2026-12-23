@@ -17,7 +17,9 @@ import {
   getPktClock,
   isWithinPktActiveHours,
   mergeJinnahPackagesIntoCache,
+  planKptSecondaryWork,
   planSaerFlightQueue,
+  planSaerSecondaryWork,
   planTfcSecondaryWork,
   planUpskySecondaryWork,
   pruneExpiredJinnahCache,
@@ -1289,6 +1291,217 @@ function extractPayloadWarnings(
   }
 }
 
+interface EnvelopeV2_1Meta {
+  authHealth?: AlRamlahVendorSyncPayloadV2["authHealth"]
+  pricingModel?: AlRamlahVendorSyncPayloadV2["pricingModel"]
+  fulfillmentPolicy?: AlRamlahVendorSyncPayloadV2["fulfillmentPolicy"]
+  discountCanary?: AlRamlahVendorSyncPayloadV2["discountCanary"]
+  quarantineWarnings: string[]
+  quarantinedItems: NonNullable<AlRamlahVendorSyncPayloadV2["quarantinedItems"]>
+  churnedExternalIds: string[]
+  failedIds: string[]
+}
+
+function createEmptyEnvelopeV2_1Meta(): EnvelopeV2_1Meta {
+  return {
+    quarantineWarnings: [],
+    quarantinedItems: [],
+    churnedExternalIds: [],
+    failedIds: [],
+  }
+}
+
+function absorbEnvelopeV2_1Meta(
+  target: EnvelopeV2_1Meta,
+  payload: AlRamlahVendorSyncPayloadV2 | undefined
+): void {
+  if (!payload) return
+  if (payload.authHealth) {
+    target.authHealth = payload.authHealth
+  }
+  if (payload.pricingModel) {
+    target.pricingModel = payload.pricingModel
+  }
+  if (payload.fulfillmentPolicy) {
+    if (!target.fulfillmentPolicy) {
+      target.fulfillmentPolicy = {
+        ...payload.fulfillmentPolicy,
+        warnings: [...(payload.fulfillmentPolicy.warnings ?? [])],
+      }
+    } else {
+      target.fulfillmentPolicy = {
+        ...target.fulfillmentPolicy,
+        ...payload.fulfillmentPolicy,
+        // Preserve strictest settlement-readiness flag across multi-engine payloads (e.g. SkyPass tickets=true vs umrah=false)
+        bankSettlementReady:
+          target.fulfillmentPolicy.bankSettlementReady &&
+          payload.fulfillmentPolicy.bankSettlementReady,
+        warnings: Array.from(
+          new Set([
+            ...(target.fulfillmentPolicy.warnings ?? []),
+            ...(payload.fulfillmentPolicy.warnings ?? []),
+          ])
+        ),
+      }
+    }
+  }
+  if (payload.discountCanary) {
+    if (!target.discountCanary || payload.discountCanary.checked) {
+      target.discountCanary = payload.discountCanary
+    }
+  }
+  if (Array.isArray(payload.quarantineWarnings)) {
+    for (const w of payload.quarantineWarnings) {
+      if (typeof w === "string" && w.trim()) {
+        target.quarantineWarnings.push(w.trim())
+      }
+    }
+  }
+  if (Array.isArray(payload.quarantinedItems)) {
+    for (const item of payload.quarantinedItems) {
+      target.quarantinedItems.push(item)
+    }
+  }
+  if (Array.isArray(payload.churnedExternalIds)) {
+    for (const id of payload.churnedExternalIds) {
+      if (typeof id === "string" && id.trim()) {
+        target.churnedExternalIds.push(id.trim())
+      }
+    }
+  }
+  if (Array.isArray(payload.failedIds)) {
+    for (const id of payload.failedIds) {
+      if (typeof id === "string" && id.trim()) {
+        target.failedIds.push(id.trim())
+      }
+    }
+  }
+}
+
+function toIngestEnvelopeFields(meta: EnvelopeV2_1Meta): {
+  authHealth?: AlRamlahVendorSyncPayloadV2["authHealth"]
+  pricingModel?: AlRamlahVendorSyncPayloadV2["pricingModel"]
+  fulfillmentPolicy?: AlRamlahVendorSyncPayloadV2["fulfillmentPolicy"]
+  discountCanary?: AlRamlahVendorSyncPayloadV2["discountCanary"]
+  quarantineWarnings?: string[]
+  quarantinedItems?: NonNullable<AlRamlahVendorSyncPayloadV2["quarantinedItems"]>
+  churnedExternalIds?: string[]
+  failedIds?: string[]
+} {
+  const uniqueWarnings = Array.from(new Set(meta.quarantineWarnings))
+  const uniqueChurned = Array.from(new Set(meta.churnedExternalIds))
+  const uniqueFailed = Array.from(new Set(meta.failedIds))
+  const seenQuarantined = new Set<string>()
+  const uniqueQuarantined = meta.quarantinedItems.filter((item) => {
+    const key = `${item.itemKind}:${item.vendorExternalRef}`
+    if (seenQuarantined.has(key)) return false
+    seenQuarantined.add(key)
+    return true
+  })
+  return {
+    ...(meta.authHealth ? { authHealth: meta.authHealth } : {}),
+    ...(meta.pricingModel ? { pricingModel: meta.pricingModel } : {}),
+    ...(meta.fulfillmentPolicy
+      ? { fulfillmentPolicy: meta.fulfillmentPolicy }
+      : {}),
+    ...(meta.discountCanary ? { discountCanary: meta.discountCanary } : {}),
+    ...(uniqueWarnings.length > 0 ? { quarantineWarnings: uniqueWarnings } : {}),
+    ...(uniqueQuarantined.length > 0
+      ? { quarantinedItems: uniqueQuarantined }
+      : {}),
+    ...(uniqueChurned.length > 0 ? { churnedExternalIds: uniqueChurned } : {}),
+    ...(uniqueFailed.length > 0 ? { failedIds: uniqueFailed } : {}),
+  }
+}
+
+type CatalogHotelEntry = NonNullable<
+  AlRamlahVendorSyncCalculatorCatalogV2["hotels"]
+>[number]
+
+function mergeCalculatorCatalogHotels(
+  baseCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined,
+  incomingCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
+): AlRamlahVendorSyncCalculatorCatalogV2 | undefined {
+  if (!baseCatalog && !incomingCatalog) return undefined
+  const byRef = new Map<string, CatalogHotelEntry>()
+  for (const h of baseCatalog?.hotels ?? []) {
+    byRef.set(h.vendorHotelRef, h)
+  }
+  for (const h of incomingCatalog?.hotels ?? []) {
+    const prev = byRef.get(h.vendorHotelRef)
+    if (!prev) {
+      byRef.set(h.vendorHotelRef, h)
+    } else {
+      byRef.set(h.vendorHotelRef, {
+        ...prev,
+        ...h,
+        distanceMeters: h.distanceMeters ?? prev.distanceMeters,
+        stars: h.stars ?? prev.stars,
+        road: h.road ?? prev.road,
+        googleMapsUrl: h.googleMapsUrl ?? prev.googleMapsUrl,
+        nightlyRatesSar: h.nightlyRatesSar ?? prev.nightlyRatesSar,
+        privateRoomNetNightlyPkr:
+          h.privateRoomNetNightlyPkr ?? prev.privateRoomNetNightlyPkr,
+        sharingNetNightlyPkr:
+          h.sharingNetNightlyPkr ?? prev.sharingNetNightlyPkr,
+      })
+    }
+  }
+  const mergedHotels = Array.from(byRef.values())
+  const mergedVisas = incomingCatalog?.visas ?? baseCatalog?.visas
+  const mergedTransports =
+    incomingCatalog?.transports ?? baseCatalog?.transports
+  return {
+    ...(mergedHotels.length > 0 ? { hotels: mergedHotels } : {}),
+    ...(mergedVisas && mergedVisas.length > 0 ? { visas: mergedVisas } : {}),
+    ...(mergedTransports && mergedTransports.length > 0
+      ? { transports: mergedTransports }
+      : {}),
+  }
+}
+
+function mergeSkypassProbedTickets(
+  baseTickets: readonly AlRamlahVendorSyncTicketV2[],
+  probedTickets: readonly AlRamlahVendorSyncTicketV2[],
+  churnedExternalIds: readonly string[]
+): AlRamlahVendorSyncTicketV2[] {
+  const churnedSet = new Set(churnedExternalIds.map((id) => id.trim()))
+  const byFlightKey = new Map<string, AlRamlahVendorSyncTicketV2>()
+  const byRef = new Map<string, AlRamlahVendorSyncTicketV2>()
+  for (const t of probedTickets) {
+    const fKey = t.upstreamRefs?.flightKey?.trim()
+    if (fKey) byFlightKey.set(fKey, t)
+    byRef.set(t.vendorExternalRef, t)
+  }
+
+  const out: AlRamlahVendorSyncTicketV2[] = []
+  const consumedRefs = new Set<string>()
+  for (const t of baseTickets) {
+    if (churnedSet.has(t.vendorExternalRef)) continue
+    const fKey = t.upstreamRefs?.flightKey?.trim()
+    const enriched =
+      (fKey ? byFlightKey.get(fKey) : undefined) ??
+      byRef.get(t.vendorExternalRef)
+    if (enriched) {
+      if (!consumedRefs.has(enriched.vendorExternalRef)) {
+        out.push(enriched)
+        consumedRefs.add(enriched.vendorExternalRef)
+      }
+    } else if (!consumedRefs.has(t.vendorExternalRef)) {
+      out.push(t)
+      consumedRefs.add(t.vendorExternalRef)
+    }
+  }
+  for (const t of probedTickets) {
+    if (churnedSet.has(t.vendorExternalRef)) continue
+    if (!consumedRefs.has(t.vendorExternalRef)) {
+      out.push(t)
+      consumedRefs.add(t.vendorExternalRef)
+    }
+  }
+  return out
+}
+
 function buildPartialIngestionFromError(
   err: DeltaIngestionError
 ): PartialIngestionTelemetry {
@@ -1386,6 +1599,7 @@ async function runJinnahCycle(params: {
   let jinnahExportedAtIso = nowIso
   const jinnahWarnings: string[] = []
   let jinnahCanaryDrifted = false
+  const jinnahEnvelopeMeta = createEmptyEnvelopeV2_1Meta()
 
   if (!params.jinnahPhase2Only) {
     try {
@@ -1399,6 +1613,7 @@ async function runJinnahCycle(params: {
       jinnahCatalog = p1.calculatorCatalog
       jinnahPortalMeta = p1.portalMeta
       jinnahSchemaVersion = p1.schemaVersion ?? "al-ramlah-vendor-sync/v2"
+      absorbEnvelopeV2_1Meta(jinnahEnvelopeMeta, p1)
       jinnahExplicitEmptyPackageScope =
         p1.reconciliation?.explicitEmptyPackageScope === true
       jinnahExplicitEmptyTicketScope =
@@ -1537,6 +1752,7 @@ async function runJinnahCycle(params: {
       if (pageRes.payload.schemaVersion === "al-ramlah-vendor-sync/v2.1") {
         jinnahSchemaVersion = "al-ramlah-vendor-sync/v2.1"
       }
+      absorbEnvelopeV2_1Meta(jinnahEnvelopeMeta, pageRes.payload)
       const pageWarn = extractPayloadWarnings(pageRes.payload)
       jinnahWarnings.push(...pageWarn.warnings)
       if (pageWarn.discountCanaryDrifted) jinnahCanaryDrifted = true
@@ -1702,6 +1918,7 @@ async function runJinnahCycle(params: {
       schemaVersion: jinnahSchemaVersion,
       exportedAtIso: jinnahExportedAtIso,
       portalMeta: jinnahPortalMeta,
+      ...toIngestEnvelopeFields(jinnahEnvelopeMeta),
       packages: workingPackages,
       tickets: jinnahTickets,
       calculatorCatalog: jinnahCatalog,
@@ -1997,15 +2214,27 @@ async function runSingleVendorCycle(params: {
     const saerSummaryFingerprints: Record<string, string> = {}
     const saerWarnings: string[] = []
     let saerCanaryDrifted = false
+    const saerEnvelopeMeta = createEmptyEnvelopeV2_1Meta()
+    const saerSecondaryPlan = planSaerSecondaryWork({
+      cursor: state.saerCursor,
+      nowMs,
+    })
+    let saerDiscountCanaryChecked = false
 
     if (!params.saerPhase2Only) {
       try {
-        const p1 = await transport.fetchSaerSummary(todayPkt, mcpCallOpts)
+        const p1 = await transport.fetchSaerSummary(todayPkt, mcpCallOpts, {
+          includeDiscountCanary: saerSecondaryPlan.shouldFetchDiscountCanary,
+        })
         summaryPackages = p1.packages ?? []
         summaryTickets = p1.tickets ?? []
         summaryCatalog = p1.calculatorCatalog
         portalMeta = p1.portalMeta
         saerSchemaVersion = p1.schemaVersion ?? "al-ramlah-vendor-sync/v2"
+        absorbEnvelopeV2_1Meta(saerEnvelopeMeta, p1)
+        if (p1.discountCanary?.checked === true) {
+          saerDiscountCanaryChecked = true
+        }
         explicitEmptyPackageScope =
           p1.reconciliation?.explicitEmptyPackageScope === true
         explicitEmptyTicketScope =
@@ -2139,6 +2368,9 @@ async function runSingleVendorCycle(params: {
     let phase2Failure: ClassifiedVendorFailure | null = null
     let partialDeepFailure = false
     let saerDeepExpandedCount = 0
+    let saerLandOnlyFetchedOk = false
+    let saerHotelStaysFetchedOk = false
+    let fetchedHotelTariffHash: string | null = null
 
     if (selectedFlightIds.length > 0) {
       try {
@@ -2147,9 +2379,20 @@ async function runSingleVendorCycle(params: {
           todayPkt,
           mcpCallOpts
         )
+        if (p2.schemaVersion === "al-ramlah-vendor-sync/v2.1") {
+          saerSchemaVersion = "al-ramlah-vendor-sync/v2.1"
+        }
+        absorbEnvelopeV2_1Meta(saerEnvelopeMeta, p2)
         const deepPkgs = p2.packages ?? []
         const churnedFlightSet = new Set(
           (p2.churnedExternalIds ?? []).map((id) =>
+            id.startsWith("saer:flight:")
+              ? id.slice("saer:flight:".length)
+              : id
+          )
+        )
+        const deferredFlightSet = new Set(
+          (p2.deferredFlightIds ?? []).map((id) =>
             id.startsWith("saer:flight:")
               ? id.slice("saer:flight:".length)
               : id
@@ -2186,6 +2429,14 @@ async function runSingleVendorCycle(params: {
             "saer.phase2_churned_404",
             `SAER Phase 2 evicted ${churnedFlightSet.size} churned (404) flight(s) without blocking reconciliation.`,
             { churnedFlightIds: Array.from(churnedFlightSet) }
+          )
+        }
+        if (deferredFlightSet.size > 0) {
+          logger.log(
+            "info",
+            "saer.phase2_deferred",
+            `SAER Phase 2 deferred ${deferredFlightSet.size} flight(s) beyond single-RPC cap; retaining in queue for next cycle.`,
+            { deferredFlightIds: Array.from(deferredFlightSet) }
           )
         }
 
@@ -2277,6 +2528,7 @@ async function runSingleVendorCycle(params: {
           selectedFlightIds.length > 0 &&
           failedFlightSet.size === 0 &&
           churnedFlightSet.size === 0 &&
+          deferredFlightSet.size === 0 &&
           deepPkgs.length === 0 &&
           returnedFlightSet.size === 0 &&
           hadPreviousSaerInventory
@@ -2294,7 +2546,10 @@ async function runSingleVendorCycle(params: {
           )
         } else if (failedFlightSet.size === 0) {
           for (const requestedFid of selectedFlightIds) {
-            if (!returnedFlightSet.has(requestedFid)) {
+            if (
+              !returnedFlightSet.has(requestedFid) &&
+              !deferredFlightSet.has(requestedFid)
+            ) {
               evictedFlightIds.add(requestedFid)
               delete deepCache[requestedFid]
               delete deepCache[`saer:flight:${requestedFid}`]
@@ -2359,6 +2614,100 @@ async function runSingleVendorCycle(params: {
       }
     }
 
+    // SAER 12h Land-Only split RPC (`exportLandPackages`)
+    const hasRemainingDeadline = (): boolean =>
+      params.deadlineAtMs === undefined ||
+      (params.nowFn ?? Date.now)() < params.deadlineAtMs
+
+    if (
+      !params.saerPhase2Only &&
+      !phase2Failed &&
+      saerSecondaryPlan.shouldFetchLandPackages &&
+      transport.fetchSaerLandPackages &&
+      hasRemainingDeadline()
+    ) {
+      try {
+        const landRes = await transport.fetchSaerLandPackages(
+          todayPkt,
+          mcpCallOpts
+        )
+        if (landRes.schemaVersion === "al-ramlah-vendor-sync/v2.1") {
+          saerSchemaVersion = "al-ramlah-vendor-sync/v2.1"
+        }
+        absorbEnvelopeV2_1Meta(saerEnvelopeMeta, landRes)
+        const landWarn = extractPayloadWarnings(landRes)
+        saerWarnings.push(...landWarn.warnings)
+        if (landWarn.discountCanaryDrifted) saerCanaryDrifted = true
+        const landPkgs = (landRes.packages ?? []).filter(
+          (p) => p.packageMode === "land_only"
+        )
+        const existingRefSet = new Set(
+          workingPackages.map((p) => p.vendorExternalRef)
+        )
+        const activeRefSet = new Set(activePackageRefs)
+        for (const lp of landPkgs) {
+          if (!existingRefSet.has(lp.vendorExternalRef)) {
+            workingPackages.push(lp)
+            existingRefSet.add(lp.vendorExternalRef)
+          }
+          if (!activeRefSet.has(lp.vendorExternalRef)) {
+            activePackageRefs.push(lp.vendorExternalRef)
+            activeRefSet.add(lp.vendorExternalRef)
+          }
+        }
+        saerLandOnlyFetchedOk = true
+      } catch (err: unknown) {
+        phase2Failed = true
+        phase2Failure = recordFailureOnState(state, "saer", err, nowMs)
+        saveState(paths, state)
+        const msg = err instanceof Error ? err.message : String(err)
+        logger.log("warn", "saer.phase2_land_only_error", msg, {
+          failureKind: phase2Failure.failureKind,
+          cooldownUntilIso: phase2Failure.cooldownUntilIso,
+          deferredUntilIso: phase2Failure.deferredUntilIso,
+        })
+      }
+    }
+
+    // SAER 12h Contracted Hotel Stays SAR Tariffs split RPC (`exportHotelStays`)
+    if (
+      !params.saerPhase2Only &&
+      !phase2Failed &&
+      saerSecondaryPlan.shouldFetchHotelStays &&
+      transport.fetchSaerHotelStays &&
+      hasRemainingDeadline()
+    ) {
+      try {
+        const staysRes = await transport.fetchSaerHotelStays(
+          todayPkt,
+          mcpCallOpts
+        )
+        if (staysRes.schemaVersion === "al-ramlah-vendor-sync/v2.1") {
+          saerSchemaVersion = "al-ramlah-vendor-sync/v2.1"
+        }
+        absorbEnvelopeV2_1Meta(saerEnvelopeMeta, staysRes)
+        const staysWarn = extractPayloadWarnings(staysRes)
+        saerWarnings.push(...staysWarn.warnings)
+        if (staysWarn.discountCanaryDrifted) saerCanaryDrifted = true
+        summaryCatalog = mergeCalculatorCatalogHotels(
+          summaryCatalog,
+          staysRes.calculatorCatalog
+        )
+        fetchedHotelTariffHash = staysRes.hotelTariffHash ?? null
+        saerHotelStaysFetchedOk = true
+      } catch (err: unknown) {
+        phase2Failed = true
+        phase2Failure = recordFailureOnState(state, "saer", err, nowMs)
+        saveState(paths, state)
+        const msg = err instanceof Error ? err.message : String(err)
+        logger.log("warn", "saer.phase2_hotel_stays_error", msg, {
+          failureKind: phase2Failure.failureKind,
+          cooldownUntilIso: phase2Failure.cooldownUntilIso,
+          deferredUntilIso: phase2Failure.deferredUntilIso,
+        })
+      }
+    }
+
     const canReconcilePackages =
       !params.saerPhase2Only &&
       packageScanHealthy &&
@@ -2380,6 +2729,7 @@ async function runSingleVendorCycle(params: {
         schemaVersion: saerSchemaVersion,
         exportedAtIso,
         portalMeta,
+        ...toIngestEnvelopeFields(saerEnvelopeMeta),
         packages: workingPackages,
         tickets: summaryTickets,
         calculatorCatalog: summaryCatalog,
@@ -2394,7 +2744,9 @@ async function runSingleVendorCycle(params: {
         ticketScopeComplete:
           canReconcileTickets && activeTicketRefs.length === 0,
         reconcileWithFlight: canReconcilePackages,
-        reconcileLandOnly: canReconcilePackages && hasLandOnlyInSummary,
+        reconcileLandOnly:
+          canReconcilePackages &&
+          (hasLandOnlyInSummary || saerLandOnlyFetchedOk),
         reconcileTickets: canReconcileTickets,
         forceReconcile: args.forceReconcile,
         forceRevalidate: state.vendors.saer.needsRevalidation,
@@ -2465,6 +2817,20 @@ async function runSingleVendorCycle(params: {
     state.vendors.saer.consecutiveDropConfirmations =
       ingestion.nextConsecutiveDropConfirmations
     state.vendors.saer.needsRevalidation = ingestion.needsRevalidation
+    if (!args.dryRun && !ingestion.abortedByDeadline) {
+      if (saerDiscountCanaryChecked) {
+        state.saerCursor.lastDiscountCanaryAtIso = nowIso
+      }
+      if (saerLandOnlyFetchedOk) {
+        state.saerCursor.lastLandPackagesAtIso = nowIso
+      }
+      if (saerHotelStaysFetchedOk) {
+        state.saerCursor.lastHotelStaysAtIso = nowIso
+        if (fetchedHotelTariffHash) {
+          state.saerCursor.lastHotelTariffHash = fetchedHotelTariffHash
+        }
+      }
+    }
     saveState(paths, state)
 
     const remainingPending = selectPendingSaerFlightsFromQueue({
@@ -2522,6 +2888,7 @@ async function runSingleVendorCycle(params: {
     let exportedAtIso = nowIso
     const upskyWarnings: string[] = []
     let upskyCanaryDrifted = false
+    const upskyEnvelopeMeta = createEmptyEnvelopeV2_1Meta()
 
     try {
       const p1 = await transport.fetchUpskySummary(
@@ -2534,6 +2901,7 @@ async function runSingleVendorCycle(params: {
       summaryCatalog = p1.calculatorCatalog
       portalMeta = p1.portalMeta
       upskySchemaVersion = p1.schemaVersion ?? "al-ramlah-vendor-sync/v2"
+      absorbEnvelopeV2_1Meta(upskyEnvelopeMeta, p1)
       explicitEmptyPackageScope =
         p1.reconciliation?.explicitEmptyPackageScope === true
       explicitEmptyTicketScope =
@@ -2724,6 +3092,7 @@ async function runSingleVendorCycle(params: {
         schemaVersion: upskySchemaVersion,
         exportedAtIso,
         portalMeta,
+        ...toIngestEnvelopeFields(upskyEnvelopeMeta),
         packages: summaryPackages,
         tickets: enrichedTickets,
         calculatorCatalog: summaryCatalog,
@@ -2844,7 +3213,699 @@ async function runSingleVendorCycle(params: {
     }
   }
 
-  if (vendor === "rahimia" || vendor === "skypass" || vendor === "kpt") {
+  if (vendor === "skypass") {
+    let skyPackages: AlRamlahVendorSyncPackageV2[] = []
+    let skyTickets: AlRamlahVendorSyncTicketV2[] = []
+    let skyCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
+    let skyPortalMeta: AlRamlahVendorSyncPayloadV2["portalMeta"] | undefined
+    let skySchemaVersion: VendorSyncSchemaVersion = "al-ramlah-vendor-sync/v2"
+    let explicitEmptyPackageScope = false
+    let explicitEmptyTicketScope = false
+    let skyExportedAtIso = nowIso
+    const skyWarnings: string[] = []
+    let skyCanaryDrifted = false
+    const skyEnvelopeMeta = createEmptyEnvelopeV2_1Meta()
+    const hasRemainingDeadline = (): boolean =>
+      params.deadlineAtMs === undefined ||
+      (params.nowFn ?? Date.now)() < params.deadlineAtMs
+
+    const useSplitSkypass = Boolean(
+      transport.fetchSkypassTickets || transport.fetchSkypassUmrahCatalog
+    )
+    let ticketsFetchedOk = false
+    let packagesFetchedOk = false
+    let ticketsFailed = false
+    let packagesFailed = false
+    let skyFailure: ClassifiedVendorFailure | null = null
+    let abortedByHardError = false
+
+    if (useSplitSkypass) {
+      if (transport.fetchSkypassTickets) {
+        try {
+          const tixRes = await transport.fetchSkypassTickets(
+            todayPkt,
+            mcpCallOpts
+          )
+          skyTickets = tixRes.tickets ?? []
+          skyPortalMeta = tixRes.portalMeta ?? skyPortalMeta
+          if (tixRes.schemaVersion === "al-ramlah-vendor-sync/v2.1") {
+            skySchemaVersion = "al-ramlah-vendor-sync/v2.1"
+          } else if (tixRes.schemaVersion) {
+            skySchemaVersion = tixRes.schemaVersion
+          }
+          absorbEnvelopeV2_1Meta(skyEnvelopeMeta, tixRes)
+          explicitEmptyTicketScope =
+            tixRes.reconciliation?.explicitEmptyTicketScope === true
+          skyExportedAtIso = tixRes.exportedAtIso || skyExportedAtIso
+          const tixWarn = extractPayloadWarnings(tixRes)
+          skyWarnings.push(...tixWarn.warnings)
+          if (tixWarn.discountCanaryDrifted) skyCanaryDrifted = true
+          ticketsFetchedOk = true
+        } catch (err: unknown) {
+          ticketsFailed = true
+          skyFailure = recordFailureOnState(state, "skypass", err, nowMs)
+          saveState(paths, state)
+          const msg = err instanceof Error ? err.message : String(err)
+          logger.log("error", "skypass.tickets_error", msg, {
+            failureKind: skyFailure.failureKind,
+            cooldownUntilIso: skyFailure.cooldownUntilIso,
+          })
+          if (
+            skyFailure.shouldSetCooldown ||
+            skyFailure.failureKind === "auth_expired" ||
+            skyFailure.failureKind === "totp_required"
+          ) {
+            abortedByHardError = true
+          }
+        }
+      }
+
+      // Bounded Phase 2 detail enrichment (<= 8 uncached sky-tix-sig-* tickets per cycle)
+      if (
+        ticketsFetchedOk &&
+        !ticketsFailed &&
+        !abortedByHardError &&
+        transport.probeSkypassBookingDetails &&
+        hasRemainingDeadline()
+      ) {
+        const uncachedRefs = skyTickets
+          .filter(
+            (t) =>
+              t.vendorExternalRef.startsWith("sky-tix-sig-") ||
+              t.seatsEstimated === true
+          )
+          .map((t) => t.vendorExternalRef)
+          .slice(0, 8)
+        if (uncachedRefs.length > 0) {
+          try {
+            const probeRes = await transport.probeSkypassBookingDetails(
+              {
+                todayPkt,
+                maxDetails: uncachedRefs.length,
+                ticketRefs: uncachedRefs,
+                refreshList: false,
+              },
+              mcpCallOpts
+            )
+            absorbEnvelopeV2_1Meta(skyEnvelopeMeta, probeRes)
+            const probeWarn = extractPayloadWarnings(probeRes)
+            skyWarnings.push(...probeWarn.warnings)
+            if (probeWarn.discountCanaryDrifted) skyCanaryDrifted = true
+            skyTickets = mergeSkypassProbedTickets(
+              skyTickets,
+              probeRes.tickets ?? [],
+              probeRes.churnedExternalIds ?? []
+            )
+          } catch (err: unknown) {
+            ticketsFailed = true
+            skyFailure = recordFailureOnState(state, "skypass", err, nowMs)
+            saveState(paths, state)
+            const msg = err instanceof Error ? err.message : String(err)
+            logger.log("warn", "skypass.probe_details_error", msg, {
+              failureKind: skyFailure.failureKind,
+              cooldownUntilIso: skyFailure.cooldownUntilIso,
+            })
+            if (
+              skyFailure.shouldSetCooldown ||
+              skyFailure.failureKind === "auth_expired" ||
+              skyFailure.failureKind === "totp_required"
+            ) {
+              abortedByHardError = true
+            }
+          }
+        }
+      }
+
+      if (
+        !abortedByHardError &&
+        transport.fetchSkypassUmrahCatalog &&
+        hasRemainingDeadline()
+      ) {
+        try {
+          const umrRes = await transport.fetchSkypassUmrahCatalog(
+            todayPkt,
+            mcpCallOpts
+          )
+          skyPackages = umrRes.packages ?? []
+          skyCatalog = mergeCalculatorCatalogHotels(
+            skyCatalog,
+            umrRes.calculatorCatalog
+          )
+          skyPortalMeta = umrRes.portalMeta ?? skyPortalMeta
+          if (umrRes.schemaVersion === "al-ramlah-vendor-sync/v2.1") {
+            skySchemaVersion = "al-ramlah-vendor-sync/v2.1"
+          } else if (umrRes.schemaVersion && !ticketsFetchedOk) {
+            skySchemaVersion = umrRes.schemaVersion
+          }
+          absorbEnvelopeV2_1Meta(skyEnvelopeMeta, umrRes)
+          explicitEmptyPackageScope =
+            umrRes.reconciliation?.explicitEmptyPackageScope === true
+          skyExportedAtIso = umrRes.exportedAtIso || skyExportedAtIso
+          const umrWarn = extractPayloadWarnings(umrRes)
+          skyWarnings.push(...umrWarn.warnings)
+          if (umrWarn.discountCanaryDrifted) skyCanaryDrifted = true
+          packagesFetchedOk = true
+        } catch (err: unknown) {
+          packagesFailed = true
+          skyFailure = recordFailureOnState(state, "skypass", err, nowMs)
+          saveState(paths, state)
+          const msg = err instanceof Error ? err.message : String(err)
+          logger.log("error", "skypass.umrah_error", msg, {
+            failureKind: skyFailure.failureKind,
+            cooldownUntilIso: skyFailure.cooldownUntilIso,
+          })
+        }
+      }
+
+      if (!ticketsFetchedOk && !packagesFetchedOk) {
+        return {
+          deepCache,
+          outcome: {
+            vendor: "skypass",
+            status: "error",
+            reason:
+              skyFailure?.reason ??
+              "SkyPass split engines failed before fetching inventory",
+            failureKind: skyFailure?.failureKind ?? null,
+            httpStatus: skyFailure?.httpStatus ?? null,
+            warnings: Array.from(new Set(skyWarnings)),
+            discountCanaryDrifted: skyCanaryDrifted,
+          },
+        }
+      }
+    } else {
+      try {
+        if (!transport.fetchSkypassSummary) {
+          throw new Error("Transport does not implement fetchSkypassSummary.")
+        }
+        const p1 = await transport.fetchSkypassSummary(todayPkt, mcpCallOpts)
+        skyPackages = p1.packages ?? []
+        skyTickets = p1.tickets ?? []
+        skyCatalog = p1.calculatorCatalog
+        skyPortalMeta = p1.portalMeta
+        skySchemaVersion = p1.schemaVersion ?? "al-ramlah-vendor-sync/v2"
+        absorbEnvelopeV2_1Meta(skyEnvelopeMeta, p1)
+        explicitEmptyPackageScope =
+          p1.reconciliation?.explicitEmptyPackageScope === true
+        explicitEmptyTicketScope =
+          p1.reconciliation?.explicitEmptyTicketScope === true
+        skyExportedAtIso = p1.exportedAtIso || nowIso
+        const p1Warn = extractPayloadWarnings(p1)
+        skyWarnings.push(...p1Warn.warnings)
+        if (p1Warn.discountCanaryDrifted) skyCanaryDrifted = true
+        ticketsFetchedOk = true
+        packagesFetchedOk = true
+      } catch (err: unknown) {
+        const classified = recordFailureOnState(state, "skypass", err, nowMs)
+        saveState(paths, state)
+        const msg = err instanceof Error ? err.message : String(err)
+        logger.log("error", "skypass.phase1_error", msg, {
+          failureKind: classified.failureKind,
+          cooldownUntilIso: classified.cooldownUntilIso,
+        })
+        return {
+          deepCache,
+          outcome: {
+            vendor: "skypass",
+            status: "error",
+            reason: msg,
+            failureKind: classified.failureKind,
+            httpStatus: classified.httpStatus,
+          },
+        }
+      }
+    }
+
+    const packageScanHealthy =
+      packagesFetchedOk &&
+      !packagesFailed &&
+      (skyPackages.length > 0 ||
+        explicitEmptyPackageScope ||
+        args.forceReconcile)
+    const ticketScanHealthy =
+      ticketsFetchedOk &&
+      !ticketsFailed &&
+      (skyTickets.length > 0 ||
+        explicitEmptyTicketScope ||
+        args.forceReconcile)
+
+    if (!packageScanHealthy && !ticketScanHealthy) {
+      if (ticketsFailed || packagesFailed) {
+        return {
+          deepCache,
+          outcome: {
+            vendor: "skypass",
+            status: "error",
+            reason:
+              skyFailure?.reason ??
+              "SkyPass partial failure with 0 healthy vertical items",
+            failureKind: skyFailure?.failureKind ?? null,
+            httpStatus: skyFailure?.httpStatus ?? null,
+            warnings: Array.from(new Set(skyWarnings)),
+            discountCanaryDrifted: skyCanaryDrifted,
+          },
+        }
+      }
+      logger.log(
+        "warn",
+        "skypass.summary_empty",
+        "skypass Phase 1 returned 0 packages and 0 tickets; skipping reconciliation (possible auth expiry or empty feed)."
+      )
+      return {
+        deepCache,
+        outcome: {
+          vendor: "skypass",
+          status: "skipped_empty",
+          reason: "Phase 1 returned 0 packages and 0 tickets",
+          warnings: Array.from(new Set(skyWarnings)),
+          discountCanaryDrifted: skyCanaryDrifted,
+        },
+      }
+    }
+
+    const preservedHotelCount =
+      skyCatalog?.hotels?.length ??
+      state.vendors.skypass.lastSuccessSummaryCounts?.hotels ??
+      0
+    state.vendors.skypass.lastSummaryAtIso = nowIso
+    state.vendors.skypass.lastSuccessSummaryCounts = {
+      packages: skyPackages.length,
+      tickets: skyTickets.length,
+      hotels: preservedHotelCount,
+    }
+    saveState(paths, state)
+
+    let skyIngestion: VendorDeltaIngestionResult
+    try {
+      skyIngestion = await ingestVendorDelta({
+        vendor: "skypass",
+        schemaVersion: skySchemaVersion,
+        exportedAtIso: skyExportedAtIso,
+        portalMeta: skyPortalMeta,
+        ...toIngestEnvelopeFields(skyEnvelopeMeta),
+        packages: skyPackages,
+        tickets: skyTickets,
+        calculatorCatalog: skyCatalog,
+        prevHashes: state.vendors.skypass.itemHashes,
+        summaryScanHealthy: packageScanHealthy || ticketScanHealthy,
+        packageScanHealthy,
+        ticketScanHealthy,
+        explicitEmptyPackageScope,
+        explicitEmptyTicketScope,
+        packageScopeComplete: packageScanHealthy && skyPackages.length === 0,
+        ticketScopeComplete: ticketScanHealthy && skyTickets.length === 0,
+        reconcileWithFlight: packageScanHealthy,
+        reconcileLandOnly:
+          packageScanHealthy &&
+          skyPackages.some((p) => p.packageMode === "land_only"),
+        reconcileTickets: ticketScanHealthy,
+        forceReconcile: args.forceReconcile,
+        forceRevalidate: state.vendors.skypass.needsRevalidation,
+        dropBreakerRatio: params.dropBreakerRatio,
+        dropBreakerConfirmations: params.dropBreakerConfirmations,
+        stageOnly: args.stageOnly,
+        prevConsecutiveDropConfirmations:
+          state.vendors.skypass.consecutiveDropConfirmations,
+        deadlineAtMs: params.deadlineAtMs,
+        nowFn: params.nowFn,
+        onHeartbeat: params.onHeartbeat,
+        activePackageRefs: packageScanHealthy
+          ? skyPackages.map((p) => p.vendorExternalRef)
+          : undefined,
+        activeTicketRefs: ticketScanHealthy
+          ? skyTickets.map((t) => t.vendorExternalRef)
+          : undefined,
+        syncUrl,
+        syncToken,
+        chunkDelayMs: config.chunkDelayMs,
+        autoPublishPackages,
+        autoPublishTickets,
+        dryRun: args.dryRun,
+        fetchImpl: params.fetchImpl,
+        sleepFn: params.sleepFn,
+        onChunkCommitted: (nextHashes) => {
+          state.vendors.skypass.itemHashes = nextHashes
+          saveState(paths, state)
+        },
+      })
+    } catch (err: unknown) {
+      if (err instanceof DeltaIngestionError) {
+        if (err.needsRevalidation) {
+          state.vendors.skypass.needsRevalidation = true
+        }
+        state.vendors.skypass.lastFailureKind = "partial_chunk_failure"
+        saveState(paths, state)
+        const msg = err.message
+        logger.log("error", "skypass.ingest_error", msg, {
+          postsSent: err.postsSent,
+          httpStatus: err.httpStatus,
+        })
+        return {
+          deepCache,
+          outcome: {
+            vendor: "skypass",
+            status: "error",
+            reason: msg,
+            failureKind: "partial_chunk_failure",
+            httpStatus: err.httpStatus,
+            partialIngestion: buildPartialIngestionFromError(err),
+            warnings: Array.from(new Set(skyWarnings)),
+            discountCanaryDrifted: skyCanaryDrifted,
+          },
+        }
+      }
+      const msg = err instanceof Error ? err.message : String(err)
+      logger.log("error", "skypass.ingest_error", msg)
+      return {
+        deepCache,
+        outcome: {
+          vendor: "skypass",
+          status: "error",
+          reason: msg,
+          warnings: Array.from(new Set(skyWarnings)),
+          discountCanaryDrifted: skyCanaryDrifted,
+        },
+      }
+    }
+
+    state.vendors.skypass.itemHashes = skyIngestion.nextHashes
+    state.vendors.skypass.consecutiveDropConfirmations =
+      skyIngestion.nextConsecutiveDropConfirmations
+    state.vendors.skypass.needsRevalidation = skyIngestion.needsRevalidation
+    saveState(paths, state)
+
+    const partialEngineError = ticketsFailed || packagesFailed
+    return {
+      deepCache,
+      outcome: {
+        vendor: "skypass",
+        status: partialEngineError ? "error" : "synced",
+        ...(partialEngineError
+          ? {
+              reason:
+                skyFailure?.reason ??
+                state.vendors.skypass.cooldownReason ??
+                "SkyPass secondary engine failed",
+              failureKind: skyFailure?.failureKind ?? null,
+              httpStatus: skyFailure?.httpStatus ?? null,
+            }
+          : {}),
+        warnings: Array.from(new Set(skyWarnings)),
+        discountCanaryDrifted: skyCanaryDrifted,
+        summaryCounts: {
+          packages: skyPackages.length,
+          tickets: skyTickets.length,
+          hotels: preservedHotelCount,
+        },
+        ingestion: skyIngestion,
+      },
+    }
+  }
+
+  if (vendor === "kpt") {
+    let kptPackages: AlRamlahVendorSyncPackageV2[] = []
+    let kptTickets: AlRamlahVendorSyncTicketV2[] = []
+    let kptCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
+    let kptPortalMeta: AlRamlahVendorSyncPayloadV2["portalMeta"] | undefined
+    let kptSchemaVersion: VendorSyncSchemaVersion = "al-ramlah-vendor-sync/v2"
+    let explicitEmptyPackageScope = false
+    let explicitEmptyTicketScope = false
+    let kptExportedAtIso = nowIso
+    const kptWarnings: string[] = []
+    let kptCanaryDrifted = false
+    const kptEnvelopeMeta = createEmptyEnvelopeV2_1Meta()
+    const kptPlan = planKptSecondaryWork({
+      cursor: state.kptCursor,
+      nowMs,
+    })
+    let kptCanaryChecked = false
+
+    try {
+      if (!transport.fetchKptSummary) {
+        throw new Error("Transport does not implement fetchKptSummary.")
+      }
+      const p1 = await transport.fetchKptSummary(todayPkt, mcpCallOpts, {
+        runCanaryProbe: kptPlan.shouldRunCanaryProbe,
+      })
+      kptPackages = p1.packages ?? []
+      kptTickets = p1.tickets ?? []
+      kptCatalog = p1.calculatorCatalog
+      kptPortalMeta = p1.portalMeta
+      kptSchemaVersion = p1.schemaVersion ?? "al-ramlah-vendor-sync/v2"
+      absorbEnvelopeV2_1Meta(kptEnvelopeMeta, p1)
+      if (p1.discountCanary?.checked === true) {
+        kptCanaryChecked = true
+      }
+      explicitEmptyPackageScope =
+        p1.reconciliation?.explicitEmptyPackageScope === true
+      explicitEmptyTicketScope =
+        p1.reconciliation?.explicitEmptyTicketScope === true
+      kptExportedAtIso = p1.exportedAtIso || nowIso
+      const p1Warn = extractPayloadWarnings(p1)
+      kptWarnings.push(...p1Warn.warnings)
+      if (p1Warn.discountCanaryDrifted) kptCanaryDrifted = true
+    } catch (err: unknown) {
+      const classified = recordFailureOnState(state, "kpt", err, nowMs)
+      saveState(paths, state)
+      const msg = err instanceof Error ? err.message : String(err)
+      logger.log("error", "kpt.phase1_error", msg, {
+        failureKind: classified.failureKind,
+        cooldownUntilIso: classified.cooldownUntilIso,
+      })
+      return {
+        deepCache,
+        outcome: {
+          vendor: "kpt",
+          status: "error",
+          reason: msg,
+          failureKind: classified.failureKind,
+          httpStatus: classified.httpStatus,
+        },
+      }
+    }
+
+    const packageScanHealthy =
+      kptPackages.length > 0 || explicitEmptyPackageScope || args.forceReconcile
+    const ticketScanHealthy =
+      kptTickets.length > 0 || explicitEmptyTicketScope || args.forceReconcile
+    if (!packageScanHealthy && !ticketScanHealthy) {
+      logger.log(
+        "warn",
+        "kpt.summary_empty",
+        "kpt Phase 1 returned 0 packages and 0 tickets; skipping reconciliation (possible auth expiry or empty feed)."
+      )
+      return {
+        deepCache,
+        outcome: {
+          vendor: "kpt",
+          status: "skipped_empty",
+          reason: "Phase 1 returned 0 packages and 0 tickets",
+          warnings: Array.from(new Set(kptWarnings)),
+          discountCanaryDrifted: kptCanaryDrifted,
+        },
+      }
+    }
+
+    const preservedHotelCount =
+      kptCatalog?.hotels?.length ??
+      state.vendors.kpt.lastSuccessSummaryCounts?.hotels ??
+      0
+    state.vendors.kpt.lastSummaryAtIso = nowIso
+    state.vendors.kpt.lastSuccessSummaryCounts = {
+      packages: kptPackages.length,
+      tickets: kptTickets.length,
+      hotels: preservedHotelCount,
+    }
+    saveState(paths, state)
+
+    let kptPhase2Failed = false
+    let kptPhase2Failure: ClassifiedVendorFailure | null = null
+    let kptCatalogFetchedOk = false
+    const hasRemainingDeadline =
+      params.deadlineAtMs === undefined ||
+      (params.nowFn ?? Date.now)() < params.deadlineAtMs
+
+    if (
+      kptPlan.shouldFetchCatalogRates &&
+      transport.fetchKptCatalogRates &&
+      hasRemainingDeadline
+    ) {
+      try {
+        const catRes = await transport.fetchKptCatalogRates(
+          todayPkt,
+          mcpCallOpts
+        )
+        if (catRes.schemaVersion === "al-ramlah-vendor-sync/v2.1") {
+          kptSchemaVersion = "al-ramlah-vendor-sync/v2.1"
+        }
+        absorbEnvelopeV2_1Meta(kptEnvelopeMeta, catRes)
+        const catWarn = extractPayloadWarnings(catRes)
+        kptWarnings.push(...catWarn.warnings)
+        if (catWarn.discountCanaryDrifted) kptCanaryDrifted = true
+        kptCatalog = mergeCalculatorCatalogHotels(
+          kptCatalog,
+          catRes.calculatorCatalog
+        )
+        kptCatalogFetchedOk = true
+      } catch (err: unknown) {
+        kptPhase2Failed = true
+        kptPhase2Failure = recordFailureOnState(state, "kpt", err, nowMs)
+        saveState(paths, state)
+        logger.log(
+          "warn",
+          "kpt.phase2_catalog_error",
+          err instanceof Error ? err.message : String(err),
+          {
+            failureKind: kptPhase2Failure.failureKind,
+            cooldownUntilIso: kptPhase2Failure.cooldownUntilIso,
+          }
+        )
+      }
+    }
+
+    // Phase 1 fetchKptSummary returns complete single-pass packages + ticket-only snapshot;
+    // decouple Phase 1 reconciliation from 12h SAR catalog Phase 2 TTL/failure (same as TFC E-040).
+    let kptIngestion: VendorDeltaIngestionResult
+    try {
+      kptIngestion = await ingestVendorDelta({
+        vendor: "kpt",
+        schemaVersion: kptSchemaVersion,
+        exportedAtIso: kptExportedAtIso,
+        portalMeta: kptPortalMeta,
+        ...toIngestEnvelopeFields(kptEnvelopeMeta),
+        packages: kptPackages,
+        tickets: kptTickets,
+        calculatorCatalog: kptCatalog,
+        prevHashes: state.vendors.kpt.itemHashes,
+        summaryScanHealthy: packageScanHealthy || ticketScanHealthy,
+        packageScanHealthy,
+        ticketScanHealthy,
+        explicitEmptyPackageScope,
+        explicitEmptyTicketScope,
+        packageScopeComplete: packageScanHealthy && kptPackages.length === 0,
+        ticketScopeComplete: ticketScanHealthy && kptTickets.length === 0,
+        reconcileWithFlight: packageScanHealthy,
+        reconcileLandOnly:
+          packageScanHealthy &&
+          kptPackages.some((p) => p.packageMode === "land_only"),
+        reconcileTickets: ticketScanHealthy,
+        forceReconcile: args.forceReconcile,
+        forceRevalidate: state.vendors.kpt.needsRevalidation,
+        dropBreakerRatio: params.dropBreakerRatio,
+        dropBreakerConfirmations: params.dropBreakerConfirmations,
+        stageOnly: args.stageOnly,
+        prevConsecutiveDropConfirmations:
+          state.vendors.kpt.consecutiveDropConfirmations,
+        deadlineAtMs: params.deadlineAtMs,
+        nowFn: params.nowFn,
+        onHeartbeat: params.onHeartbeat,
+        activePackageRefs: packageScanHealthy
+          ? kptPackages.map((p) => p.vendorExternalRef)
+          : undefined,
+        activeTicketRefs: ticketScanHealthy
+          ? kptTickets.map((t) => t.vendorExternalRef)
+          : undefined,
+        syncUrl,
+        syncToken,
+        chunkDelayMs: config.chunkDelayMs,
+        autoPublishPackages,
+        autoPublishTickets,
+        dryRun: args.dryRun,
+        fetchImpl: params.fetchImpl,
+        sleepFn: params.sleepFn,
+        onChunkCommitted: (nextHashes) => {
+          state.vendors.kpt.itemHashes = nextHashes
+          saveState(paths, state)
+        },
+      })
+    } catch (err: unknown) {
+      if (err instanceof DeltaIngestionError) {
+        if (err.needsRevalidation) {
+          state.vendors.kpt.needsRevalidation = true
+        }
+        state.vendors.kpt.lastFailureKind = "partial_chunk_failure"
+        saveState(paths, state)
+        const msg = err.message
+        logger.log("error", "kpt.ingest_error", msg, {
+          postsSent: err.postsSent,
+          httpStatus: err.httpStatus,
+        })
+        return {
+          deepCache,
+          outcome: {
+            vendor: "kpt",
+            status: "error",
+            reason: msg,
+            failureKind: "partial_chunk_failure",
+            httpStatus: err.httpStatus,
+            partialIngestion: buildPartialIngestionFromError(err),
+            warnings: Array.from(new Set(kptWarnings)),
+            discountCanaryDrifted: kptCanaryDrifted,
+          },
+        }
+      }
+      const msg = err instanceof Error ? err.message : String(err)
+      logger.log("error", "kpt.ingest_error", msg)
+      return {
+        deepCache,
+        outcome: {
+          vendor: "kpt",
+          status: "error",
+          reason: msg,
+          warnings: Array.from(new Set(kptWarnings)),
+          discountCanaryDrifted: kptCanaryDrifted,
+        },
+      }
+    }
+
+    state.vendors.kpt.itemHashes = kptIngestion.nextHashes
+    state.vendors.kpt.consecutiveDropConfirmations =
+      kptIngestion.nextConsecutiveDropConfirmations
+    state.vendors.kpt.needsRevalidation = kptIngestion.needsRevalidation
+    if (!args.dryRun && !kptIngestion.abortedByDeadline) {
+      if (kptCanaryChecked) {
+        state.kptCursor.lastCanaryProbeAtIso = nowIso
+      }
+      if (kptCatalogFetchedOk) {
+        state.kptCursor.lastCatalogAtIso = nowIso
+        state.vendors.kpt.lastDeepAtIso = nowIso
+        state.vendors.kpt.lastSuccessSummaryCounts = {
+          packages: kptPackages.length,
+          tickets: kptTickets.length,
+          hotels: kptCatalog?.hotels?.length ?? preservedHotelCount,
+        }
+      }
+    }
+    saveState(paths, state)
+
+    return {
+      deepCache,
+      outcome: {
+        vendor: "kpt",
+        status: kptPhase2Failed ? "error" : "synced",
+        ...(kptPhase2Failed
+          ? {
+              reason:
+                kptPhase2Failure?.reason ??
+                state.vendors.kpt.cooldownReason ??
+                "KPT Phase 2 SAR catalog error",
+              failureKind: kptPhase2Failure?.failureKind ?? null,
+              httpStatus: kptPhase2Failure?.httpStatus ?? null,
+            }
+          : {}),
+        warnings: Array.from(new Set(kptWarnings)),
+        discountCanaryDrifted: kptCanaryDrifted,
+        summaryCounts: {
+          packages: kptPackages.length,
+          tickets: kptTickets.length,
+          hotels: kptCatalog?.hotels?.length ?? preservedHotelCount,
+        },
+        ingestion: kptIngestion,
+      },
+    }
+  }
+
+  if (vendor === "rahimia") {
     let summaryPackages: AlRamlahVendorSyncPackageV2[] = []
     let summaryTickets: AlRamlahVendorSyncTicketV2[] = []
     let summaryCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
@@ -2856,27 +3917,16 @@ async function runSingleVendorCycle(params: {
     let summaryExportedAtIso = nowIso
     const summaryWarnings: string[] = []
     let summaryCanaryDrifted = false
+    const rahimiaEnvelopeMeta = createEmptyEnvelopeV2_1Meta()
 
     try {
-      let p1: AlRamlahVendorSyncPayloadV2
-      if (vendor === "rahimia") {
-        p1 = await transport.fetchRahimiaSummary(todayPkt, mcpCallOpts)
-      } else if (vendor === "skypass") {
-        if (!transport.fetchSkypassSummary) {
-          throw new Error("Transport does not implement fetchSkypassSummary.")
-        }
-        p1 = await transport.fetchSkypassSummary(todayPkt, mcpCallOpts)
-      } else {
-        if (!transport.fetchKptSummary) {
-          throw new Error("Transport does not implement fetchKptSummary.")
-        }
-        p1 = await transport.fetchKptSummary(todayPkt, mcpCallOpts)
-      }
+      const p1 = await transport.fetchRahimiaSummary(todayPkt, mcpCallOpts)
       summaryPackages = p1.packages ?? []
       summaryTickets = p1.tickets ?? []
       summaryCatalog = p1.calculatorCatalog
       summaryPortalMeta = p1.portalMeta
       summarySchemaVersion = p1.schemaVersion ?? "al-ramlah-vendor-sync/v2"
+      absorbEnvelopeV2_1Meta(rahimiaEnvelopeMeta, p1)
       explicitEmptyPackageScope =
         p1.reconciliation?.explicitEmptyPackageScope === true
       explicitEmptyTicketScope =
@@ -2951,6 +4001,7 @@ async function runSingleVendorCycle(params: {
         schemaVersion: summarySchemaVersion,
         exportedAtIso: summaryExportedAtIso,
         portalMeta: summaryPortalMeta,
+        ...toIngestEnvelopeFields(rahimiaEnvelopeMeta),
         packages: summaryPackages,
         tickets: summaryTickets,
         calculatorCatalog: summaryCatalog,
@@ -3068,6 +4119,7 @@ async function runSingleVendorCycle(params: {
     let tfcExportedAtIso = nowIso
     const tfcWarnings: string[] = []
     let tfcCanaryDrifted = false
+    const tfcEnvelopeMeta = createEmptyEnvelopeV2_1Meta()
 
     try {
       const p1 = await transport.fetchTfcSummary(todayPkt, mcpCallOpts)
@@ -3076,6 +4128,7 @@ async function runSingleVendorCycle(params: {
       tfcCatalog = p1.calculatorCatalog
       tfcPortalMeta = p1.portalMeta
       tfcSchemaVersion = p1.schemaVersion ?? "al-ramlah-vendor-sync/v2"
+      absorbEnvelopeV2_1Meta(tfcEnvelopeMeta, p1)
       explicitEmptyPackageScope =
         p1.reconciliation?.explicitEmptyPackageScope === true
       explicitEmptyTicketScope =
@@ -3176,6 +4229,7 @@ async function runSingleVendorCycle(params: {
         schemaVersion: tfcSchemaVersion,
         exportedAtIso: tfcExportedAtIso,
         portalMeta: tfcPortalMeta,
+        ...toIngestEnvelopeFields(tfcEnvelopeMeta),
         packages: tfcPackages,
         tickets: tfcTickets,
         calculatorCatalog: tfcCatalog,
@@ -3781,8 +4835,13 @@ export async function executeVendorSyncCommand(
       const unsupportedByMockTransport =
         !args.vendor &&
         !hasLiveConfig &&
-        ((candidate === "skypass" && !transport.fetchSkypassSummary) ||
-          (candidate === "kpt" && !transport.fetchKptSummary))
+        ((candidate === "skypass" &&
+          !transport.fetchSkypassTickets &&
+          !transport.fetchSkypassUmrahCatalog &&
+          !transport.fetchSkypassSummary) ||
+          (candidate === "kpt" &&
+            !transport.fetchKptSummary &&
+            !transport.fetchKptCatalogRates))
       if (disabledByConfig || disabledByLiveConfig) {
         const disableSource = disabledByConfig
           ? "config.disabledVendors"

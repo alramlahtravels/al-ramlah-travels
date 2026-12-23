@@ -1,12 +1,19 @@
 import crypto from "node:crypto"
 import { and, eq } from "drizzle-orm"
 import {
+  parseFlightSegmentsJsonb,
   parseInquirySnapshotJsonb,
+  type FlightSegmentsJson,
   type InquirySnapshot,
   type InquirySnapshotFlight,
+  type InquirySnapshotLandOnly,
 } from "@/db/schema/jsonb-parsers"
+import type { CitySequence } from "@/lib/domain/date-chaining"
 import { expandVendorPayloadHotelOptions } from "@/lib/domain/vendor-sync-compact"
-import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
+import {
+  buildHonestFlightSector,
+  maskPublicVendorCode,
+} from "@/lib/umrah/display-formatters"
 
 export type GroupRoomOccupancyTierKey =
   | "sharing"
@@ -120,6 +127,7 @@ export interface GroupItineraryMultiHotelOptionInput {
 export interface GroupItineraryPackageInput {
   id?: string | null
   title?: string | null
+  packageMode?: "with_flight" | "land_only" | null
   makkahNights?: number | null
   madinahNights?: number | null
   makkahHotel?: GroupItineraryHotelInput | null
@@ -140,17 +148,24 @@ export interface GroupItineraryDepartureInput {
   batchCode?: string | null
   departureDate?: string | null
   returnDate?: string | null
+  arrivalAirportCode?: string | null
   outboundFlightNumber?: string | null
   returnFlightNumber?: string | null
   flightScheduleSummary?: string | null
   routingNote?: string | null
   baggageAllowance?: string | null
+  isDirect?: boolean | null
+  stopsCount?: number | null
+  viaAirportCode?: string | null
+  segmentsJson?: unknown
   departureCity?: { cityName?: string | null; airportCode?: string | null } | null
 }
 
 export interface GroupItineraryTicketInput {
   ticketCode?: string | null
   sector?: string | null
+  originCode?: string | null
+  destinationCode?: string | null
   airlineNameSnapshot?: string | null
   airlineName?: string | null
   outboundFlightNumber?: string | null
@@ -163,6 +178,12 @@ export interface GroupItineraryTicketInput {
   baggageAllowance?: string | null
   mealIncluded?: boolean | null
   isRoundTrip?: boolean | null
+  isDirect?: boolean | null
+  stopsCount?: number | null
+  viaAirportCode?: string | null
+  segmentsJson?: unknown
+  allowsChildren?: boolean | null
+  allowsInfants?: boolean | null
 }
 
 export interface ResolveGroupBookingItineraryInput {
@@ -218,6 +239,12 @@ export interface ResolvedGroupFlightItinerary {
   returnBaggageKg?: number | null
   mealIncluded: boolean | null
   isRoundTrip: boolean | null
+  isDirect?: boolean
+  stopsCount?: number
+  viaAirportCode?: string | null
+  segments?: FlightSegmentsJson | null
+  allowsChildren?: boolean
+  allowsInfants?: boolean
 }
 
 export type VoucherItineraryResolutionTier =
@@ -235,6 +262,9 @@ export interface ResolvedGroupBookingItinerary {
   resolutionTier: VoucherItineraryResolutionTier
   snapshotUnavailable: boolean
   snapshotUnavailableMessage: string | null
+  packageMode?: "with_flight" | "land_only" | null
+  citySequence?: CitySequence | null
+  landOnly?: InquirySnapshotLandOnly | null
   selectedOptionCode: string | null
   selectedOptionLabel: string | null
   selectedRoomType: GroupRoomOccupancyTierKey | null
@@ -650,12 +680,34 @@ function buildFlightFromSnapshot(
   const isTicket = snapshot.bookingKind === "group_ticket"
   const gatewayCode = cleanTextOrNull(flight.gatewayCode)
   const arrivalAirportCode = cleanTextOrNull(flight.arrivalAirportCode)
-  const sector =
-    isTicket && gatewayCode && arrivalAirportCode
-      ? flight.returnDate || flight.returnFlightNumber
-        ? `${gatewayCode}-${arrivalAirportCode}-${gatewayCode}`
-        : `${gatewayCode}-${arrivalAirportCode}`
-      : null
+  const stopsCount =
+    typeof flight.stopsCount === "number" && flight.stopsCount > 0
+      ? Math.floor(flight.stopsCount)
+      : flight.segments && flight.segments.outbound.length > 1
+        ? flight.segments.outbound.length - 1
+        : 0
+  const viaAirportCode =
+    cleanTextOrNull(flight.viaAirportCode)?.toUpperCase() ??
+    (stopsCount > 0 && flight.segments && flight.segments.outbound.length > 1
+      ? flight.segments.outbound[0]!.destinationCode
+      : null)
+  const isDirect =
+    typeof flight.isDirect === "boolean"
+      ? flight.isDirect && stopsCount === 0
+      : stopsCount === 0
+  const isRoundTrip =
+    typeof flight.isRoundTrip === "boolean"
+      ? flight.isRoundTrip
+      : Boolean(flight.returnDate || flight.returnFlightNumber)
+  const sector = buildHonestFlightSector({
+    explicitSector: flight.sector,
+    gatewayCode,
+    arrivalAirportCode,
+    viaAirportCode,
+    stopsCount,
+    isRoundTrip,
+    segments: flight.segments ?? null,
+  })
 
   return {
     kind: isTicket ? "group_ticket" : "group_package",
@@ -666,7 +718,7 @@ function buildFlightFromSnapshot(
     batchCode: maskedBatch,
     ticketCode: isTicket ? maskedBatch : null,
     pnrCode: null,
-    sector,
+    sector: isTicket || stopsCount > 0 ? sector : null,
     departureDate: cleanTextOrNull(flight.outboundDate),
     returnDate: cleanTextOrNull(flight.returnDate),
     outboundFlightNumber: cleanTextOrNull(flight.outboundFlightNumber),
@@ -678,7 +730,8 @@ function buildFlightFromSnapshot(
     returnArrivalTime: cleanTextOrNull(flight.returnArrivalTime),
     returnArrivesNextDay: Boolean(flight.returnArrivesNextDay),
     flightScheduleSummary: null,
-    routingNote: null,
+    routingNote:
+      !isDirect && viaAirportCode ? `1-Stop via ${viaAirportCode}` : null,
     baggageAllowance: cleanTextOrNull(flight.baggageAllowance),
     outboundBaggageKg:
       typeof flight.outboundBaggageKg === "number"
@@ -688,7 +741,17 @@ function buildFlightFromSnapshot(
       typeof flight.returnBaggageKg === "number" ? flight.returnBaggageKg : null,
     mealIncluded:
       typeof flight.mealIncluded === "boolean" ? flight.mealIncluded : null,
-    isRoundTrip: Boolean(flight.returnDate || flight.returnFlightNumber),
+    isRoundTrip,
+    isDirect,
+    stopsCount,
+    viaAirportCode,
+    segments: flight.segments ?? null,
+    ...(typeof flight.allowsChildren === "boolean"
+      ? { allowsChildren: flight.allowsChildren }
+      : {}),
+    ...(typeof flight.allowsInfants === "boolean"
+      ? { allowsInfants: flight.allowsInfants }
+      : {}),
   }
 }
 
@@ -724,14 +787,46 @@ function buildResolvedFlightItinerary(
     const maskedTicketCode = groupTicket.ticketCode
       ? maskPublicVendorCode(groupTicket.ticketCode) || null
       : null
+    const parsedTicketSegments = parseFlightSegmentsJsonb(
+      groupTicket.segmentsJson
+    )
+    const ticketStops =
+      typeof groupTicket.stopsCount === "number" && groupTicket.stopsCount > 0
+        ? Math.floor(groupTicket.stopsCount)
+        : parsedTicketSegments && parsedTicketSegments.outbound.length > 1
+          ? parsedTicketSegments.outbound.length - 1
+          : 0
+    const ticketVia =
+      cleanTextOrNull(groupTicket.viaAirportCode)?.toUpperCase() ??
+      (ticketStops > 0 &&
+      parsedTicketSegments &&
+      parsedTicketSegments.outbound.length > 1
+        ? parsedTicketSegments.outbound[0]!.destinationCode
+        : null)
+    const ticketIsDirect =
+      typeof groupTicket.isDirect === "boolean"
+        ? groupTicket.isDirect && ticketStops === 0
+        : ticketStops === 0
     return {
       kind: "group_ticket",
       airlineLabel: airlineName,
       departureCityLabel: depCityLabel,
+      gatewayCode: cleanTextOrNull(groupTicket.originCode)?.toUpperCase() ?? null,
+      arrivalAirportCode:
+        cleanTextOrNull(groupTicket.destinationCode)?.toUpperCase() ?? null,
       batchCode: maskedTicketCode,
       ticketCode: maskedTicketCode,
       pnrCode: cleanTextOrNull(groupTicket.pnrCode),
-      sector: cleanTextOrNull(groupTicket.sector),
+      sector:
+        cleanTextOrNull(groupTicket.sector) ??
+        buildHonestFlightSector({
+          gatewayCode: groupTicket.originCode,
+          arrivalAirportCode: groupTicket.destinationCode,
+          viaAirportCode: ticketVia,
+          stopsCount: ticketStops,
+          isRoundTrip: groupTicket.isRoundTrip,
+          segments: parsedTicketSegments,
+        }),
       departureDate: cleanTextOrNull(groupTicket.outboundDate),
       returnDate: cleanTextOrNull(groupTicket.returnDate),
       outboundFlightNumber: cleanTextOrNull(groupTicket.outboundFlightNumber),
@@ -739,7 +834,8 @@ function buildResolvedFlightItinerary(
       returnFlightNumber: cleanTextOrNull(groupTicket.returnFlightNumber),
       returnTime: cleanTextOrNull(groupTicket.returnTime),
       flightScheduleSummary: null,
-      routingNote: null,
+      routingNote:
+        !ticketIsDirect && ticketVia ? `1-Stop via ${ticketVia}` : null,
       baggageAllowance: cleanTextOrNull(groupTicket.baggageAllowance),
       mealIncluded:
         typeof groupTicket.mealIncluded === "boolean"
@@ -749,7 +845,21 @@ function buildResolvedFlightItinerary(
         typeof groupTicket.isRoundTrip === "boolean"
           ? groupTicket.isRoundTrip
           : null,
+      isDirect: ticketIsDirect,
+      stopsCount: ticketStops,
+      viaAirportCode: ticketVia,
+      segments: parsedTicketSegments,
+      ...(typeof groupTicket.allowsChildren === "boolean"
+        ? { allowsChildren: groupTicket.allowsChildren }
+        : {}),
+      ...(typeof groupTicket.allowsInfants === "boolean"
+        ? { allowsInfants: groupTicket.allowsInfants }
+        : {}),
     }
+  }
+
+  if (groupPackage?.packageMode === "land_only" && !groupDeparture) {
+    return null
   }
 
   if (groupDeparture || groupPackage) {
@@ -770,16 +880,50 @@ function buildResolvedFlightItinerary(
         : airlineName
       : null
 
+    const parsedDepSegments = parseFlightSegmentsJsonb(
+      groupDeparture?.segmentsJson
+    )
+    const depStops =
+      typeof groupDeparture?.stopsCount === "number" &&
+      groupDeparture.stopsCount > 0
+        ? Math.floor(groupDeparture.stopsCount)
+        : parsedDepSegments && parsedDepSegments.outbound.length > 1
+          ? parsedDepSegments.outbound.length - 1
+          : 0
+    const depVia =
+      cleanTextOrNull(groupDeparture?.viaAirportCode)?.toUpperCase() ??
+      (depStops > 0 && parsedDepSegments && parsedDepSegments.outbound.length > 1
+        ? parsedDepSegments.outbound[0]!.destinationCode
+        : null)
+    const depIsDirect =
+      typeof groupDeparture?.isDirect === "boolean"
+        ? groupDeparture.isDirect && depStops === 0
+        : depStops === 0
+
     return {
       kind: "group_package",
       airlineLabel,
       departureCityLabel,
+      gatewayCode: depCitySource?.airportCode ?? null,
+      arrivalAirportCode:
+        cleanTextOrNull(groupDeparture?.arrivalAirportCode)?.toUpperCase() ??
+        null,
       batchCode: groupDeparture?.batchCode
         ? maskPublicVendorCode(groupDeparture.batchCode) || null
         : null,
       ticketCode: null,
       pnrCode: null,
-      sector: null,
+      sector:
+        depStops > 0
+          ? buildHonestFlightSector({
+              gatewayCode: depCitySource?.airportCode,
+              arrivalAirportCode: groupDeparture?.arrivalAirportCode,
+              viaAirportCode: depVia,
+              stopsCount: depStops,
+              isRoundTrip: true,
+              segments: parsedDepSegments,
+            })
+          : null,
       departureDate: cleanTextOrNull(groupDeparture?.departureDate),
       returnDate: cleanTextOrNull(groupDeparture?.returnDate),
       outboundFlightNumber: cleanTextOrNull(groupDeparture?.outboundFlightNumber),
@@ -789,10 +933,16 @@ function buildResolvedFlightItinerary(
       flightScheduleSummary: cleanTextOrNull(
         groupDeparture?.flightScheduleSummary
       ),
-      routingNote: cleanTextOrNull(groupDeparture?.routingNote),
+      routingNote:
+        cleanTextOrNull(groupDeparture?.routingNote) ??
+        (!depIsDirect && depVia ? `1-Stop via ${depVia}` : null),
       baggageAllowance: cleanTextOrNull(groupDeparture?.baggageAllowance),
       mealIncluded: null,
       isRoundTrip: null,
+      isDirect: depIsDirect,
+      stopsCount: depStops,
+      viaAirportCode: depVia,
+      segments: parsedDepSegments,
     }
   }
 
@@ -851,6 +1001,9 @@ export function resolveGroupBookingItinerary(
       resolutionTier: "snapshot",
       snapshotUnavailable: false,
       snapshotUnavailableMessage: null,
+      packageMode: snapshot.packageMode ?? (snapshot.landOnly ? "land_only" : null),
+      citySequence: snapshot.citySequence ?? null,
+      landOnly: snapshot.landOnly ?? null,
       selectedOptionCode,
       selectedOptionLabel,
       selectedRoomType,
@@ -860,9 +1013,12 @@ export function resolveGroupBookingItinerary(
       hotelsSummaryText: resolveHotelsSummaryText(stays),
       stays,
       inclusions: snapshot.hotels?.inclusions ?? null,
-      flight: snapshot.flight
-        ? buildFlightFromSnapshot(snapshot, snapshot.flight)
-        : null,
+      flight:
+        snapshot.packageMode === "land_only"
+          ? null
+          : snapshot.flight
+            ? buildFlightFromSnapshot(snapshot, snapshot.flight)
+            : null,
     }
   }
 
@@ -897,17 +1053,32 @@ export function resolveGroupBookingItinerary(
         }
 
   const stays: ResolvedGroupHotelStay[] = []
-  if (hotelsResult.makkahHotel) {
-    stays.push(hotelsResult.makkahHotel)
-  }
-  if (hotelsResult.madinahHotel) {
-    stays.push(hotelsResult.madinahHotel)
+  const madinahFirstLegacy =
+    cleanTextOrNull(input.groupDeparture?.arrivalAirportCode)?.toUpperCase() ===
+    "MED"
+  if (madinahFirstLegacy) {
+    if (hotelsResult.madinahHotel) {
+      stays.push(hotelsResult.madinahHotel)
+    }
+    if (hotelsResult.makkahHotel) {
+      stays.push(hotelsResult.makkahHotel)
+    }
+  } else {
+    if (hotelsResult.makkahHotel) {
+      stays.push(hotelsResult.makkahHotel)
+    }
+    if (hotelsResult.madinahHotel) {
+      stays.push(hotelsResult.madinahHotel)
+    }
   }
 
   return {
     resolutionTier: hotelsResult.resolutionTier,
     snapshotUnavailable: hotelsResult.snapshotUnavailable,
     snapshotUnavailableMessage: hotelsResult.snapshotUnavailableMessage,
+    packageMode: input.groupPackage?.packageMode ?? null,
+    citySequence: madinahFirstLegacy ? "madinah_makkah" : null,
+    landOnly: null,
     selectedOptionCode,
     selectedOptionLabel: hotelsResult.selectedOptionLabel,
     selectedRoomType,

@@ -661,6 +661,14 @@ export function buildSyncPayloadChunks(params: {
   schemaVersion?: VendorSyncSchemaVersion
   exportedAtIso: string
   portalMeta?: AlRamlahVendorSyncPayloadV2["portalMeta"]
+  authHealth?: AlRamlahVendorSyncPayloadV2["authHealth"]
+  pricingModel?: AlRamlahVendorSyncPayloadV2["pricingModel"]
+  fulfillmentPolicy?: AlRamlahVendorSyncPayloadV2["fulfillmentPolicy"]
+  discountCanary?: AlRamlahVendorSyncPayloadV2["discountCanary"]
+  quarantineWarnings?: AlRamlahVendorSyncPayloadV2["quarantineWarnings"]
+  quarantinedItems?: AlRamlahVendorSyncPayloadV2["quarantinedItems"]
+  churnedExternalIds?: AlRamlahVendorSyncPayloadV2["churnedExternalIds"]
+  failedIds?: AlRamlahVendorSyncPayloadV2["failedIds"]
   delta: ComputedVendorDelta
   includeReconciliation: boolean
   forceRevalidate?: boolean
@@ -676,6 +684,11 @@ export function buildSyncPayloadChunks(params: {
     vendor: payloadVendor,
     exportedAtIso: params.exportedAtIso,
     ...(params.portalMeta ? { portalMeta: params.portalMeta } : {}),
+    ...(params.authHealth ? { authHealth: params.authHealth } : {}),
+    ...(params.pricingModel ? { pricingModel: params.pricingModel } : {}),
+    ...(params.fulfillmentPolicy
+      ? { fulfillmentPolicy: params.fulfillmentPolicy }
+      : {}),
   }
 
   const chunks: AlRamlahVendorSyncPayloadV2[] = []
@@ -831,6 +844,40 @@ export function buildSyncPayloadChunks(params: {
     })
   }
 
+  const trailingV2_1Meta: Partial<AlRamlahVendorSyncPayloadV2> = {
+    ...(params.discountCanary ? { discountCanary: params.discountCanary } : {}),
+    ...(params.quarantineWarnings && params.quarantineWarnings.length > 0
+      ? { quarantineWarnings: params.quarantineWarnings }
+      : {}),
+    ...(params.quarantinedItems && params.quarantinedItems.length > 0
+      ? { quarantinedItems: params.quarantinedItems }
+      : {}),
+    ...(params.churnedExternalIds && params.churnedExternalIds.length > 0
+      ? { churnedExternalIds: params.churnedExternalIds }
+      : {}),
+    ...(params.failedIds && params.failedIds.length > 0
+      ? { failedIds: params.failedIds }
+      : {}),
+  }
+
+  if (chunks.length > 0 && Object.keys(trailingV2_1Meta).length > 0) {
+    const lastIdx = chunks.length - 1
+    const candidateLast: AlRamlahVendorSyncPayloadV2 = {
+      ...chunks[lastIdx]!,
+      ...trailingV2_1Meta,
+    }
+    if (serializedBytes(candidateLast) <= maxChunkBytes) {
+      chunks[lastIdx] = candidateLast
+    } else {
+      chunks.push({
+        ...baseEnvelope,
+        ...trailingV2_1Meta,
+        packages: [],
+        tickets: [],
+      })
+    }
+  }
+
   return chunks
 }
 
@@ -842,6 +889,14 @@ export interface IngestVendorDeltaOptions {
   schemaVersion?: VendorSyncSchemaVersion
   exportedAtIso: string
   portalMeta?: AlRamlahVendorSyncPayloadV2["portalMeta"]
+  authHealth?: AlRamlahVendorSyncPayloadV2["authHealth"]
+  pricingModel?: AlRamlahVendorSyncPayloadV2["pricingModel"]
+  fulfillmentPolicy?: AlRamlahVendorSyncPayloadV2["fulfillmentPolicy"]
+  discountCanary?: AlRamlahVendorSyncPayloadV2["discountCanary"]
+  quarantineWarnings?: AlRamlahVendorSyncPayloadV2["quarantineWarnings"]
+  quarantinedItems?: AlRamlahVendorSyncPayloadV2["quarantinedItems"]
+  churnedExternalIds?: AlRamlahVendorSyncPayloadV2["churnedExternalIds"]
+  failedIds?: AlRamlahVendorSyncPayloadV2["failedIds"]
   packages: readonly AlRamlahVendorSyncPackageV2[]
   tickets: readonly AlRamlahVendorSyncTicketV2[]
   calculatorCatalog?: AlRamlahVendorSyncCalculatorCatalogV2
@@ -884,7 +939,7 @@ export interface IngestVendorDeltaOptions {
   onChunkCommitted?: (nextHashes: VendorItemHashes) => void | Promise<void>
 }
 
-function extractResponseMetrics(bodyJson: Record<string, unknown>): {
+export function extractResponseMetrics(bodyJson: Record<string, unknown>): {
   itemsPublished: number
   itemsStaged: number
   itemsQuarantined: number
@@ -903,7 +958,9 @@ function extractResponseMetrics(bodyJson: Record<string, unknown>): {
 
   const itemsPublished =
     num(summaryObj.autoPublishedPackages) +
+    num(summaryObj.autoUpdatedPackages) +
     num(summaryObj.autoPublishedTickets) +
+    num(summaryObj.autoUpdatedTickets) +
     num(summaryObj.updatedPublishedPackages) +
     num(summaryObj.updatedPublishedTickets)
   const itemsStaged =
@@ -915,8 +972,17 @@ function extractResponseMetrics(bodyJson: Record<string, unknown>): {
     typeof summaryObj.quarantinedCount === "number" &&
     Number.isFinite(summaryObj.quarantinedCount)
       ? num(summaryObj.quarantinedCount)
-      : num(summaryObj.quarantinedPackages) + num(summaryObj.quarantinedTickets)
+      : Array.isArray(summaryObj.quarantinedItems)
+        ? summaryObj.quarantinedItems.length
+        : num(summaryObj.quarantinedItems) +
+          num(summaryObj.quarantinedPackages) +
+          num(summaryObj.quarantinedTickets)
   const itemsClosed =
+    Math.max(
+      num(summaryObj.closedMissingPackages),
+      num(summaryObj.closedMissingDepartures)
+    ) +
+    num(summaryObj.closedMissingTickets) +
     num(summaryObj.reconciledPackagesClosed) +
     num(summaryObj.reconciledTicketsClosed) +
     num(summaryObj.closedPackages) +
@@ -1152,6 +1218,14 @@ export async function ingestVendorDelta(
     schemaVersion: options.schemaVersion,
     exportedAtIso: options.exportedAtIso,
     portalMeta: options.portalMeta,
+    authHealth: options.authHealth,
+    pricingModel: options.pricingModel,
+    fulfillmentPolicy: options.fulfillmentPolicy,
+    discountCanary: options.discountCanary,
+    quarantineWarnings: options.quarantineWarnings,
+    quarantinedItems: options.quarantinedItems,
+    churnedExternalIds: options.churnedExternalIds,
+    failedIds: options.failedIds,
     delta,
     includeReconciliation,
     forceRevalidate: false,

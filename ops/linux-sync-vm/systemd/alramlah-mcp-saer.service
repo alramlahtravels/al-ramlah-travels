@@ -1,0 +1,33 @@
+[Unit]
+Description=Al Ramlah Travels SAER.PK MCP Coordinator (127.0.0.1:8789, Pure HTTP v2.1)
+After=network-online.target
+PartOf=alramlah-mcp-coordinators.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/alramlah/saer-mcp
+Environment=NODE_ENV=production
+Environment=SAER_MCP_PORT=8789
+Environment=SAER_MCP_HOME=/var/lib/alramlah/mcp/saer
+Environment=SAER_MCP_CREDENTIALS_FILE=/etc/alramlah/env/mcp-saer.env
+EnvironmentFile=/etc/alramlah/env/mcp-saer.env
+Environment=SAER_MCP_HOST=127.0.0.1
+# Canonical non-symlinked path required by import.meta.url entrypoint guard.
+ExecStart=/usr/bin/node /opt/alramlah/saer-mcp/dist/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+UMask=0077
+MemoryHigh=192M
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=64
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=alramlah-mcp-saer
+
+[Install]
+WantedBy=alramlah-mcp-coordinators.target

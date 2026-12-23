@@ -1,10 +1,11 @@
 import crypto from "node:crypto"
-import { and, eq, inArray, ne } from "drizzle-orm"
+import { and, desc, eq, inArray, ne } from "drizzle-orm"
 import type { DbOrTx } from "@/db"
 import * as schema from "@/db/schema"
 import {
   inquirySnapshotBackupVendorSchema,
   inquirySnapshotSchema,
+  parseFlightSegmentsJsonb,
   parseInquirySnapshotJsonb,
   parseMultiHotelOptionsJsonb,
   parseRoomOccupancyRulesJsonb,
@@ -14,26 +15,38 @@ import {
   type InquirySnapshot,
   type InquirySnapshotBackupVendor,
   type InquirySnapshotFlight,
+  type InquirySnapshotFulfillmentPolicy,
   type InquirySnapshotHotels,
+  type InquirySnapshotLandOnly,
   type InquirySnapshotPricing,
+  type InquirySnapshotPricingBreakdown,
   type InquirySnapshotSwapEvent,
   type InquirySnapshotVendor,
   type StayLeg,
 } from "@/db/schema/jsonb-parsers"
 import {
+  inferCitySequenceFromStays,
+  type CitySequence,
+} from "@/lib/domain/date-chaining"
+import {
   expandVendorPayloadHotelOptions,
   type ExpandedHotelOption,
 } from "@/lib/domain/vendor-sync-compact"
-import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
+import {
+  buildHonestFlightSector,
+  maskPublicVendorCode,
+} from "@/lib/umrah/display-formatters"
 
 export const MAX_SNAPSHOT_BACKUP_VENDORS = 5
 
 export interface VendorSyncRowLite {
   vendorExternalRef: string
   upstreamSource: string | null
+  status?: string | null
   publishedPackageId?: string | null
   publishedDepartureId?: string | null
   publishedTicketId?: string | null
+  lastSyncedAt?: Date | string | null
   payloadJson: unknown
 }
 
@@ -49,6 +62,7 @@ export interface MatchedVendorSyncOption {
   hotelMealPlan: "room_only" | "breakfast" | "half_board" | "full_board" | null
   roomOccupancyRule: number | null
   portalMeta: Record<string, unknown> | undefined
+  upstreamRefs: Record<string, string> | undefined
 }
 
 const HASHED_OPTION_CODE_RE = /^OPT-[0-9A-F]{8}$/i
@@ -185,6 +199,200 @@ function extractRoomOccupancyRule(
   return null
 }
 
+const PORTAL_UPSTREAM_REF_KEYS = [
+  "fixid",
+  "fixId",
+  "GroupOid",
+  "groupOid",
+  "PackageOid",
+  "packageOid",
+  "ticket_id",
+  "ticketId",
+  "portal_id",
+  "portalId",
+  "portalCode",
+  "tour_id",
+  "tourId",
+  "group_price_detail_id",
+  "groupPriceDetailId",
+  "package_id",
+  "packageId",
+  "pkg_id",
+  "pkgId",
+  "route_id",
+  "routeId",
+  "sector_id",
+  "sectorId",
+  "comtype",
+  "entry_no",
+  "entryNo",
+  "groupCode",
+  "group_code",
+  "flightId",
+  "flight_id",
+  "pkgCode",
+  "upCode",
+  "ugCode",
+  "optionRef",
+  "vendorExternalRef",
+] as const
+
+function recordUpstreamRef(
+  target: Record<string, string>,
+  key: string,
+  val: unknown
+): void {
+  if (Object.keys(target).length >= 30) return
+  const cleanKey = key.trim().slice(0, 64)
+  if (!cleanKey) return
+  if (typeof val === "string" && val.trim().length > 0) {
+    target[cleanKey] = val.trim().slice(0, 160)
+  } else if (typeof val === "number" && Number.isFinite(val)) {
+    target[cleanKey] = String(val)
+  }
+}
+
+/**
+ * Extracts all upstream B2B portal booking identifiers (`FLOW-09`: `fixid`, `GroupOid`,
+ * `PackageOid`, `UP-*`, `UG-*`, `ticket_id`, `portal_*`, `tour_id`, `group_price_detail_id`,
+ * `package_id`, `entry_no`, `groupCode`, etc.) for `super_admin` instant portal booking.
+ * Strictly stripped from `staff` and `public` projections (`T-061` / `CONST-SEO-03`).
+ */
+export function extractUpstreamRefs(
+  payload: unknown,
+  options?: {
+    rawOptionRef?: string | null
+    vendorExternalRef?: string | null
+    upstreamSource?: string | null
+  }
+): Record<string, string> | undefined {
+  const out: Record<string, string> = {}
+
+  const collectFromObject = (obj: Record<string, unknown>) => {
+    if (isPlainObject(obj.upstreamRefs)) {
+      for (const [k, v] of Object.entries(obj.upstreamRefs)) {
+        recordUpstreamRef(out, k, v)
+      }
+    }
+    for (const key of PORTAL_UPSTREAM_REF_KEYS) {
+      if (key in obj) {
+        recordUpstreamRef(out, key, obj[key])
+      }
+    }
+    if (isPlainObject(obj.portalMeta)) {
+      for (const key of PORTAL_UPSTREAM_REF_KEYS) {
+        if (key in obj.portalMeta) {
+          recordUpstreamRef(out, key, obj.portalMeta[key])
+        }
+      }
+    }
+    if (isPlainObject(obj.meta)) {
+      for (const key of PORTAL_UPSTREAM_REF_KEYS) {
+        if (key in obj.meta) {
+          recordUpstreamRef(out, key, obj.meta[key])
+        }
+      }
+    }
+  }
+
+  if (isPlainObject(payload)) {
+    collectFromObject(payload)
+    if (options?.rawOptionRef && Array.isArray(payload.hotelOptions)) {
+      for (const rawOpt of payload.hotelOptions) {
+        if (!isPlainObject(rawOpt)) continue
+        const ref =
+          typeof rawOpt.optionRef === "string" ? rawOpt.optionRef.trim() : ""
+        if (ref && ref === options.rawOptionRef) {
+          collectFromObject(rawOpt)
+          break
+        }
+      }
+    }
+  }
+
+  if (options?.vendorExternalRef && !out.vendorExternalRef) {
+    recordUpstreamRef(out, "vendorExternalRef", options.vendorExternalRef)
+  }
+  if (options?.rawOptionRef && !out.optionRef) {
+    recordUpstreamRef(out, "optionRef", options.rawOptionRef)
+  }
+  if (
+    options?.upstreamSource &&
+    /^portal_[a-f0-9]+/i.test(options.upstreamSource.trim()) &&
+    !out.portalId
+  ) {
+    recordUpstreamRef(out, "portalId", options.upstreamSource)
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/**
+ * Computes UpSky `comtype=1` gross-payable vs off-screen commission credit cashflow
+ * breakdown for `super_admin` Dossier visibility (`FLOW-15`). Strictly redacted from
+ * `staff` and `public` payloads (`T-061`).
+ */
+export function buildSnapshotPricingBreakdown(input: {
+  priceBasis: "b2b_net" | "commission_gross" | "public_retail" | null
+  supportsCommissionDeduction?: boolean
+  commissionDeductionPkr?: number | null
+  upstreamSource?: string | null
+  unitNetPkr: number | null
+  totalNetPkr: number | null
+  bedPaxCount: number
+}): InquirySnapshotPricingBreakdown | null {
+  if (!input.priceBasis) return null
+  const totalNet =
+    typeof input.totalNetPkr === "number" &&
+    Number.isFinite(input.totalNetPkr) &&
+    input.totalNetPkr > 0
+      ? Math.round(input.totalNetPkr)
+      : null
+  const perPaxCommission =
+    typeof input.commissionDeductionPkr === "number" &&
+    Number.isFinite(input.commissionDeductionPkr) &&
+    input.commissionDeductionPkr > 0
+      ? Math.round(input.commissionDeductionPkr)
+      : 0
+
+  const isCommissionGross =
+    input.priceBasis === "commission_gross" &&
+    perPaxCommission > 0 &&
+    (input.supportsCommissionDeduction !== false ||
+      input.upstreamSource === "commission")
+
+  if (isCommissionGross && input.bedPaxCount > 0) {
+    const commissionTotal = perPaxCommission * Math.max(1, input.bedPaxCount)
+    const grossPerPax =
+      typeof input.unitNetPkr === "number" && input.unitNetPkr > 0
+        ? Math.round(input.unitNetPkr) + perPaxCommission
+        : null
+    const grossTotal =
+      totalNet !== null ? totalNet + commissionTotal : null
+    return {
+      priceBasis: "commission_gross",
+      grossPayablePerPaxPkr: grossPerPax,
+      grossPayableTotalPkr: grossTotal,
+      commissionDeductionPerPaxPkr: perPaxCommission,
+      commissionDeductionTotalPkr: commissionTotal,
+      effectiveNetTotalPkr: totalNet,
+    }
+  }
+
+  if (totalNet === null) return null
+  return {
+    priceBasis: input.priceBasis,
+    grossPayablePerPaxPkr:
+      typeof input.unitNetPkr === "number" && input.unitNetPkr > 0
+        ? Math.round(input.unitNetPkr)
+        : null,
+    grossPayableTotalPkr: totalNet,
+    commissionDeductionPerPaxPkr: 0,
+    commissionDeductionTotalPkr: 0,
+    effectiveNetTotalPkr: totalNet,
+  }
+}
+
 /**
  * Extracts a strictly non-secret, compact subset of portal metadata from
  * `vendor_sync_items.payload_json` for super-admin forensic auditing.
@@ -272,6 +480,11 @@ export function matchVendorOptionFromSyncRows(input: {
               input.roomType ?? null
             ),
             portalMeta: extractSafePortalMeta(row.payloadJson),
+            upstreamRefs: extractUpstreamRefs(row.payloadJson, {
+              rawOptionRef: safeSlice(rawRef, 200),
+              vendorExternalRef: row.vendorExternalRef,
+              upstreamSource: row.upstreamSource ?? null,
+            }),
           }
         }
       }
@@ -308,6 +521,11 @@ export function matchVendorOptionFromSyncRows(input: {
       input.roomType ?? null
     ),
     portalMeta: extractSafePortalMeta(first.payloadJson),
+    upstreamRefs: extractUpstreamRefs(first.payloadJson, {
+      rawOptionRef: firstOpt ? safeSlice(firstOpt.optionRef, 200) : null,
+      vendorExternalRef: first.vendorExternalRef,
+      upstreamSource: first.upstreamSource ?? null,
+    }),
   }
 }
 
@@ -319,9 +537,16 @@ export interface BuildStayLegsInput {
   matchedMultiOption?: {
     makkahHotelName: string
     makkahShuttle?: boolean
+    makkahOrSimilar?: boolean
+    makkahNights?: number
     madinahHotelName: string
     madinahShuttle?: boolean
+    madinahOrSimilar?: boolean
+    madinahNights?: number
+    stays?: ReadonlyArray<StayLeg>
   } | null
+  preferredArrivalAirportCode?: string | null
+  citySequence?: CitySequence | null
   fallbackMakkahName?: string | null
   fallbackMakkahHotelId?: string | null
   fallbackMakkahStars?: number | null
@@ -345,6 +570,24 @@ export interface BuildStayLegsInput {
 export function buildStayLegsFromGroupPackage(
   input: BuildStayLegsInput
 ): StayLeg[] {
+  const orderPair = (pairLegs: StayLeg[]): StayLeg[] => {
+    const madinahFirst =
+      input.citySequence?.startsWith("madinah") === true ||
+      input.preferredArrivalAirportCode?.trim().toUpperCase() === "MED"
+    if (
+      madinahFirst &&
+      pairLegs.length === 2 &&
+      pairLegs[0]?.city === "makkah" &&
+      pairLegs[1]?.city === "madinah"
+    ) {
+      return [
+        { ...pairLegs[1]!, leg: 1 },
+        { ...pairLegs[0]!, leg: 2 },
+      ]
+    }
+    return pairLegs.map((l, idx) => ({ ...l, leg: idx + 1 }))
+  }
+
   if (input.optionStayLegs && input.optionStayLegs.length > 0) {
     return [...input.optionStayLegs]
       .sort((a, b) => a.leg - b.leg)
@@ -356,15 +599,16 @@ export function buildStayLegsFromGroupPackage(
       )
   }
 
+  const parsedPackageLegs = parseStayLegsJsonb(input.packageStayLegs)
+
   const legs: StayLeg[] = []
 
   if (input.matchedOption) {
     const opt = input.matchedOption
     const makkahName = opt.makkahHotel.name.trim()
-    if (makkahName) {
-      legs.push(
-        stayLegSchema.parse({
-          leg: legs.length + 1,
+    const makkahLeg: StayLeg | null = makkahName
+      ? stayLegSchema.parse({
+          leg: 1,
           city: "makkah",
           hotelId: null,
           name: makkahName,
@@ -392,49 +636,86 @@ export function buildStayLegsFromGroupPackage(
             )
           ),
         })
-      )
-    }
+      : null
     const madinahName = opt.madinahHotel?.name.trim() ?? ""
-    if (opt.madinahHotel && madinahName) {
-      legs.push(
-        stayLegSchema.parse({
-          leg: legs.length + 1,
-          city: "madinah",
-          hotelId: null,
-          name: madinahName,
-          stars:
-            typeof opt.madinahHotel.stars === "number" &&
-            opt.madinahHotel.stars >= 1 &&
-            opt.madinahHotel.stars <= 5
-              ? Math.round(opt.madinahHotel.stars)
-              : null,
-          distanceMeters:
-            typeof opt.madinahHotel.distanceMeters === "number" &&
-            opt.madinahHotel.distanceMeters >= 0
-              ? Math.round(opt.madinahHotel.distanceMeters)
-              : null,
-          isShuttle: Boolean(opt.madinahHotel.isShuttle),
-          orSimilar: Boolean(
-            opt.madinahHotel.orSimilar ||
-              input.optionOrSimilar ||
-              input.fallbackMadinahOrSimilar
-          ),
-          nights: Math.max(
-            0,
-            Math.round(
-              opt.madinahNights > 0
-                ? opt.madinahNights
-                : input.defaultMadinahNights
-            )
-          ),
+    const madinahLeg: StayLeg | null =
+      opt.madinahHotel && madinahName
+        ? stayLegSchema.parse({
+            leg: 2,
+            city: "madinah",
+            hotelId: null,
+            name: madinahName,
+            stars:
+              typeof opt.madinahHotel.stars === "number" &&
+              opt.madinahHotel.stars >= 1 &&
+              opt.madinahHotel.stars <= 5
+                ? Math.round(opt.madinahHotel.stars)
+                : null,
+            distanceMeters:
+              typeof opt.madinahHotel.distanceMeters === "number" &&
+              opt.madinahHotel.distanceMeters >= 0
+                ? Math.round(opt.madinahHotel.distanceMeters)
+                : null,
+            isShuttle: Boolean(opt.madinahHotel.isShuttle),
+            orSimilar: Boolean(
+              opt.madinahHotel.orSimilar ||
+                input.optionOrSimilar ||
+                input.fallbackMadinahOrSimilar
+            ),
+            nights: Math.max(
+              0,
+              Math.round(
+                opt.madinahNights > 0
+                  ? opt.madinahNights
+                  : input.defaultMadinahNights
+              )
+            ),
+          })
+        : null
+
+    // Preserve 3-leg / Madinah-first structure from lead packageStayLegs when option omits stays[]
+    if (parsedPackageLegs.length >= 2 && (makkahLeg || madinahLeg)) {
+      const remapped = [...parsedPackageLegs]
+        .sort((a, b) => a.leg - b.leg)
+        .map((leadLeg, idx) => {
+          const tpl = leadLeg.city === "makkah" ? makkahLeg : madinahLeg
+          return stayLegSchema.parse({
+            ...(tpl ?? leadLeg),
+            leg: idx + 1,
+            city: leadLeg.city,
+            nights: leadLeg.nights,
+            checkInDate: leadLeg.checkInDate ?? null,
+            checkOutDate: leadLeg.checkOutDate ?? null,
+          })
         })
-      )
+      if (remapped.length > 0) return remapped
     }
-    if (legs.length > 0) return legs
+
+    if (makkahLeg) legs.push(makkahLeg)
+    if (madinahLeg) legs.push(madinahLeg)
+    if (legs.length > 0) return orderPair(legs)
   }
 
   if (input.matchedMultiOption) {
     const mo = input.matchedMultiOption
+    if (mo.stays && mo.stays.length > 0) {
+      return [...mo.stays]
+        .sort((a, b) => a.leg - b.leg)
+        .map((leg, idx) =>
+          stayLegSchema.parse({
+            ...leg,
+            leg: idx + 1,
+          })
+        )
+    }
+    const moMakkahNights =
+      typeof mo.makkahNights === "number" && mo.makkahNights > 0
+        ? mo.makkahNights
+        : input.defaultMakkahNights
+    const moMadinahNights =
+      typeof mo.madinahNights === "number" && mo.madinahNights > 0
+        ? mo.madinahNights
+        : input.defaultMadinahNights
     if (mo.makkahHotelName.trim()) {
       legs.push(
         stayLegSchema.parse({
@@ -445,8 +726,8 @@ export function buildStayLegsFromGroupPackage(
           stars: null,
           distanceMeters: null,
           isShuttle: Boolean(mo.makkahShuttle),
-          orSimilar: Boolean(input.fallbackMakkahOrSimilar),
-          nights: Math.max(0, Math.round(input.defaultMakkahNights)),
+          orSimilar: Boolean(mo.makkahOrSimilar ?? input.fallbackMakkahOrSimilar),
+          nights: Math.max(0, Math.round(moMakkahNights)),
         })
       )
     }
@@ -460,15 +741,16 @@ export function buildStayLegsFromGroupPackage(
           stars: null,
           distanceMeters: null,
           isShuttle: Boolean(mo.madinahShuttle),
-          orSimilar: Boolean(input.fallbackMadinahOrSimilar),
-          nights: Math.max(0, Math.round(input.defaultMadinahNights)),
+          orSimilar: Boolean(
+            mo.madinahOrSimilar ?? input.fallbackMadinahOrSimilar
+          ),
+          nights: Math.max(0, Math.round(moMadinahNights)),
         })
       )
     }
-    if (legs.length > 0) return legs
+    if (legs.length > 0) return orderPair(legs)
   }
 
-  const parsedPackageLegs = parseStayLegsJsonb(input.packageStayLegs)
   if (parsedPackageLegs.length > 0) {
     return [...parsedPackageLegs]
       .sort((a, b) => a.leg - b.leg)
@@ -530,7 +812,7 @@ export function buildStayLegsFromGroupPackage(
       })
     )
   }
-  return legs
+  return orderPair(legs)
 }
 
 function tierRank(tier: InquirySnapshotBackupVendor["supplierTier"]): number {
@@ -570,22 +852,30 @@ export function sortAndCapBackupVendors(
 
 export function buildGroupPackageInquirySnapshot(input: {
   capturedAtIso?: string
+  packageMode?: "with_flight" | "land_only" | null
+  citySequence?: CitySequence | null
   vendor?: InquirySnapshotVendor | null
   flight?: InquirySnapshotFlight | null
+  landOnly?: InquirySnapshotLandOnly | null
   hotels?: InquirySnapshotHotels | null
   pricing: InquirySnapshotPricing
   backupVendors?: ReadonlyArray<InquirySnapshotBackupVendor>
+  swapHistory?: ReadonlyArray<InquirySnapshotSwapEvent>
 }): InquirySnapshot {
   return inquirySnapshotSchema.parse({
     schemaVersion: 1,
     capturedAtIso: input.capturedAtIso ?? new Date().toISOString(),
     bookingKind: "group_package",
+    packageMode: input.packageMode ?? null,
+    citySequence: input.citySequence ?? null,
     vendor: input.vendor ?? null,
     flight: input.flight ?? null,
+    landOnly: input.landOnly ?? null,
     hotels: input.hotels ?? null,
     pricing: input.pricing,
     backupVendors: sortAndCapBackupVendors(input.backupVendors ?? []),
-    swapHistory: [],
+    swapHistory: [...(input.swapHistory ?? [])],
+    voucherOverride: null,
   })
 }
 
@@ -595,20 +885,25 @@ export function buildGroupTicketInquirySnapshot(input: {
   flight?: InquirySnapshotFlight | null
   pricing: InquirySnapshotPricing
   backupVendors?: ReadonlyArray<InquirySnapshotBackupVendor>
+  swapHistory?: ReadonlyArray<InquirySnapshotSwapEvent>
 }): InquirySnapshot {
   return inquirySnapshotSchema.parse({
     schemaVersion: 1,
     capturedAtIso: input.capturedAtIso ?? new Date().toISOString(),
     bookingKind: "group_ticket",
+    packageMode: null,
+    citySequence: null,
     vendor: input.vendor ?? null,
     flight: input.flight ?? null,
+    landOnly: null,
     hotels: null,
     pricing: {
       ...input.pricing,
       selectedRoomType: null,
     },
     backupVendors: sortAndCapBackupVendors(input.backupVendors ?? []),
-    swapHistory: [],
+    swapHistory: [...(input.swapHistory ?? [])],
+    voucherOverride: null,
   })
 }
 
@@ -677,25 +972,32 @@ export function sanitizeInquirySnapshotForRole(
     schemaVersion: validated.schemaVersion,
     capturedAtIso: validated.capturedAtIso,
     bookingKind: validated.bookingKind,
+    packageMode: validated.packageMode ?? null,
+    citySequence: validated.citySequence ?? null,
     vendor: null,
     flight: sanitizedFlight,
+    landOnly: validated.landOnly ? { ...validated.landOnly } : null,
     hotels: validated.hotels ? { ...validated.hotels } : null,
     pricing: {
       selectedRoomType: validated.pricing.selectedRoomType ?? null,
       pax: { ...validated.pricing.pax },
       unitRetailPkr: validated.pricing.unitRetailPkr ?? null,
       unitNetPkr: null,
+      childRetailPkr: validated.pricing.childRetailPkr ?? null,
+      childNetPkr: null,
       cwbRetailPkr: validated.pricing.cwbRetailPkr ?? null,
       cwbNetPkr: null,
       infantRetailPkr: validated.pricing.infantRetailPkr ?? null,
       infantNetPkr: null,
       totalRetailPkr: validated.pricing.totalRetailPkr,
       totalNetPkr: null,
+      pricingBreakdown: null,
     },
     backupVendors: [],
     swapHistory: validated.swapHistory.map((ev) =>
       sanitizeSwapEventForNonSuperAdmin(ev, role)
     ),
+    voucherOverride: role === "public" ? null : (validated.voucherOverride ?? null),
   }
 }
 
@@ -806,9 +1108,9 @@ export async function captureGroupPackageSnapshotTx(
     fallbackReturnFlightNumber?: string | null
     fallbackDepartureDate?: string | null
     fallbackReturnDate?: string | null
-    includesVisa: boolean
-    includesTransport: boolean
-    includesZiyarat: boolean
+    includesVisa?: boolean
+    includesTransport?: boolean
+    includesZiyarat?: boolean
     roomType: "sharing" | "quint" | "quad" | "triple" | "double"
     pax: {
       adults: number
@@ -826,6 +1128,9 @@ export async function captureGroupPackageSnapshotTx(
       totalRetailPkr: number
       totalNetPkr: number | null
     }
+    landOnly?: InquirySnapshotLandOnly | null
+    preferredCitySequence?: CitySequence | null
+    existingSwapHistory?: ReadonlyArray<InquirySnapshotSwapEvent>
     todayPktIso: string
     now?: Date
   }
@@ -834,35 +1139,58 @@ export async function captureGroupPackageSnapshotTx(
   const packageId = packageRow.id
   const supplierId = input.supplierId ?? packageRow.supplierId ?? null
   const departureId = departureRow?.id ?? null
+  const isLandOnly = packageRow.packageMode === "land_only"
 
-  const rawSyncRows = await tx
+  const syncSelectQuery = tx
     .select({
       vendorExternalRef: schema.vendorSyncItems.vendorExternalRef,
       upstreamSource: schema.vendorSyncItems.upstreamSource,
+      status: schema.vendorSyncItems.status,
       publishedPackageId: schema.vendorSyncItems.publishedPackageId,
       publishedDepartureId: schema.vendorSyncItems.publishedDepartureId,
+      lastSyncedAt: schema.vendorSyncItems.lastSyncedAt,
       payloadJson: schema.vendorSyncItems.payloadJson,
     })
     .from(schema.vendorSyncItems)
     .where(
       and(
         eq(schema.vendorSyncItems.publishedPackageId, packageId),
-        eq(schema.vendorSyncItems.itemKind, "umrah_package")
+        eq(schema.vendorSyncItems.itemKind, "umrah_package"),
+        inArray(schema.vendorSyncItems.status, ["published", "staged"])
       )
     )
-    .limit(25)
+  const rawSyncRows = await (typeof (
+    syncSelectQuery as { orderBy?: unknown }
+  ).orderBy === "function"
+    ? syncSelectQuery
+        .orderBy(
+          desc(schema.vendorSyncItems.lastSyncedAt),
+          desc(schema.vendorSyncItems.updatedAt)
+        )
+        .limit(25)
+    : syncSelectQuery.limit(25))
 
   const filteredSyncRows = rawSyncRows
     .filter(
       (r) =>
         r &&
         typeof r.vendorExternalRef === "string" &&
-        r.publishedPackageId === packageId
+        r.publishedPackageId === packageId &&
+        (r.status === undefined ||
+          r.status === null ||
+          r.status === "published" ||
+          r.status === "staged")
     )
     .sort((a, b) => {
+      const aPub = a.status === "published" ? 0 : 1
+      const bPub = b.status === "published" ? 0 : 1
+      if (aPub !== bPub) return aPub - bPub
       const aDep = departureId && a.publishedDepartureId === departureId ? 0 : 1
       const bDep = departureId && b.publishedDepartureId === departureId ? 0 : 1
-      return aDep - bDep
+      if (aDep !== bDep) return aDep - bDep
+      const aTs = a.lastSyncedAt ? new Date(a.lastSyncedAt).getTime() : 0
+      const bTs = b.lastSyncedAt ? new Date(b.lastSyncedAt).getTime() : 0
+      return bTs - aTs
     })
 
   const matchedSync = matchVendorOptionFromSyncRows({
@@ -881,9 +1209,15 @@ export async function captureGroupPackageSnapshotTx(
             vendorAdapter: schema.suppliers.vendorAdapter,
             supplierTier: schema.suppliers.supplierTier,
             defaultPriceBasis: schema.suppliers.defaultPriceBasis,
+            supportsCommissionDeduction:
+              schema.suppliers.supportsCommissionDeduction,
             commissionDeductionPkr: schema.suppliers.commissionDeductionPkr,
             umrahMarkupMode: schema.suppliers.umrahMarkupMode,
             umrahMarkupValue: schema.suppliers.umrahMarkupValue,
+            seatFulfillmentMode: schema.suppliers.seatFulfillmentMode,
+            bankSettlementReady: schema.suppliers.bankSettlementReady,
+            holdPolicySummary: schema.suppliers.holdPolicySummary,
+            requiresPortal2fa: schema.suppliers.requiresPortal2fa,
           })
           .from(schema.suppliers)
           .where(eq(schema.suppliers.id, supplierId))
@@ -1110,12 +1444,17 @@ export async function captureGroupPackageSnapshotTx(
     64
   )
 
+  const explicitDepArrival = safeSlice(departureRow?.arrivalAirportCode, 8)
+    ?.toUpperCase() ?? null
+
   const stays = buildStayLegsFromGroupPackage({
     optionStayLegs: matchedSync?.optionStayLegs ?? null,
     packageStayLegs: packageRow.stayLegsJson,
     matchedOption: matchedSync?.matchedOption ?? null,
     optionOrSimilar: matchedSync?.optionOrSimilar ?? false,
     matchedMultiOption,
+    preferredArrivalAirportCode: explicitDepArrival,
+    citySequence: input.preferredCitySequence ?? null,
     fallbackMakkahName:
       input.fallbackMakkahHotelName ??
       packageRow.makkahHotelNameSnapshot ??
@@ -1157,6 +1496,27 @@ export async function captureGroupPackageSnapshotTx(
     matchedSync?.roomOccupancyRule ??
     getRoomMultipleFromRules(packageRow.roomOccupancyRulesJson, input.roomType)
 
+  const resolvedPriceBasis =
+    packageRow.priceBasis ?? supplierRow?.defaultPriceBasis ?? null
+
+  const fulfillmentPolicy: InquirySnapshotFulfillmentPolicy | null = supplierRow
+    ? {
+        seatFulfillmentMode:
+          supplierRow.seatFulfillmentMode ?? "held_allotment",
+        bankSettlementReady: supplierRow.bankSettlementReady !== false,
+        holdPolicySummary: safeSlice(supplierRow.holdPolicySummary, 500),
+        requiresPortal2fa: supplierRow.requiresPortal2fa === true,
+      }
+    : null
+
+  const resolvedUpstreamRefs =
+    matchedSync?.upstreamRefs ??
+    extractUpstreamRefs(null, {
+      vendorExternalRef: vendorExternalRefSnapshot,
+      rawOptionRef: rawOptionRefSnapshot,
+      upstreamSource: upstreamSourceSnapshot,
+    })
+
   const vendor: InquirySnapshotVendor | null =
     supplierRow ||
     vendorExternalRefSnapshot ||
@@ -1171,8 +1531,7 @@ export async function captureGroupPackageSnapshotTx(
           rawOptionRef: rawOptionRefSnapshot,
           optionCode: safeSlice(input.optionCode, 160),
           upstreamSource: upstreamSourceSnapshot,
-          priceBasis:
-            packageRow.priceBasis ?? supplierRow?.defaultPriceBasis ?? null,
+          priceBasis: resolvedPriceBasis,
           commissionDeductionPkr:
             typeof supplierRow?.commissionDeductionPkr === "number"
               ? supplierRow.commissionDeductionPkr
@@ -1186,6 +1545,8 @@ export async function captureGroupPackageSnapshotTx(
                 ? supplierRow.umrahMarkupValue
                 : null,
           portalMeta: matchedSync?.portalMeta,
+          upstreamRefs: resolvedUpstreamRefs,
+          fulfillmentPolicy,
         }
       : null
 
@@ -1197,69 +1558,149 @@ export async function captureGroupPackageSnapshotTx(
         ? Math.max(0, departureRow.totalSeats - departureRow.bookedSeats)
         : null
 
-  const flight: InquirySnapshotFlight = {
-    canonicalFlightKey,
-    batchCode: safeSlice(
-      departureRow?.batchCode ?? input.fallbackBatchCode ?? null,
-      64
-    ),
-    gatewayCode: depCityRow?.airportCode ?? null,
-    arrivalAirportCode: safeSlice(departureRow?.arrivalAirportCode, 8) ?? "JED",
-    airlineIata: airlineRow?.iataCode ?? null,
-    airlineName: airlineRow?.name ?? null,
-    outboundFlightNumber: safeSlice(
-      departureRow?.outboundFlightNumber ??
-        input.fallbackOutboundFlightNumber ??
-        null,
-      64
-    ),
-    outboundDate: safeSlice(
-      departureRow?.departureDate ?? input.fallbackDepartureDate ?? null,
-      32
-    ),
-    outboundTime: safeSlice(departureRow?.outboundTime, 16),
-    outboundArrivalTime: safeSlice(departureRow?.outboundArrivalTime, 16),
-    outboundArrivesNextDay: Boolean(departureRow?.outboundArrivesNextDay),
-    returnFlightNumber: safeSlice(
-      departureRow?.returnFlightNumber ??
-        input.fallbackReturnFlightNumber ??
-        null,
-      64
-    ),
-    returnDate: safeSlice(
-      departureRow?.returnDate ?? input.fallbackReturnDate ?? null,
-      32
-    ),
-    returnTime: safeSlice(departureRow?.returnTime, 16),
-    returnArrivalTime: safeSlice(departureRow?.returnArrivalTime, 16),
-    returnArrivesNextDay: Boolean(departureRow?.returnArrivesNextDay),
-    baggageAllowance: safeSlice(departureRow?.baggageAllowance, 200),
-    outboundBaggageKg:
-      typeof departureRow?.outboundBaggageKg === "number"
-        ? departureRow.outboundBaggageKg
-        : null,
-    returnBaggageKg:
-      typeof departureRow?.returnBaggageKg === "number"
-        ? departureRow.returnBaggageKg
-        : null,
-    mealIncluded:
-      matchedSync?.inFlightMealIncluded ??
-      (typeof packageRow.inFlightMealIncluded === "boolean"
-        ? packageRow.inFlightMealIncluded
-        : null),
-    seatsRemainingAtInquiry,
-  }
+  const derivedCitySequence =
+    input.preferredCitySequence ??
+    inferCitySequenceFromStays(stays, explicitDepArrival)
+
+  const resolvedArrivalAirportCode =
+    explicitDepArrival ??
+    (derivedCitySequence?.startsWith("madinah") ? "MED" : "JED")
+
+  const parsedDepSegments = parseFlightSegmentsJsonb(departureRow?.segmentsJson)
+  const depStopsCount =
+    typeof departureRow?.stopsCount === "number" && departureRow.stopsCount > 0
+      ? Math.floor(departureRow.stopsCount)
+      : parsedDepSegments && parsedDepSegments.outbound.length > 1
+        ? parsedDepSegments.outbound.length - 1
+        : 0
+  const depViaAirportCode =
+    safeSlice(departureRow?.viaAirportCode, 8)?.toUpperCase() ??
+    (depStopsCount > 0 &&
+    parsedDepSegments &&
+    parsedDepSegments.outbound.length > 1
+      ? parsedDepSegments.outbound[0]!.destinationCode
+      : null)
+  const depIsDirect =
+    typeof departureRow?.isDirect === "boolean"
+      ? departureRow.isDirect && depStopsCount === 0
+      : depStopsCount === 0
+
+  const flight: InquirySnapshotFlight | null = isLandOnly
+    ? null
+    : {
+        canonicalFlightKey,
+        batchCode: safeSlice(
+          departureRow?.batchCode ?? input.fallbackBatchCode ?? null,
+          64
+        ),
+        gatewayCode: depCityRow?.airportCode ?? null,
+        arrivalAirportCode: resolvedArrivalAirportCode,
+        sector: buildHonestFlightSector({
+          gatewayCode: depCityRow?.airportCode ?? null,
+          arrivalAirportCode: resolvedArrivalAirportCode,
+          viaAirportCode: depViaAirportCode,
+          stopsCount: depStopsCount,
+          isRoundTrip: true,
+          segments: parsedDepSegments,
+        }),
+        isRoundTrip: true,
+        isDirect: depIsDirect,
+        stopsCount: depStopsCount,
+        viaAirportCode: depViaAirportCode,
+        segments: parsedDepSegments,
+        airlineIata: airlineRow?.iataCode ?? null,
+        airlineName: airlineRow?.name ?? null,
+        outboundFlightNumber: safeSlice(
+          departureRow?.outboundFlightNumber ??
+            input.fallbackOutboundFlightNumber ??
+            null,
+          64
+        ),
+        outboundDate: safeSlice(
+          departureRow?.departureDate ?? input.fallbackDepartureDate ?? null,
+          32
+        ),
+        outboundTime: safeSlice(departureRow?.outboundTime, 16),
+        outboundArrivalTime: safeSlice(departureRow?.outboundArrivalTime, 16),
+        outboundArrivesNextDay: Boolean(departureRow?.outboundArrivesNextDay),
+        returnFlightNumber: safeSlice(
+          departureRow?.returnFlightNumber ??
+            input.fallbackReturnFlightNumber ??
+            null,
+          64
+        ),
+        returnDate: safeSlice(
+          departureRow?.returnDate ?? input.fallbackReturnDate ?? null,
+          32
+        ),
+        returnTime: safeSlice(departureRow?.returnTime, 16),
+        returnArrivalTime: safeSlice(departureRow?.returnArrivalTime, 16),
+        returnArrivesNextDay: Boolean(departureRow?.returnArrivesNextDay),
+        baggageAllowance: safeSlice(departureRow?.baggageAllowance, 200),
+        outboundBaggageKg:
+          typeof departureRow?.outboundBaggageKg === "number"
+            ? departureRow.outboundBaggageKg
+            : null,
+        returnBaggageKg:
+          typeof departureRow?.returnBaggageKg === "number"
+            ? departureRow.returnBaggageKg
+            : null,
+        mealIncluded:
+          matchedSync?.inFlightMealIncluded ??
+          (typeof packageRow.inFlightMealIncluded === "boolean"
+            ? packageRow.inFlightMealIncluded
+            : null),
+        seatsRemainingAtInquiry,
+      }
+
+  const landOnlyInfo: InquirySnapshotLandOnly | null = isLandOnly
+    ? {
+        preferredArrivalDate:
+          input.landOnly?.preferredArrivalDate ??
+          safeSlice(input.fallbackDepartureDate, 32),
+        calculatedDepartureDate:
+          input.landOnly?.calculatedDepartureDate ??
+          safeSlice(input.fallbackReturnDate, 32),
+        ownFlightDetails: safeSlice(input.landOnly?.ownFlightDetails, 300),
+      }
+    : null
+
+  const normalizedTotalNetPkr =
+    typeof input.pricing.totalNetPkr === "number" &&
+    input.pricing.totalNetPkr >= 0
+      ? Math.round(input.pricing.totalNetPkr)
+      : null
+
+  const pricingBreakdown = buildSnapshotPricingBreakdown({
+    priceBasis: resolvedPriceBasis,
+    supportsCommissionDeduction:
+      supplierRow?.supportsCommissionDeduction ?? false,
+    commissionDeductionPkr: supplierRow?.commissionDeductionPkr ?? 0,
+    upstreamSource: upstreamSourceSnapshot,
+    unitNetPkr: input.pricing.unitNetPkr,
+    totalNetPkr: normalizedTotalNetPkr,
+    bedPaxCount:
+      Math.max(1, Math.round(input.pax.adults)) +
+      Math.max(0, Math.round(input.pax.childrenWithBed)),
+  })
 
   const snapshot = buildGroupPackageInquirySnapshot({
     capturedAtIso: (input.now ?? new Date()).toISOString(),
+    packageMode: isLandOnly ? "land_only" : "with_flight",
+    citySequence: derivedCitySequence,
     vendor,
     flight,
+    landOnly: landOnlyInfo,
     hotels: {
       stays,
       inclusions: {
-        visa: input.includesVisa,
-        transport: input.includesTransport,
-        ziyarat: input.includesZiyarat,
+        visa: Boolean(input.includesVisa ?? packageRow.includesVisa ?? true),
+        transport: Boolean(
+          input.includesTransport ?? packageRow.includesTransport ?? true
+        ),
+        ziyarat: Boolean(
+          input.includesZiyarat ?? packageRow.includesZiyarat ?? true
+        ),
         giftedInclusions,
         hotelMealPlan,
       },
@@ -1283,13 +1724,11 @@ export async function captureGroupPackageSnapshotTx(
       infantRetailPkr: input.pricing.infantRetailPkr,
       infantNetPkr: input.pricing.infantNetPkr,
       totalRetailPkr: Math.max(0, Math.round(input.pricing.totalRetailPkr)),
-      totalNetPkr:
-        typeof input.pricing.totalNetPkr === "number" &&
-        input.pricing.totalNetPkr >= 0
-          ? Math.round(input.pricing.totalNetPkr)
-          : null,
+      totalNetPkr: normalizedTotalNetPkr,
+      pricingBreakdown,
     },
     backupVendors,
+    swapHistory: input.existingSwapHistory,
   })
 
   return {
@@ -1319,11 +1758,14 @@ export async function captureGroupTicketSnapshotTx(
     pricing: {
       unitRetailPkr: number
       unitNetPkr: number | null
+      childRetailPkr?: number | null
+      childNetPkr?: number | null
       infantRetailPkr: number
       infantNetPkr: number | null
       totalRetailPkr: number
       totalNetPkr: number | null
     }
+    existingSwapHistory?: ReadonlyArray<InquirySnapshotSwapEvent>
     todayPktIso: string
     now?: Date
   }
@@ -1331,28 +1773,53 @@ export async function captureGroupTicketSnapshotTx(
   const { ticket } = input
   const supplierId = ticket.supplierId ?? null
 
-  const syncRows = (
-    await tx
-      .select({
-        vendorExternalRef: schema.vendorSyncItems.vendorExternalRef,
-        upstreamSource: schema.vendorSyncItems.upstreamSource,
-        publishedTicketId: schema.vendorSyncItems.publishedTicketId,
-        payloadJson: schema.vendorSyncItems.payloadJson,
-      })
-      .from(schema.vendorSyncItems)
-      .where(
-        and(
-          eq(schema.vendorSyncItems.publishedTicketId, ticket.id),
-          eq(schema.vendorSyncItems.itemKind, "group_ticket")
-        )
+  const ticketSyncSelect = tx
+    .select({
+      vendorExternalRef: schema.vendorSyncItems.vendorExternalRef,
+      upstreamSource: schema.vendorSyncItems.upstreamSource,
+      status: schema.vendorSyncItems.status,
+      publishedTicketId: schema.vendorSyncItems.publishedTicketId,
+      lastSyncedAt: schema.vendorSyncItems.lastSyncedAt,
+      payloadJson: schema.vendorSyncItems.payloadJson,
+    })
+    .from(schema.vendorSyncItems)
+    .where(
+      and(
+        eq(schema.vendorSyncItems.publishedTicketId, ticket.id),
+        eq(schema.vendorSyncItems.itemKind, "group_ticket"),
+        inArray(schema.vendorSyncItems.status, ["published", "staged"])
       )
-      .limit(5)
-  ).filter(
-    (r) =>
-      r &&
-      typeof r.vendorExternalRef === "string" &&
-      r.publishedTicketId === ticket.id
-  )
+    )
+  const rawTicketSyncRows = await (typeof (
+    ticketSyncSelect as { orderBy?: unknown }
+  ).orderBy === "function"
+    ? ticketSyncSelect
+        .orderBy(
+          desc(schema.vendorSyncItems.lastSyncedAt),
+          desc(schema.vendorSyncItems.updatedAt)
+        )
+        .limit(5)
+    : ticketSyncSelect.limit(5))
+
+  const syncRows = rawTicketSyncRows
+    .filter(
+      (r) =>
+        r &&
+        typeof r.vendorExternalRef === "string" &&
+        r.publishedTicketId === ticket.id &&
+        (r.status === undefined ||
+          r.status === null ||
+          r.status === "published" ||
+          r.status === "staged")
+    )
+    .sort((a, b) => {
+      const aPub = a.status === "published" ? 0 : 1
+      const bPub = b.status === "published" ? 0 : 1
+      if (aPub !== bPub) return aPub - bPub
+      const aTs = a.lastSyncedAt ? new Date(a.lastSyncedAt).getTime() : 0
+      const bTs = b.lastSyncedAt ? new Date(b.lastSyncedAt).getTime() : 0
+      return bTs - aTs
+    })
   const syncRow = syncRows[0] ?? null
 
   const supplierRow = supplierId
@@ -1364,9 +1831,15 @@ export async function captureGroupTicketSnapshotTx(
             vendorAdapter: schema.suppliers.vendorAdapter,
             supplierTier: schema.suppliers.supplierTier,
             defaultPriceBasis: schema.suppliers.defaultPriceBasis,
+            supportsCommissionDeduction:
+              schema.suppliers.supportsCommissionDeduction,
             commissionDeductionPkr: schema.suppliers.commissionDeductionPkr,
             ticketMarkupMode: schema.suppliers.ticketMarkupMode,
             ticketMarkupValue: schema.suppliers.ticketMarkupValue,
+            seatFulfillmentMode: schema.suppliers.seatFulfillmentMode,
+            bankSettlementReady: schema.suppliers.bankSettlementReady,
+            holdPolicySummary: schema.suppliers.holdPolicySummary,
+            requiresPortal2fa: schema.suppliers.requiresPortal2fa,
           })
           .from(schema.suppliers)
           .where(eq(schema.suppliers.id, supplierId))
@@ -1489,6 +1962,17 @@ export async function captureGroupTicketSnapshotTx(
     64
   )
 
+  const ticketFulfillmentPolicy: InquirySnapshotFulfillmentPolicy | null =
+    supplierRow
+      ? {
+          seatFulfillmentMode:
+            supplierRow.seatFulfillmentMode ?? "held_allotment",
+          bankSettlementReady: supplierRow.bankSettlementReady !== false,
+          holdPolicySummary: safeSlice(supplierRow.holdPolicySummary, 500),
+          requiresPortal2fa: supplierRow.requiresPortal2fa === true,
+        }
+      : null
+
   const vendor: InquirySnapshotVendor | null =
     supplierRow ||
     vendorExternalRefSnapshot ||
@@ -1518,14 +2002,59 @@ export async function captureGroupTicketSnapshotTx(
           portalMeta: syncRow
             ? extractSafePortalMeta(syncRow.payloadJson)
             : undefined,
+          upstreamRefs: extractUpstreamRefs(syncRow?.payloadJson, {
+            vendorExternalRef: vendorExternalRefSnapshot,
+            rawOptionRef: rawOptionRefSnapshot,
+            upstreamSource: upstreamSourceSnapshot,
+          }),
+          fulfillmentPolicy: ticketFulfillmentPolicy,
         }
       : null
+
+  const parsedTicketSegments = parseFlightSegmentsJsonb(ticket.segmentsJson)
+  const ticketStopsCount =
+    typeof ticket.stopsCount === "number" && ticket.stopsCount > 0
+      ? Math.floor(ticket.stopsCount)
+      : parsedTicketSegments && parsedTicketSegments.outbound.length > 1
+        ? parsedTicketSegments.outbound.length - 1
+        : 0
+  const ticketViaCode =
+    safeSlice(ticket.viaAirportCode, 8)?.toUpperCase() ??
+    (ticketStopsCount > 0 &&
+    parsedTicketSegments &&
+    parsedTicketSegments.outbound.length > 1
+      ? parsedTicketSegments.outbound[0]!.destinationCode
+      : null)
+  const ticketIsDirect =
+    typeof ticket.isDirect === "boolean"
+      ? ticket.isDirect && ticketStopsCount === 0
+      : ticketStopsCount === 0
+  const ticketIsRoundTrip =
+    typeof ticket.isRoundTrip === "boolean"
+      ? ticket.isRoundTrip
+      : Boolean(ticket.returnDate || ticket.returnFlightNumber)
 
   const flight: InquirySnapshotFlight = {
     canonicalFlightKey: canonicalTicketKey,
     batchCode: safeSlice(ticket.ticketCode, 64),
     gatewayCode: safeSlice(ticket.originCode, 8),
     arrivalAirportCode: safeSlice(ticket.destinationCode, 8),
+    sector: buildHonestFlightSector({
+      explicitSector: ticket.sector,
+      gatewayCode: ticket.originCode,
+      arrivalAirportCode: ticket.destinationCode,
+      viaAirportCode: ticketViaCode,
+      stopsCount: ticketStopsCount,
+      isRoundTrip: ticketIsRoundTrip,
+      segments: parsedTicketSegments,
+    }),
+    isRoundTrip: ticketIsRoundTrip,
+    isDirect: ticketIsDirect,
+    stopsCount: ticketStopsCount,
+    viaAirportCode: ticketViaCode,
+    segments: parsedTicketSegments,
+    allowsChildren: ticket.allowsChildren !== false,
+    allowsInfants: ticket.allowsInfants !== false,
     airlineIata: airlineRow?.iataCode ?? null,
     airlineName:
       airlineRow?.name ?? safeSlice(ticket.airlineNameSnapshot, 120),
@@ -1552,6 +2081,27 @@ export async function captureGroupTicketSnapshotTx(
         : Math.max(0, ticket.totalSeats - ticket.bookedSeats),
   }
 
+  const resolvedChildRetailPkr =
+    typeof input.pricing.childRetailPkr === "number" &&
+    input.pricing.childRetailPkr > 0
+      ? Math.round(input.pricing.childRetailPkr)
+      : typeof ticket.childPricePkr === "number" && ticket.childPricePkr > 0
+        ? Math.round(ticket.childPricePkr)
+        : input.pricing.unitRetailPkr
+  const resolvedChildNetPkr =
+    typeof input.pricing.childNetPkr === "number" &&
+    input.pricing.childNetPkr > 0
+      ? Math.round(input.pricing.childNetPkr)
+      : typeof ticket.netChildPkr === "number" && ticket.netChildPkr > 0
+        ? Math.round(ticket.netChildPkr)
+        : input.pricing.unitNetPkr
+
+  const normalizedTicketTotalNet =
+    typeof input.pricing.totalNetPkr === "number" &&
+    input.pricing.totalNetPkr >= 0
+      ? Math.round(input.pricing.totalNetPkr)
+      : null
+
   const snapshot = buildGroupTicketInquirySnapshot({
     capturedAtIso: (input.now ?? new Date()).toISOString(),
     vendor,
@@ -1560,24 +2110,35 @@ export async function captureGroupTicketSnapshotTx(
       selectedRoomType: null,
       pax: {
         adults: Math.max(1, Math.round(input.pax.adults)),
-        childrenWithBed: Math.max(0, Math.round(input.pax.children)),
+        children: Math.max(0, Math.round(input.pax.children)),
+        childrenWithBed: 0,
         childrenWithoutBed: 0,
         infants: Math.max(0, Math.round(input.pax.infants)),
       },
       unitRetailPkr: input.pricing.unitRetailPkr,
       unitNetPkr: input.pricing.unitNetPkr,
+      childRetailPkr: resolvedChildRetailPkr,
+      childNetPkr: resolvedChildNetPkr,
       cwbRetailPkr: null,
       cwbNetPkr: null,
       infantRetailPkr: input.pricing.infantRetailPkr,
       infantNetPkr: input.pricing.infantNetPkr,
       totalRetailPkr: Math.max(0, Math.round(input.pricing.totalRetailPkr)),
-      totalNetPkr:
-        typeof input.pricing.totalNetPkr === "number" &&
-        input.pricing.totalNetPkr >= 0
-          ? Math.round(input.pricing.totalNetPkr)
-          : null,
+      totalNetPkr: normalizedTicketTotalNet,
+      pricingBreakdown: buildSnapshotPricingBreakdown({
+        priceBasis: supplierRow?.defaultPriceBasis ?? null,
+        supportsCommissionDeduction: false,
+        commissionDeductionPkr: 0,
+        upstreamSource: upstreamSourceSnapshot,
+        unitNetPkr: input.pricing.unitNetPkr,
+        totalNetPkr: normalizedTicketTotalNet,
+        bedPaxCount:
+          Math.max(1, Math.round(input.pax.adults)) +
+          Math.max(0, Math.round(input.pax.children)),
+      }),
     },
     backupVendors,
+    swapHistory: input.existingSwapHistory,
   })
 
   return {

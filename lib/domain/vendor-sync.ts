@@ -4396,6 +4396,85 @@ export async function ingestVendorSyncPayloadTx(
     )
   }
 
+  // Persist MCP-emitted `payload.quarantinedItems[]` (v2.1) into `vendor_sync_items (status='quarantined')`
+  // so Studio's Quarantined Items tab surfaces upstream MCP quarantines (e.g., KPT AG-915 / pkg 953 / pkg 904).
+  if (Array.isArray(payload.quarantinedItems)) {
+    for (const rawMcpItem of payload.quarantinedItems as readonly unknown[]) {
+      if (
+        rawMcpItem === null ||
+        typeof rawMcpItem !== "object" ||
+        Array.isArray(rawMcpItem)
+      ) {
+        continue
+      }
+      const rawRecord = rawMcpItem as Record<string, unknown>
+      const rawRef =
+        typeof rawRecord.vendorExternalRef === "string"
+          ? rawRecord.vendorExternalRef.trim().slice(0, 160)
+          : ""
+      if (!rawRef) continue
+
+      const rawKind =
+        typeof rawRecord.itemKind === "string"
+          ? rawRecord.itemKind.trim()
+          : ""
+      // PostgreSQL `vendor_sync_kind` enum supports `umrah_package` | `group_ticket`.
+      // Map MCP `catalog_rate` safely to `umrah_package` while preserving `mcpItemKind` + prefix in reason/payloadJson.
+      const dbItemKind: "umrah_package" | "group_ticket" =
+        rawKind === "group_ticket" ? "group_ticket" : "umrah_package"
+
+      const rawReason =
+        typeof rawRecord.reason === "string" ? rawRecord.reason.trim() : ""
+      const rawDetail =
+        typeof rawRecord.detail === "string" ? rawRecord.detail.trim() : ""
+      const combinedReason =
+        rawReason && rawDetail && rawDetail !== rawReason
+          ? `${rawReason}: ${rawDetail}`
+          : rawReason || rawDetail || "Quarantined upstream by vendor MCP."
+      const reasonWithKindPrefix =
+        rawKind === "catalog_rate" && !/^\[catalog_rate\]/i.test(combinedReason)
+          ? `[catalog_rate] ${combinedReason}`
+          : combinedReason
+
+      const rawTitle =
+        typeof rawRecord.title === "string" && rawRecord.title.trim()
+          ? scrubSensitiveFreeText(rawRecord.title.trim()).slice(0, 200)
+          : undefined
+      const rawUpstreamSource =
+        typeof rawRecord.upstreamSource === "string" &&
+        rawRecord.upstreamSource.trim()
+          ? rawRecord.upstreamSource.trim().slice(0, 64)
+          : undefined
+      const rawFlightGroupKey =
+        typeof rawRecord.flightGroupKey === "string" &&
+        rawRecord.flightGroupKey.trim()
+          ? rawRecord.flightGroupKey.trim().slice(0, 160)
+          : undefined
+
+      const qEntry = buildQuarantinedSyncItemEntry(
+        dbItemKind,
+        {
+          vendorExternalRef: rawRef,
+          ...(rawFlightGroupKey ? { flightGroupKey: rawFlightGroupKey } : {}),
+          ...(rawUpstreamSource ? { upstreamSource: rawUpstreamSource } : {}),
+          ...(rawTitle ? { title: rawTitle } : {}),
+          source: "vendor_mcp",
+          mcpItemKind:
+            rawKind === "catalog_rate" ? "catalog_rate" : dbItemKind,
+          ...(rawDetail
+            ? { quarantineDetail: sanitizeQuarantineReason(rawDetail) }
+            : {}),
+        },
+        reasonWithKindPrefix,
+        nowIso
+      )
+      const mapKey = `${qEntry.itemKind}::${qEntry.vendorExternalRef}`
+      if (!quarantinedItemsMap.has(mapKey)) {
+        quarantinedItemsMap.set(mapKey, qEntry)
+      }
+    }
+  }
+
   const dedupedPackagesMap = new Map<string, AlRamlahVendorSyncPackageV2>()
   for (const rawPkg of payload.packages as readonly unknown[]) {
     let candidatePkg: AlRamlahVendorSyncPackageV2 | null = null
@@ -6796,13 +6875,18 @@ export async function ingestVendorSyncPayloadTx(
   await bulkUpsertVendorSyncItemsTx(tx, syncRowsToUpsert)
 
   let closedMissingPackages = 0
+  let liveClosedMissingPackages = 0
   let closedMissingDepartures = 0
   let closedMissingTickets = 0
+  let liveClosedMissingTickets = 0
 
   // Independent per-vertical reconciliation (`Spec 0068`, `AC-4`):
   // - Never allows a 0-item wipe unless `explicitEmptyPackageScope` / `explicitEmptyTicketScope` is asserted.
+  // - Reconciles missing `vendor_sync_items` (`removed_upstream`) even when per-kind auto-publish is disabled
+  //   (e.g., SkyPass `autoPublishPackages === false`), while ONLY mutating live `group_packages`/`group_departures`
+  //   or `group_tickets` when the corresponding `effectiveAutoPublish*` flag is `true`.
   // - Bulk-updates departures, packages, and tickets via `UPDATE ... FROM (VALUES ...)`.
-  if (anyAutoPublish && payload.reconciliation) {
+  if (payload.reconciliation) {
     const rec = payload.reconciliation
     const reconcileWithFlight = rec.reconcileWithFlight !== false
     const reconcileLandOnly = rec.reconcileLandOnly !== false
@@ -6833,7 +6917,6 @@ export async function ingestVendorSyncPayloadTx(
 
     const activePackageRefs = rec.activePackageRefs
     if (
-      effectiveAutoPublishPackages &&
       Array.isArray(activePackageRefs) &&
       (activePackageRefs.length > 0 || explicitEmptyPackageScope) &&
       (reconcileWithFlight || reconcileLandOnly)
@@ -6911,151 +6994,203 @@ export async function ingestVendorSyncPayloadTx(
         }
       }
 
-      const depsMap = new Map<
-        string,
-        Array<typeof schema.groupDepartures.$inferSelect>
-      >()
-      for (const dep of existingDepartures) {
-        const list = depsMap.get(dep.packageId) ?? []
-        list.push(dep)
-        depsMap.set(dep.packageId, list)
-      }
-
       const closedPackageIds = new Set<string>()
-      const recDepClosures: Array<{
-        id: string
-        status: "sold_out" | "closed"
-        closedReason: InventoryClosedReason | null
-        totalSeats: number
-      }> = []
-      const recPkgDeactivations: string[] = []
 
-      for (const gp of existingGroupPackages) {
-        if (gp.supplierId !== supplier.id || !gp.vendorExternalRef) continue
-        if (gp.packageMode === "with_flight" && !reconcileWithFlight) continue
-        if (gp.packageMode === "land_only" && !reconcileLandOnly) continue
-
-        const primaryStillActive =
-          activePkgRefSet.has(gp.vendorExternalRef) ||
-          activeChildOptionRefsFromParents.has(gp.vendorExternalRef)
-        const anyMultiStillActive = (gp.multiHotelOptions ?? []).some((opt) =>
-          opt.vendorExternalRef
-            ? activePkgRefSet.has(opt.vendorExternalRef) ||
-              activeChildOptionRefsFromParents.has(opt.vendorExternalRef)
-            : false
-        )
-        const linkedSyncStillActive = activePublishedPackageIds.has(gp.id)
-
-        if (
-          primaryStillActive ||
-          anyMultiStillActive ||
-          linkedSyncStillActive
-        ) {
-          continue
+      if (effectiveAutoPublishPackages) {
+        const depsMap = new Map<
+          string,
+          Array<typeof schema.groupDepartures.$inferSelect>
+        >()
+        for (const dep of existingDepartures) {
+          const list = depsMap.get(dep.packageId) ?? []
+          list.push(dep)
+          depsMap.set(dep.packageId, list)
         }
 
-        const depsForGp = depsMap.get(gp.id) ?? []
-        for (const dep of depsForGp) {
-          if (dep.status !== "open" && dep.status !== "filling_fast") continue
-          const nextStatus: "sold_out" | "closed" =
-            dep.bookedSeats > 0 ? "sold_out" : "closed"
-          const nextTotalSeats = Math.max(dep.bookedSeats, 1)
-          const nextClosedReason: InventoryClosedReason | null =
-            dep.bookedSeats > 0 ? null : "vendor_missing"
-          recDepClosures.push({
-            id: dep.id,
-            status: nextStatus,
-            closedReason: nextClosedReason,
-            totalSeats: nextTotalSeats,
-          })
-          dep.status = nextStatus
-          dep.closedReason = nextClosedReason
-          dep.vendorReportedSeats = 0
-          dep.totalSeats = nextTotalSeats
-          closedMissingDepartures += 1
-          closedPackageIds.add(gp.id)
-        }
+        const recDepClosures: Array<{
+          id: string
+          status: "sold_out" | "closed"
+          closedReason: InventoryClosedReason | null
+          totalSeats: number
+        }> = []
+        const recPkgDeactivations: string[] = []
 
-        const hasOpenDepartureLeft = depsForGp.some(
-          (d) => d.status === "open" || d.status === "filling_fast"
-        )
-        // BUG-12: Childless with_flight packages (including curated ones) deactivate cleanly when zero open departures remain.
-        if (
-          gp.isActive &&
-          (gp.packageMode === "land_only" ||
-            (gp.packageMode === "with_flight" && !hasOpenDepartureLeft))
-        ) {
-          recPkgDeactivations.push(gp.id)
-          gp.isActive = false
-          closedPackageIds.add(gp.id)
-        }
-      }
+        for (const gp of existingGroupPackages) {
+          if (gp.supplierId !== supplier.id || !gp.vendorExternalRef) continue
+          if (gp.packageMode === "with_flight" && !reconcileWithFlight) continue
+          if (gp.packageMode === "land_only" && !reconcileLandOnly) continue
 
-      if (recDepClosures.length > 0) {
-        if (!supportsTxExecute(tx)) {
-          for (const d of recDepClosures) {
-            await tx
-              .update(schema.groupDepartures)
-              .set({
-                status: d.status,
-                closedReason: d.closedReason,
-                vendorReportedSeats: 0,
-                totalSeats: d.totalSeats,
-                updatedAt: now,
-              })
-              .where(eq(schema.groupDepartures.id, d.id))
+          const primaryStillActive =
+            activePkgRefSet.has(gp.vendorExternalRef) ||
+            activeChildOptionRefsFromParents.has(gp.vendorExternalRef)
+          const anyMultiStillActive = (gp.multiHotelOptions ?? []).some((opt) =>
+            opt.vendorExternalRef
+              ? activePkgRefSet.has(opt.vendorExternalRef) ||
+                activeChildOptionRefsFromParents.has(opt.vendorExternalRef)
+              : false
+          )
+          const linkedSyncStillActive = activePublishedPackageIds.has(gp.id)
+
+          if (
+            primaryStillActive ||
+            anyMultiStillActive ||
+            linkedSyncStillActive
+          ) {
+            continue
           }
-        } else {
+
+          const depsForGp = depsMap.get(gp.id) ?? []
+          for (const dep of depsForGp) {
+            if (dep.status !== "open" && dep.status !== "filling_fast") continue
+            const nextStatus: "sold_out" | "closed" =
+              dep.bookedSeats > 0 ? "sold_out" : "closed"
+            const nextTotalSeats = Math.max(dep.bookedSeats, 1)
+            const nextClosedReason: InventoryClosedReason | null =
+              dep.bookedSeats > 0 ? null : "vendor_missing"
+            recDepClosures.push({
+              id: dep.id,
+              status: nextStatus,
+              closedReason: nextClosedReason,
+              totalSeats: nextTotalSeats,
+            })
+            dep.status = nextStatus
+            dep.closedReason = nextClosedReason
+            dep.vendorReportedSeats = 0
+            dep.totalSeats = nextTotalSeats
+            closedMissingDepartures += 1
+            closedPackageIds.add(gp.id)
+          }
+
+          const hasOpenDepartureLeft = depsForGp.some(
+            (d) => d.status === "open" || d.status === "filling_fast"
+          )
+          // BUG-12: Childless with_flight packages (including curated ones) deactivate cleanly when zero open departures remain.
+          if (
+            gp.isActive &&
+            (gp.packageMode === "land_only" ||
+              (gp.packageMode === "with_flight" && !hasOpenDepartureLeft))
+          ) {
+            recPkgDeactivations.push(gp.id)
+            gp.isActive = false
+            closedPackageIds.add(gp.id)
+          }
+        }
+
+        if (recDepClosures.length > 0) {
+          if (!supportsTxExecute(tx)) {
+            for (const d of recDepClosures) {
+              await tx
+                .update(schema.groupDepartures)
+                .set({
+                  status: d.status,
+                  closedReason: d.closedReason,
+                  vendorReportedSeats: 0,
+                  totalSeats: d.totalSeats,
+                  updatedAt: now,
+                })
+                .where(eq(schema.groupDepartures.id, d.id))
+            }
+          } else {
+            for (const batch of chunkArray(
+              recDepClosures,
+              BULK_UPDATE_CHUNK_SIZE
+            )) {
+              const valuesSql = sql.join(
+                batch.map(
+                  (d) => sql`(
+                    ${d.id}::uuid,
+                    ${d.status}::group_departure_status,
+                    ${d.closedReason}::inventory_closed_reason,
+                    ${d.totalSeats}::integer
+                  )`
+                ),
+                sql`, `
+              )
+              await executeTxSql(
+                tx,
+                sql`
+                  UPDATE group_departures AS gd
+                  SET
+                    status = v.status,
+                    closed_reason = v.closed_reason,
+                    vendor_reported_seats = 0,
+                    total_seats = v.total_seats,
+                    updated_at = ${nowIso}::timestamptz
+                  FROM (VALUES ${valuesSql}) AS v(
+                    id, status, closed_reason, total_seats
+                  )
+                  WHERE gd.id = v.id
+                `
+              )
+            }
+          }
+        }
+
+        if (recPkgDeactivations.length > 0) {
           for (const batch of chunkArray(
-            recDepClosures,
+            recPkgDeactivations,
             BULK_UPDATE_CHUNK_SIZE
           )) {
-            const valuesSql = sql.join(
-              batch.map(
-                (d) => sql`(
-                  ${d.id}::uuid,
-                  ${d.status}::group_departure_status,
-                  ${d.closedReason}::inventory_closed_reason,
-                  ${d.totalSeats}::integer
-                )`
-              ),
-              sql`, `
-            )
-            await executeTxSql(
-              tx,
-              sql`
-                UPDATE group_departures AS gd
-                SET
-                  status = v.status,
-                  closed_reason = v.closed_reason,
-                  vendor_reported_seats = 0,
-                  total_seats = v.total_seats,
-                  updated_at = ${nowIso}::timestamptz
-                FROM (VALUES ${valuesSql}) AS v(
-                  id, status, closed_reason, total_seats
-                )
-                WHERE gd.id = v.id
-              `
-            )
+            await tx
+              .update(schema.groupPackages)
+              .set({ isActive: false, updatedAt: now })
+              .where(inArray(schema.groupPackages.id, batch))
+          }
+        }
+
+        liveClosedMissingPackages = closedPackageIds.size
+      }
+
+      // When only one package mode is being reconciled, hydrate payloadJson for unlinked
+      // candidate missing sync items so staged `land_only` rows are never misclassified as `with_flight`.
+      if (reconcileWithFlight !== reconcileLandOnly) {
+        const unlinkedMissingSyncIdsToLoad: string[] = []
+        for (const item of effectiveSyncItemsByRef.values()) {
+          if (
+            item.itemKind !== "umrah_package" ||
+            !item.id ||
+            item.status === "dismissed" ||
+            item.status === "removed_upstream" ||
+            item.status === "quarantined"
+          ) {
+            continue
+          }
+          if (
+            activePkgRefSet.has(item.vendorExternalRef) ||
+            activeChildOptionRefsFromParents.has(item.vendorExternalRef)
+          ) {
+            continue
+          }
+          if (item.publishedPackageId && packageById.has(item.publishedPackageId)) {
+            continue
+          }
+          if (!item.payloadJson) {
+            unlinkedMissingSyncIdsToLoad.push(item.id)
+          }
+        }
+        for (const idBatch of chunkArray(
+          unlinkedMissingSyncIdsToLoad,
+          BULK_UPDATE_CHUNK_SIZE
+        )) {
+          const unlinkedRows = await tx
+            .select({
+              vendorExternalRef: schema.vendorSyncItems.vendorExternalRef,
+              payloadJson: schema.vendorSyncItems.payloadJson,
+            })
+            .from(schema.vendorSyncItems)
+            .where(inArray(schema.vendorSyncItems.id, idBatch))
+          for (const ur of unlinkedRows) {
+            if (!ur.payloadJson) continue
+            const metaItem = effectiveSyncItemsByRef.get(ur.vendorExternalRef)
+            if (metaItem) {
+              metaItem.payloadJson = ur.payloadJson
+            }
           }
         }
       }
 
-      if (recPkgDeactivations.length > 0) {
-        for (const batch of chunkArray(
-          recPkgDeactivations,
-          BULK_UPDATE_CHUNK_SIZE
-        )) {
-          await tx
-            .update(schema.groupPackages)
-            .set({ isActive: false, updatedAt: now })
-            .where(inArray(schema.groupPackages.id, batch))
-        }
-      }
-
-      closedMissingPackages = closedPackageIds.size
-
       const missingSyncIds: string[] = []
+      let uncountedMissingPkgSyncCount = 0
       for (const item of effectiveSyncItemsByRef.values()) {
         if (
           item.itemKind !== "umrah_package" ||
@@ -7083,6 +7218,12 @@ export async function ingestVendorSyncPayloadTx(
           continue
         }
         missingSyncIds.push(item.id)
+        if (
+          !item.publishedPackageId ||
+          !closedPackageIds.has(item.publishedPackageId)
+        ) {
+          uncountedMissingPkgSyncCount += 1
+        }
       }
       for (const batch of chunkArray(missingSyncIds, BULK_UPDATE_CHUNK_SIZE)) {
         await tx
@@ -7090,11 +7231,13 @@ export async function ingestVendorSyncPayloadTx(
           .set({ status: "removed_upstream", updatedAt: now })
           .where(inArray(schema.vendorSyncItems.id, batch))
       }
+
+      closedMissingPackages =
+        liveClosedMissingPackages + uncountedMissingPkgSyncCount
     }
 
     const activeTicketRefs = rec.activeTicketRefs
     if (
-      effectiveAutoPublishTickets &&
       Array.isArray(activeTicketRefs) &&
       (activeTicketRefs.length > 0 || explicitEmptyTicketScope) &&
       reconcileTickets
@@ -7104,88 +7247,95 @@ export async function ingestVendorSyncPayloadTx(
         activeTktRefSet.add(t.vendorExternalRef)
       }
 
-      const recTktClosures: Array<{
-        id: string
-        status: "sold_out" | "closed"
-        closedReason: InventoryClosedReason | null
-        totalSeats: number
-        isActive: boolean
-      }> = []
+      const closedTicketIds = new Set<string>()
 
-      for (const tkt of existingTickets) {
-        if (tkt.supplierId !== supplier.id || !tkt.vendorExternalRef) continue
-        if (activeTktRefSet.has(tkt.vendorExternalRef)) continue
-        if (tkt.status !== "open" && tkt.status !== "filling_fast") continue
+      if (effectiveAutoPublishTickets) {
+        const recTktClosures: Array<{
+          id: string
+          status: "sold_out" | "closed"
+          closedReason: InventoryClosedReason | null
+          totalSeats: number
+          isActive: boolean
+        }> = []
 
-        const nextStatus: "sold_out" | "closed" =
-          tkt.bookedSeats > 0 ? "sold_out" : "closed"
-        const nextTotalSeats = Math.max(tkt.bookedSeats, 1)
-        const nextClosedReason: InventoryClosedReason | null =
-          tkt.bookedSeats > 0 ? null : "vendor_missing"
-        recTktClosures.push({
-          id: tkt.id,
-          status: nextStatus,
-          closedReason: nextClosedReason,
-          totalSeats: nextTotalSeats,
-          isActive: nextStatus === "closed" ? false : tkt.isActive,
-        })
-        closedMissingTickets += 1
-      }
+        for (const tkt of existingTickets) {
+          if (tkt.supplierId !== supplier.id || !tkt.vendorExternalRef) continue
+          if (activeTktRefSet.has(tkt.vendorExternalRef)) continue
+          if (tkt.status !== "open" && tkt.status !== "filling_fast") continue
 
-      if (recTktClosures.length > 0) {
-        if (!supportsTxExecute(tx)) {
-          for (const t of recTktClosures) {
-            await tx
-              .update(schema.groupTickets)
-              .set({
-                status: t.status,
-                closedReason: t.closedReason,
-                isActive: t.isActive,
-                vendorReportedSeats: 0,
-                totalSeats: t.totalSeats,
-                updatedAt: now,
-              })
-              .where(eq(schema.groupTickets.id, t.id))
-          }
-        } else {
-          for (const batch of chunkArray(
-            recTktClosures,
-            BULK_UPDATE_CHUNK_SIZE
-          )) {
-            const valuesSql = sql.join(
-              batch.map(
-                (t) => sql`(
-                  ${t.id}::uuid,
-                  ${t.status}::group_departure_status,
-                  ${t.closedReason}::inventory_closed_reason,
-                  ${t.totalSeats}::integer,
-                  ${t.isActive}::boolean
-                )`
-              ),
-              sql`, `
-            )
-            await executeTxSql(
-              tx,
-              sql`
-                UPDATE group_tickets AS gt
-                SET
-                  status = v.status,
-                  closed_reason = v.closed_reason,
-                  vendor_reported_seats = 0,
-                  total_seats = v.total_seats,
-                  is_active = v.is_active,
-                  updated_at = ${nowIso}::timestamptz
-                FROM (VALUES ${valuesSql}) AS v(
-                  id, status, closed_reason, total_seats, is_active
-                )
-                WHERE gt.id = v.id
-              `
-            )
+          const nextStatus: "sold_out" | "closed" =
+            tkt.bookedSeats > 0 ? "sold_out" : "closed"
+          const nextTotalSeats = Math.max(tkt.bookedSeats, 1)
+          const nextClosedReason: InventoryClosedReason | null =
+            tkt.bookedSeats > 0 ? null : "vendor_missing"
+          recTktClosures.push({
+            id: tkt.id,
+            status: nextStatus,
+            closedReason: nextClosedReason,
+            totalSeats: nextTotalSeats,
+            isActive: nextStatus === "closed" ? false : tkt.isActive,
+          })
+          closedTicketIds.add(tkt.id)
+        }
+
+        if (recTktClosures.length > 0) {
+          if (!supportsTxExecute(tx)) {
+            for (const t of recTktClosures) {
+              await tx
+                .update(schema.groupTickets)
+                .set({
+                  status: t.status,
+                  closedReason: t.closedReason,
+                  isActive: t.isActive,
+                  vendorReportedSeats: 0,
+                  totalSeats: t.totalSeats,
+                  updatedAt: now,
+                })
+                .where(eq(schema.groupTickets.id, t.id))
+            }
+          } else {
+            for (const batch of chunkArray(
+              recTktClosures,
+              BULK_UPDATE_CHUNK_SIZE
+            )) {
+              const valuesSql = sql.join(
+                batch.map(
+                  (t) => sql`(
+                    ${t.id}::uuid,
+                    ${t.status}::group_departure_status,
+                    ${t.closedReason}::inventory_closed_reason,
+                    ${t.totalSeats}::integer,
+                    ${t.isActive}::boolean
+                  )`
+                ),
+                sql`, `
+              )
+              await executeTxSql(
+                tx,
+                sql`
+                  UPDATE group_tickets AS gt
+                  SET
+                    status = v.status,
+                    closed_reason = v.closed_reason,
+                    vendor_reported_seats = 0,
+                    total_seats = v.total_seats,
+                    is_active = v.is_active,
+                    updated_at = ${nowIso}::timestamptz
+                  FROM (VALUES ${valuesSql}) AS v(
+                    id, status, closed_reason, total_seats, is_active
+                  )
+                  WHERE gt.id = v.id
+                `
+              )
+            }
           }
         }
+
+        liveClosedMissingTickets = closedTicketIds.size
       }
 
       const missingTktSyncIds: string[] = []
+      let uncountedMissingTktSyncCount = 0
       for (const item of effectiveSyncItemsByRef.values()) {
         if (
           item.itemKind !== "group_ticket" ||
@@ -7200,6 +7350,12 @@ export async function ingestVendorSyncPayloadTx(
           continue
         }
         missingTktSyncIds.push(item.id)
+        if (
+          !item.publishedTicketId ||
+          !closedTicketIds.has(item.publishedTicketId)
+        ) {
+          uncountedMissingTktSyncCount += 1
+        }
       }
       for (const batch of chunkArray(
         missingTktSyncIds,
@@ -7210,6 +7366,9 @@ export async function ingestVendorSyncPayloadTx(
           .set({ status: "removed_upstream", updatedAt: now })
           .where(inArray(schema.vendorSyncItems.id, batch))
       }
+
+      closedMissingTickets =
+        liveClosedMissingTickets + uncountedMissingTktSyncCount
     }
   }
 
@@ -7218,9 +7377,9 @@ export async function ingestVendorSyncPayloadTx(
     autoUpdatedPackages > 0 ||
     autoPublishedTickets > 0 ||
     autoUpdatedTickets > 0 ||
-    closedMissingPackages > 0 ||
+    liveClosedMissingPackages > 0 ||
     closedMissingDepartures > 0 ||
-    closedMissingTickets > 0 ||
+    liveClosedMissingTickets > 0 ||
     hotelSyncResult.syncedHotels > 0 ||
     hotelSyncResult.syncedCatalogRates > 0
   if (liveInventoryMutated) {

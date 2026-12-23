@@ -24,6 +24,10 @@ import {
   normalizePublicPhone,
   toWaMeUrl,
 } from "@/components/public/public-utils"
+import {
+  resolveInitialUmrahRoomAndAdults,
+  snapAdultsForUmrahRoomTier,
+} from "@/components/seo/umrah-pricing-helpers"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -64,6 +68,10 @@ import { DEFAULT_COMPANY_INFO } from "@/lib/company-info"
 import { MIN_HOTEL_BEDS_BY_ROOM_TYPE } from "@/lib/domain/vendor-sync"
 import { readStoredAttribution } from "@/lib/seo/utm"
 import { formatPublicHotelDistanceLabel } from "@/lib/umrah/display-formatters"
+import {
+  resolveWholeRoomMultipleValidation,
+  type RoomOccupancyRules,
+} from "@/lib/umrah/vendor-winner-comparator"
 import { cn } from "@/lib/utils"
 
 export interface BookingModalHotelOption {
@@ -80,6 +88,8 @@ export interface BookingModalHotelOption {
   quadPricePkr: number
   triplePricePkr: number
   doublePricePkr: number
+  childWithoutBedPricePkr?: number
+  infantPricePkr?: number
 }
 
 export interface BookingModalPackage {
@@ -94,6 +104,7 @@ export interface BookingModalPackage {
   doublePricePkr: number
   childWithoutBedPricePkr?: number
   infantPricePkr?: number
+  roomOccupancyRulesJson?: Partial<RoomOccupancyRules> | null
   giftedInclusions?: string[]
   multiHotelOptions?: BookingModalHotelOption[]
   departures: {
@@ -205,6 +216,16 @@ const groupBookingFormSchema = z
     children: z.number().int().min(0).max(20),
     childrenWithoutBed: z.number().int().min(0).max(10),
     infants: z.number().int().min(0).max(10),
+    preferredArrivalDate: z
+      .string()
+      .trim()
+      .refine(
+        (v) => v.length === 0 || /^\d{4}-\d{2}-\d{2}$/.test(v),
+        "Select a valid arrival date (YYYY-MM-DD)."
+      ),
+    ownFlightDetails: z
+      .string()
+      .max(300, "Own-flight details must be 300 characters or fewer."),
     customerName: z
       .string()
       .trim()
@@ -271,13 +292,82 @@ export function GroupBookingModal({
     [controlledOnOpenChange, isControlled]
   )
 
+  const todayPkt = useMemo(() => getTodayPktIso(), [])
+  const availableBatches = useMemo(
+    () =>
+      pkg.departures.filter(
+        (d) =>
+          (d.status === "open" || d.status === "filling_fast") &&
+          d.departureDate >= todayPkt &&
+          d.totalSeats - d.bookedSeats > 0
+      ),
+    [pkg.departures, todayPkt]
+  )
+
+  const initialSetup = useMemo(() => {
+    const firstBatch =
+      (selectedBatchId
+        ? availableBatches.find((b) => b.id === selectedBatchId)
+        : undefined) ?? availableBatches[0]
+    const initialTiers: Array<{ key: GroupRoomOccupancyTier; price: number }> = [
+      {
+        key: "sharing",
+        price:
+          firstBatch?.sharingPriceOverridePkr ??
+          pkg.sharingPricePkr ??
+          0,
+      },
+      {
+        key: "quint",
+        price: firstBatch?.quintPriceOverridePkr ?? pkg.quintPricePkr ?? 0,
+      },
+      {
+        key: "quad",
+        price: firstBatch?.quadPriceOverridePkr ?? pkg.quadPricePkr ?? 0,
+      },
+      {
+        key: "triple",
+        price: firstBatch?.triplePriceOverridePkr ?? pkg.triplePricePkr ?? 0,
+      },
+      {
+        key: "double",
+        price: firstBatch?.doublePriceOverridePkr ?? pkg.doublePricePkr ?? 0,
+      },
+    ]
+    const seatsCap =
+      pkg.packageMode !== "land_only" && firstBatch
+        ? Math.max(0, firstBatch.totalSeats - firstBatch.bookedSeats)
+        : null
+    return resolveInitialUmrahRoomAndAdults({
+      tiers: initialTiers,
+      preferredRoomType: defaultRoomType ?? null,
+      preferredAdults: seatsCap === 1 ? 1 : 2,
+      childrenWithBed: 0,
+      roomOccupancyRules: pkg.roomOccupancyRulesJson ?? null,
+      maxSeats: seatsCap,
+    })
+  }, [
+    availableBatches,
+    defaultRoomType,
+    pkg.doublePricePkr,
+    pkg.packageMode,
+    pkg.quadPricePkr,
+    pkg.quintPricePkr,
+    pkg.roomOccupancyRulesJson,
+    pkg.sharingPricePkr,
+    pkg.triplePricePkr,
+    selectedBatchId,
+  ])
+
   const form = useForm<GroupBookingFormValues>({
     resolver: zodResolver(groupBookingFormSchema),
     defaultValues: {
-      adults: 2,
+      adults: initialSetup.adults,
       children: 0,
       childrenWithoutBed: 0,
       infants: 0,
+      preferredArrivalDate: "",
+      ownFlightDetails: "",
       customerName: "",
       customerPhone: "",
       customerWhatsapp: "",
@@ -297,18 +387,6 @@ export function GroupBookingModal({
     grandTotalPkr: number
     whatsappUrl?: string
   } | null>(null)
-
-  const todayPkt = useMemo(() => getTodayPktIso(), [])
-  const availableBatches = useMemo(
-    () =>
-      pkg.departures.filter(
-        (d) =>
-          (d.status === "open" || d.status === "filling_fast") &&
-          d.departureDate >= todayPkt &&
-          d.totalSeats - d.bookedSeats > 0
-      ),
-    [pkg.departures, todayPkt]
-  )
 
   const batchSelectItems = useMemo(
     () =>
@@ -350,19 +428,6 @@ export function GroupBookingModal({
   const remainingSeats = activeBatch
     ? activeBatch.totalSeats - activeBatch.bookedSeats
     : 0
-  const childWithoutBedRate =
-    pkg.childWithoutBedPricePkr && pkg.childWithoutBedPricePkr > 0
-      ? pkg.childWithoutBedPricePkr
-      : 0
-  const hasChildWithoutBedOption = childWithoutBedRate > 0
-  const effectiveChildrenWithoutBed = hasChildWithoutBedOption
-    ? childrenWithoutBed
-    : 0
-  const hotelBedCount = adults + children
-  const partySeatCount = adults + children + effectiveChildrenWithoutBed
-  const totalPassports = partySeatCount + infants
-  const isOverCapacity = activeBatch ? partySeatCount > remainingSeats : false
-
   const effectiveHotelCode =
     selectedHotelOptionCode === "__standard__" ? "" : selectedHotelOptionCode
 
@@ -374,6 +439,23 @@ export function GroupBookingModal({
       ) ?? null,
     [pkg.multiHotelOptions, effectiveHotelCode]
   )
+  const rawCwbRate =
+    matchedHotelOption?.childWithoutBedPricePkr &&
+    matchedHotelOption.childWithoutBedPricePkr > 0
+      ? matchedHotelOption.childWithoutBedPricePkr
+      : pkg.childWithoutBedPricePkr && pkg.childWithoutBedPricePkr > 0
+        ? pkg.childWithoutBedPricePkr
+        : 0
+  const childWithoutBedRate = rawCwbRate
+  const hasChildWithoutBedOption = childWithoutBedRate > 0
+  const effectiveChildrenWithoutBed = hasChildWithoutBedOption
+    ? childrenWithoutBed
+    : 0
+  const hotelBedCount = adults + children
+  const partySeatCount = adults + children + effectiveChildrenWithoutBed
+  const totalPassports = partySeatCount + infants
+  const isOverCapacity =
+    !isLandOnly && activeBatch ? partySeatCount > remainingSeats : false
 
   // OD-09b: Preserve 0-value tiers as 0 ("On Request") instead of masking with quadPricePkr
   const sharingTierRate = matchedHotelOption
@@ -420,10 +502,26 @@ export function GroupBookingModal({
   else pricePerPerson = doubleTierRate
 
   const infantPrice =
-    pkg.infantPricePkr && pkg.infantPricePkr > 0 ? pkg.infantPricePkr : 0
+    matchedHotelOption?.infantPricePkr && matchedHotelOption.infantPricePkr > 0
+      ? matchedHotelOption.infantPricePkr
+      : pkg.infantPricePkr && pkg.infantPricePkr > 0
+        ? pkg.infantPricePkr
+        : 0
   const hasUnpricedInfant = infants > 0 && infantPrice <= 0
   const minBedsRequired = MIN_HOTEL_BEDS_BY_ROOM_TYPE[roomType]
-  const requiresSupplementReview = hotelBedCount < minBedsRequired
+  const roomValidation = resolveWholeRoomMultipleValidation(
+    roomType,
+    hotelBedCount,
+    pkg.roomOccupancyRulesJson ?? null
+  )
+  const isRoomOccupancyInvalid = pricePerPerson > 0 && !roomValidation.valid
+  const snappedValidAdults = snapAdultsForUmrahRoomTier({
+    roomType,
+    desiredAdults: adults,
+    childrenWithBed: children,
+    roomOccupancyRules: pkg.roomOccupancyRulesJson ?? null,
+    maxSeats: !isLandOnly && remainingSeats > 0 ? remainingSeats : null,
+  })
   const estimatedTotal =
     Math.max(0, pricePerPerson) * hotelBedCount +
     effectiveChildrenWithoutBed * childWithoutBedRate +
@@ -468,6 +566,13 @@ export function GroupBookingModal({
           groupDepartureId: activeBatch?.id || undefined,
           roomOccupancyTier: roomType,
           selectedHotelOptionCode: effectiveHotelCode || undefined,
+          ...(isLandOnly
+            ? {
+                preferredArrivalDate:
+                  values.preferredArrivalDate.trim() || null,
+                ownFlightDetails: values.ownFlightDetails.trim() || null,
+              }
+            : {}),
           passengers: {
             adults: values.adults,
             children: values.children,
@@ -549,6 +654,7 @@ export function GroupBookingModal({
     if (
       bookingMutation.isPending ||
       isOverCapacity ||
+      isRoomOccupancyInvalid ||
       (!isLandOnly && !activeBatch) ||
       pricePerPerson <= 0
     ) {
@@ -982,6 +1088,27 @@ export function GroupBookingModal({
                       const found = roomTiers.find((t) => t.key === next)
                       if (found && found.rate > 0) {
                         setUserRoomType(next)
+                        const nextAdults = snapAdultsForUmrahRoomTier({
+                          roomType: next,
+                          desiredAdults: adults,
+                          childrenWithBed: children,
+                          roomOccupancyRules:
+                            pkg.roomOccupancyRulesJson ?? null,
+                          maxSeats:
+                            !isLandOnly && remainingSeats > 0
+                              ? remainingSeats
+                              : null,
+                        })
+                        if (nextAdults !== adults) {
+                          form.setValue("adults", nextAdults, {
+                            shouldValidate: true,
+                          })
+                          if (infants > nextAdults) {
+                            form.setValue("infants", nextAdults, {
+                              shouldValidate: true,
+                            })
+                          }
+                        }
                         setSubmissionKey(createSubmissionKey("grp"))
                       }
                     }
@@ -1016,7 +1143,7 @@ export function GroupBookingModal({
                   <span>Passenger Demographics</span>
                   <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
                     <span>Beds: {hotelBedCount}</span>
-                    <span>Seats: {partySeatCount}</span>
+                    {!isLandOnly ? <span>Seats: {partySeatCount}</span> : null}
                     <span>Passports: {totalPassports}</span>
                   </span>
                 </div>
@@ -1035,7 +1162,8 @@ export function GroupBookingModal({
                       </span>
                       {hasChildWithoutBedOption && pricePerPerson > 0 ? (
                         <span className="block font-mono text-xs text-muted-foreground tabular-nums">
-                          {formatPkr(pricePerPerson)} (1 bed, 1 seat)
+                          {formatPkr(pricePerPerson)}{" "}
+                          {isLandOnly ? "(1 bed)" : "(1 bed, 1 seat)"}
                         </span>
                       ) : null}
                     </div>
@@ -1080,7 +1208,8 @@ export function GroupBookingModal({
                       </span>
                       {hasChildWithoutBedOption && pricePerPerson > 0 ? (
                         <span className="block font-mono text-xs text-muted-foreground tabular-nums">
-                          {formatPkr(pricePerPerson)} (1 bed, 1 seat)
+                          {formatPkr(pricePerPerson)}{" "}
+                          {isLandOnly ? "(1 bed)" : "(1 bed, 1 seat)"}
                         </span>
                       ) : null}
                     </div>
@@ -1169,7 +1298,7 @@ export function GroupBookingModal({
                           {infantPrice > 0
                             ? formatPkr(infantPrice)
                             : "On Request"}{" "}
-                          (0 beds, 0 seats)
+                          {isLandOnly ? "(0 beds)" : "(0 beds, 0 seats)"}
                         </span>
                       ) : null}
                     </div>
@@ -1221,28 +1350,110 @@ export function GroupBookingModal({
                   </Alert>
                 )}
 
-                {requiresSupplementReview && (
-                  <Alert className="border-gold-border bg-accent/55 text-foreground">
+                {isRoomOccupancyInvalid && (
+                  <Alert className="border-status-warning-border bg-status-warning-bg text-foreground">
                     <AlertCircle
-                      className="text-gold-text"
+                      className="text-status-warning"
                       aria-hidden="true"
                     />
-                    <AlertTitle className="text-foreground">
-                      Under-Occupied Room Supplement Review
+                    <AlertTitle className="text-status-warning">
+                      Room Occupancy Rule ({roomType.toUpperCase()})
                     </AlertTitle>
-                    <AlertDescription className="text-muted-foreground tabular-nums">
-                      Private {roomType.toUpperCase()} rooms normally require at
-                      least {minBedsRequired} bed-occupying pilgrims (currently{" "}
-                      {hotelBedCount}). Your inquiry will be logged as Pending
-                      Quote for private supplement review
-                      {sharingTierRate > 0
-                        ? ", or choose Sharing Bed for instant confirmation"
-                        : ""}
-                      .
+                    <AlertDescription className="flex flex-col gap-2 text-xs text-foreground tabular-nums">
+                      <span>
+                        {roomValidation.message ??
+                          `Private ${roomType.toUpperCase()} rooms require at least ${minBedsRequired} bed-occupying pilgrims (currently ${hotelBedCount}).`}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            form.setValue("adults", snappedValidAdults, {
+                              shouldValidate: true,
+                            })
+                            setSubmissionKey(createSubmissionKey("grp"))
+                          }}
+                          className="min-h-8 border-primary/40 bg-card text-xs font-semibold text-primary hover:bg-primary hover:text-primary-foreground"
+                        >
+                          Adjust to {snappedValidAdults} Adult
+                          {snappedValidAdults === 1 ? "" : "s"}
+                        </Button>
+                        {sharingTierRate > 0 && roomType !== "sharing" ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setUserRoomType("sharing")
+                              setSubmissionKey(createSubmissionKey("grp"))
+                            }}
+                            className="min-h-8 border-gold-border bg-card text-xs font-semibold text-primary hover:bg-secondary"
+                          >
+                            Switch to Sharing ({formatPkr(sharingTierRate)})
+                          </Button>
+                        ) : null}
+                      </div>
                     </AlertDescription>
                   </Alert>
                 )}
               </div>
+
+              {isLandOnly ? (
+                <div className="flex flex-col gap-3 rounded-xl border border-gold-border/60 bg-secondary/55 p-3">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-xs font-bold text-primary">
+                      Land-Only Arrival &amp; Own-Flight Details
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      Share your planned KSA arrival date so our Makkah/Madinah
+                      hotel and transfer desk can prepare your vouchers.
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Controller
+                      name="preferredArrivalDate"
+                      control={form.control}
+                      render={({ field, fieldState }) => (
+                        <Field data-invalid={fieldState.invalid}>
+                          <FieldLabel htmlFor="gb-arrival-date">
+                            Preferred Arrival Date
+                          </FieldLabel>
+                          <Input
+                            {...field}
+                            id="gb-arrival-date"
+                            type="date"
+                            min={todayPkt}
+                            aria-invalid={fieldState.invalid}
+                            className="bg-card font-mono tabular-nums"
+                          />
+                          <FieldError errors={[fieldState.error]} />
+                        </Field>
+                      )}
+                    />
+                    <Controller
+                      name="ownFlightDetails"
+                      control={form.control}
+                      render={({ field, fieldState }) => (
+                        <Field data-invalid={fieldState.invalid}>
+                          <FieldLabel htmlFor="gb-own-flight">
+                            Own-Flight Details (Optional)
+                          </FieldLabel>
+                          <Input
+                            {...field}
+                            id="gb-own-flight"
+                            placeholder="e.g. SV-735 arriving JED 08:15"
+                            aria-invalid={fieldState.invalid}
+                            className="bg-card"
+                          />
+                          <FieldError errors={[fieldState.error]} />
+                        </Field>
+                      )}
+                    />
+                  </div>
+                </div>
+              ) : null}
 
               {/* Pilgrim Contact Info */}
               <FieldGroup className="gap-3.5">
@@ -1418,20 +1629,16 @@ export function GroupBookingModal({
                       required)
                     </span>
                   )}
-                  {requiresSupplementReview && pricePerPerson > 0 && (
-                    <span className="mt-0.5 block font-semibold text-gold-text">
-                      Indicative reference: private room supplement quote
-                      required
-                    </span>
-                  )}
                 </div>
                 <Badge
                   variant="outline"
                   className="self-start border-gold-border bg-card text-xs text-foreground sm:self-auto"
                 >
-                  {requiresSupplementReview || hasUnpricedInfant
+                  {hasUnpricedInfant
                     ? "Pending Concierge Quote"
-                    : "Soft Seat Hold"}
+                    : isLandOnly
+                      ? "Land-Only Reservation"
+                      : "Soft Seat Hold"}
                 </Badge>
               </div>
 
@@ -1452,6 +1659,7 @@ export function GroupBookingModal({
                   disabled={
                     bookingMutation.isPending ||
                     isOverCapacity ||
+                    isRoomOccupancyInvalid ||
                     (!isLandOnly && !activeBatch) ||
                     pricePerPerson <= 0
                   }
@@ -1460,7 +1668,11 @@ export function GroupBookingModal({
                   {bookingMutation.isPending && (
                     <Spinner data-icon="inline-start" aria-hidden="true" />
                   )}
-                  <span>Confirm Group Reservation</span>
+                  <span>
+                    {isLandOnly
+                      ? "Confirm Land-Only Reservation"
+                      : "Confirm Group Reservation"}
+                  </span>
                 </Button>
               </DialogFooter>
             </form>

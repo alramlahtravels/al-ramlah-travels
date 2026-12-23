@@ -1,0 +1,11 @@
+[Unit]
+Description=Al Ramlah Travels vendor drip sync timer (PKT 09:00-23:00 enforced inside canonical runner)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=45min
+Persistent=true
+Unit=alramlah-vendor-sync.service
+
+[Install]
+WantedBy=timers.target

@@ -15,20 +15,20 @@ export default async function VoucherForbidden() {
       data-voucher-status="403"
       className="mx-auto max-w-2xl px-4 py-16 sm:px-6 sm:py-24"
     >
-      <div className="space-y-5 rounded-3xl border-2 border-gold-border/60 bg-card p-8 text-center shadow-lg">
+      <div className="flex flex-col gap-5 rounded-3xl border-2 border-gold-border/60 bg-card p-8 text-center shadow-lg">
         <div className="mx-auto flex size-16 items-center justify-center rounded-2xl border border-gold-border/50 bg-status-warning-bg text-status-warning">
           <Lock className="size-8" aria-hidden="true" />
         </div>
 
-        <div className="space-y-2">
+        <div className="flex flex-col gap-2">
           <h1 className="font-heading text-2xl font-bold text-primary sm:text-3xl">
-            Official Voucher Releases Upon Deposit Verification
+            Official Voucher Releases Upon Payment &amp; Issuance Verification
           </h1>
           <p className="mx-auto max-w-lg text-sm leading-relaxed text-muted-foreground">
             For pilgrim security, official Haramain hotel, airline, and ground
             transport confirmation vouchers are released strictly once your
-            application is approved and deposit or full payment verification is
-            recorded by our Askari 10, Lahore Cantt desk.
+            application is approved, payment is verified, and airline/hotel
+            issuance is confirmed by our Askari 10, Lahore Cantt desk.
           </p>
         </div>
 

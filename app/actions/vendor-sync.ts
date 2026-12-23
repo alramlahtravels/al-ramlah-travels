@@ -2,10 +2,11 @@
 
 import crypto from "node:crypto"
 import { revalidatePath } from "next/cache"
-import { and, eq, inArray, sql } from "drizzle-orm"
+import { and, eq, inArray, notInArray, sql } from "drizzle-orm"
 import { z } from "zod"
 import { db, withTransaction, type TransactionClient } from "@/db"
 import * as schema from "@/db/schema"
+import type { MultiHotelOption } from "@/db/schema/jsonb-parsers"
 import { recordAuditLog } from "@/lib/audit-log"
 import { requireAdmin, requireSuperAdmin } from "@/lib/auth-guard"
 import { bumpInventoryRevisionTx } from "@/lib/domain/inventory-revision"
@@ -60,6 +61,8 @@ import {
   type RevalidateInventorySeoOptions,
 } from "@/lib/seo/revalidate-public"
 import {
+  adjustMatrixBedNetPkr,
+  computeMatrixOptionCommissionDeltaPkr,
   invalidateFlightMatrixCache,
   queryAdminFlightHotelOptions,
 } from "@/lib/umrah/flight-matrix-engine"
@@ -1107,7 +1110,15 @@ export async function toggleInventoryActiveAction(rawInput: unknown) {
         await tx
           .update(schema.vendorSyncItems)
           .set({ status: nextSyncStatus, updatedAt: now })
-          .where(eq(schema.vendorSyncItems.publishedPackageId, id))
+          .where(
+            and(
+              eq(schema.vendorSyncItems.publishedPackageId, id),
+              notInArray(schema.vendorSyncItems.status, [
+                "removed_upstream",
+                "quarantined",
+              ])
+            )
+          )
       } else {
         const [existingTicket] = await tx
           .select({
@@ -1167,7 +1178,15 @@ export async function toggleInventoryActiveAction(rawInput: unknown) {
         await tx
           .update(schema.vendorSyncItems)
           .set({ status: nextSyncStatus, updatedAt: now })
-          .where(eq(schema.vendorSyncItems.publishedTicketId, id))
+          .where(
+            and(
+              eq(schema.vendorSyncItems.publishedTicketId, id),
+              notInArray(schema.vendorSyncItems.status, [
+                "removed_upstream",
+                "quarantined",
+              ])
+            )
+          )
       }
 
       await recordAuditLog(
@@ -1352,11 +1371,33 @@ export async function curateAndPublishStagedFlightGroupAction(
         markupMode !== supplier.umrahMarkupMode ||
         markupValue !== supplier.umrahMarkupValue
 
-      const sharingNet = toOptionalPositiveInt(primaryPkg.trueNetPkr.sharing)
-      const quintNet = toOptionalPositiveInt(primaryPkg.trueNetPkr.quint)
-      const quadNet = toOptionalPositiveInt(primaryPkg.trueNetPkr.quad)
-      const tripleNet = toOptionalPositiveInt(primaryPkg.trueNetPkr.triple)
-      const doubleNet = toOptionalPositiveInt(primaryPkg.trueNetPkr.double)
+      const primaryCommissionDeltaPkr = computeMatrixOptionCommissionDeltaPkr(
+        supplier,
+        primaryRow.payloadJson && typeof primaryRow.payloadJson === "object"
+          ? (primaryRow.payloadJson as Record<string, unknown>)
+          : undefined
+      )
+
+      const sharingNet = adjustMatrixBedNetPkr(
+        toOptionalPositiveInt(primaryPkg.trueNetPkr.sharing),
+        primaryCommissionDeltaPkr
+      )
+      const quintNet = adjustMatrixBedNetPkr(
+        toOptionalPositiveInt(primaryPkg.trueNetPkr.quint),
+        primaryCommissionDeltaPkr
+      )
+      const quadNet = adjustMatrixBedNetPkr(
+        toOptionalPositiveInt(primaryPkg.trueNetPkr.quad),
+        primaryCommissionDeltaPkr
+      )
+      const tripleNet = adjustMatrixBedNetPkr(
+        toOptionalPositiveInt(primaryPkg.trueNetPkr.triple),
+        primaryCommissionDeltaPkr
+      )
+      const doubleNet = adjustMatrixBedNetPkr(
+        toOptionalPositiveInt(primaryPkg.trueNetPkr.double),
+        primaryCommissionDeltaPkr
+      )
       const childWithoutBedNet = toOptionalPositiveInt(
         primaryPkg.trueNetPkr.childWithoutBed
       )
@@ -1466,99 +1507,169 @@ export async function curateAndPublishStagedFlightGroupAction(
       )
 
       const usedOptionCodes = new Set<string>()
-      const multiHotelOptions = sortedItems.slice(1).map((entry, idx) => {
-        const optPkg = entry.pkg
-        const optSharingNet = toOptionalPositiveInt(optPkg.trueNetPkr.sharing)
-        const optQuintNet = toOptionalPositiveInt(optPkg.trueNetPkr.quint)
-        const optQuadNet = toOptionalPositiveInt(optPkg.trueNetPkr.quad)
-        const optTripleNet = toOptionalPositiveInt(optPkg.trueNetPkr.triple)
-        const optDoubleNet = toOptionalPositiveInt(optPkg.trueNetPkr.double)
+      const multiHotelOptions: MultiHotelOption[] = sortedItems
+        .slice(1)
+        .map((entry, idx) => {
+          const optPkg = entry.pkg
+          const optCommissionDeltaPkr = computeMatrixOptionCommissionDeltaPkr(
+            entry.row.supplier,
+            entry.row.payloadJson && typeof entry.row.payloadJson === "object"
+              ? (entry.row.payloadJson as Record<string, unknown>)
+              : undefined
+          )
+          const optSharingNet = adjustMatrixBedNetPkr(
+            toOptionalPositiveInt(optPkg.trueNetPkr.sharing),
+            optCommissionDeltaPkr
+          )
+          const optQuintNet = adjustMatrixBedNetPkr(
+            toOptionalPositiveInt(optPkg.trueNetPkr.quint),
+            optCommissionDeltaPkr
+          )
+          const optQuadNet = adjustMatrixBedNetPkr(
+            toOptionalPositiveInt(optPkg.trueNetPkr.quad),
+            optCommissionDeltaPkr
+          )
+          const optTripleNet = adjustMatrixBedNetPkr(
+            toOptionalPositiveInt(optPkg.trueNetPkr.triple),
+            optCommissionDeltaPkr
+          )
+          const optDoubleNet = adjustMatrixBedNetPkr(
+            toOptionalPositiveInt(optPkg.trueNetPkr.double),
+            optCommissionDeltaPkr
+          )
+          const optCwbNet = toOptionalPositiveInt(
+            optPkg.trueNetPkr.childWithoutBed
+          )
+          const optInfantNet = toOptionalPositiveInt(optPkg.trueNetPkr.infant)
+          const optCwbRetail = computeVendorCwbRetailPricePkr(
+            optCwbNet,
+            markupMode,
+            markupValue,
+            hasCustomMarkup ? null : supplier.cwbMarkupValue
+          )
+          const optInfantRetail = computeVendorInfantRetailPricePkr(
+            optInfantNet,
+            markupMode,
+            markupValue,
+            hasCustomMarkup
+              ? undefined
+              : {
+                  mode: supplier.infantMarkupMode,
+                  value: supplier.infantMarkupValue,
+                }
+          )
 
-        const makkahName = cleanSyncedHotelName(
-          optPkg.makkahHotel.name,
-          "Makkah Hotel"
-        )
-        const madinahName = cleanSyncedHotelName(
-          optPkg.madinahHotel?.name || primaryMadinahName,
-          "Madinah Hotel"
-        )
-        const madinahDist = optPkg.madinahHotel
-          ? formatVendorHotelDistanceLabel(
-              optPkg.madinahHotel.distanceMeters,
-              optPkg.madinahHotel.isShuttle,
-              optPkg.madinahHotel.road
-            )
-          : primaryPkg.madinahHotel
+          const makkahName = cleanSyncedHotelName(
+            optPkg.makkahHotel.name,
+            "Makkah Hotel"
+          )
+          const madinahName = cleanSyncedHotelName(
+            optPkg.madinahHotel?.name || primaryMadinahName,
+            "Madinah Hotel"
+          )
+          const optMakkahCanonical = canonicalizeHotelName(
+            "makkah",
+            optPkg.makkahHotel.name
+          )
+          const optMadinahCanonical = optPkg.madinahHotel
+            ? canonicalizeHotelName("madinah", optPkg.madinahHotel.name)
+            : null
+          const optMakkahOrSimilar = Boolean(
+            optPkg.makkahHotel.orSimilar === true ||
+              optMakkahCanonical.orSimilar
+          )
+          const optMadinahOrSimilar = Boolean(
+            optPkg.madinahHotel &&
+              (optPkg.madinahHotel.orSimilar === true ||
+                optMadinahCanonical?.orSimilar)
+          )
+          const optStays = buildPersistedStayLegs(optPkg.stays)
+          const madinahDist = optPkg.madinahHotel
             ? formatVendorHotelDistanceLabel(
-                primaryPkg.madinahHotel.distanceMeters,
-                primaryPkg.madinahHotel.isShuttle,
-                primaryPkg.madinahHotel.road
+                optPkg.madinahHotel.distanceMeters,
+                optPkg.madinahHotel.isShuttle,
+                optPkg.madinahHotel.road
               )
-            : "Markazia"
+            : primaryPkg.madinahHotel
+              ? formatVendorHotelDistanceLabel(
+                  primaryPkg.madinahHotel.distanceMeters,
+                  primaryPkg.madinahHotel.isShuttle,
+                  primaryPkg.madinahHotel.road
+                )
+              : "Markazia"
 
-        const baseOptCode = `ART-OPT-${crypto
-          .createHash("sha256")
-          .update(optPkg.vendorExternalRef)
-          .digest("hex")
-          .slice(0, 8)
-          .toUpperCase()}`
-        let pkgCode = baseOptCode
-        if (usedOptionCodes.has(pkgCode)) {
-          pkgCode = `ART-OPT-${crypto
+          const baseOptCode = `ART-OPT-${crypto
             .createHash("sha256")
-            .update(`${optPkg.vendorExternalRef}:${idx}`)
+            .update(optPkg.vendorExternalRef)
             .digest("hex")
             .slice(0, 8)
             .toUpperCase()}`
-        }
-        usedOptionCodes.add(pkgCode)
+          let pkgCode = baseOptCode
+          if (usedOptionCodes.has(pkgCode)) {
+            pkgCode = `ART-OPT-${crypto
+              .createHash("sha256")
+              .update(`${optPkg.vendorExternalRef}:${idx}`)
+              .digest("hex")
+              .slice(0, 8)
+              .toUpperCase()}`
+          }
+          usedOptionCodes.add(pkgCode)
 
-        return {
-          pkgCode,
-          label: `${makkahName} / ${madinahName}`,
-          makkahHotelName: makkahName,
-          makkahDistance: formatVendorHotelDistanceLabel(
-            optPkg.makkahHotel.distanceMeters,
-            optPkg.makkahHotel.isShuttle,
-            optPkg.makkahHotel.road
-          ),
-          makkahShuttle: optPkg.makkahHotel.isShuttle,
-          madinahHotelName: madinahName,
-          madinahDistance: madinahDist,
-          madinahShuttle: optPkg.madinahHotel?.isShuttle ?? false,
-          sharingPricePkr: computeVendorRetailPricePkr(
-            optSharingNet,
-            markupMode,
-            markupValue
-          ),
-          quintPricePkr: computeVendorRetailPricePkr(
-            optQuintNet,
-            markupMode,
-            markupValue
-          ),
-          quadPricePkr: computeVendorRetailPricePkr(
-            optQuadNet,
-            markupMode,
-            markupValue
-          ),
-          triplePricePkr: computeVendorRetailPricePkr(
-            optTripleNet,
-            markupMode,
-            markupValue
-          ),
-          doublePricePkr: computeVendorRetailPricePkr(
-            optDoubleNet,
-            markupMode,
-            markupValue
-          ),
-          vendorExternalRef: optPkg.vendorExternalRef,
-          netSharingPkr: optSharingNet,
-          netQuintPkr: optQuintNet,
-          netQuadPkr: optQuadNet,
-          netTriplePkr: optTripleNet,
-          netDoublePkr: optDoubleNet,
-        }
-      })
+          return {
+            pkgCode,
+            label: `${makkahName} / ${madinahName}`,
+            makkahHotelName: makkahName,
+            makkahDistance: formatVendorHotelDistanceLabel(
+              optPkg.makkahHotel.distanceMeters,
+              optPkg.makkahHotel.isShuttle,
+              optPkg.makkahHotel.road
+            ),
+            makkahShuttle: optPkg.makkahHotel.isShuttle,
+            makkahOrSimilar: optMakkahOrSimilar,
+            makkahNights: optPkg.makkahNights,
+            madinahHotelName: madinahName,
+            madinahDistance: madinahDist,
+            madinahShuttle: optPkg.madinahHotel?.isShuttle ?? false,
+            madinahOrSimilar: optMadinahOrSimilar,
+            madinahNights: optPkg.madinahNights,
+            ...(optStays.length > 0 ? { stays: optStays } : {}),
+            sharingPricePkr: computeVendorRetailPricePkr(
+              optSharingNet,
+              markupMode,
+              markupValue
+            ),
+            quintPricePkr: computeVendorRetailPricePkr(
+              optQuintNet,
+              markupMode,
+              markupValue
+            ),
+            quadPricePkr: computeVendorRetailPricePkr(
+              optQuadNet,
+              markupMode,
+              markupValue
+            ),
+            triplePricePkr: computeVendorRetailPricePkr(
+              optTripleNet,
+              markupMode,
+              markupValue
+            ),
+            doublePricePkr: computeVendorRetailPricePkr(
+              optDoubleNet,
+              markupMode,
+              markupValue
+            ),
+            childWithoutBedPricePkr: optCwbRetail,
+            infantPricePkr: optInfantRetail,
+            vendorExternalRef: optPkg.vendorExternalRef,
+            netSharingPkr: optSharingNet,
+            netQuintPkr: optQuintNet,
+            netQuadPkr: optQuadNet,
+            netTriplePkr: optTripleNet,
+            netDoublePkr: optDoubleNet,
+            netChildWithoutBedPkr: optCwbNet,
+            netInfantPkr: optInfantNet,
+          }
+        })
 
       const durationDays = resolveVendorDurationDays(primaryPkg)
       const resolvedTitle =

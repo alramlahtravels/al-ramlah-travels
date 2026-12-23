@@ -385,6 +385,8 @@ export interface UmrahPackageJsonLdInput {
   departures?: ReadonlyArray<UmrahDepartureJsonLdInput>
   matrixPriceRange?: UmrahMatrixPriceRangeJsonLdInput | null
   stays?: readonly PublicFlightHotelStayLegDto[]
+  arrivalAirportCode?: string | null
+  citySequence?: string | null
 }
 
 /**
@@ -503,13 +505,66 @@ export function buildUmrahPackageJsonLd(
     }
   }
 
+  const startsInMadinah =
+    pkg.arrivalAirportCode?.trim().toUpperCase() === "MED" ||
+    Boolean(pkg.citySequence?.trim().toLowerCase().startsWith("madinah")) ||
+    (pkg.madinahNights > 0 && pkg.makkahNights === 0)
+
   const descriptionText =
     pkg.description?.trim() ||
-    `${pkg.durationDays}-day guided Umrah group package (${pkg.makkahNights} nights Makkah, ${pkg.madinahNights} nights Madinah) curated by Al Ramlah Travels Lahore.`
+    (startsInMadinah
+      ? `${pkg.durationDays}-day guided Umrah group package (${pkg.madinahNights} nights Madinah, ${pkg.makkahNights} nights Makkah) curated by Al Ramlah Travels Lahore.`
+      : `${pkg.durationDays}-day guided Umrah group package (${pkg.makkahNights} nights Makkah, ${pkg.madinahNights} nights Madinah) curated by Al Ramlah Travels Lahore.`)
 
   const dynamicStays = (pkg.stays ?? []).filter(
     (leg) => leg && Number.isFinite(leg.nights) && leg.nights > 0
   )
+
+  const fallbackStops: Array<{
+    city: "makkah" | "madinah"
+    nights: number
+    hotelName?: string | null
+  }> = startsInMadinah
+    ? [
+        ...(pkg.madinahNights > 0 || pkg.makkahNights <= 0
+          ? [
+              {
+                city: "madinah" as const,
+                nights: pkg.madinahNights,
+                hotelName: pkg.madinahHotelName,
+              },
+            ]
+          : []),
+        ...(pkg.makkahNights > 0
+          ? [
+              {
+                city: "makkah" as const,
+                nights: pkg.makkahNights,
+                hotelName: pkg.makkahHotelName,
+              },
+            ]
+          : []),
+      ]
+    : [
+        ...(pkg.makkahNights > 0 || pkg.madinahNights <= 0
+          ? [
+              {
+                city: "makkah" as const,
+                nights: pkg.makkahNights,
+                hotelName: pkg.makkahHotelName,
+              },
+            ]
+          : []),
+        ...(pkg.madinahNights > 0
+          ? [
+              {
+                city: "madinah" as const,
+                nights: pkg.madinahNights,
+                hotelName: pkg.madinahHotelName,
+              },
+            ]
+          : []),
+      ]
 
   const itineraryElement =
     dynamicStays.length > 0
@@ -528,28 +583,19 @@ export function buildUmrahPackageJsonLd(
             },
           }
         })
-      : [
-          {
+      : fallbackStops.map((stop, idx) => {
+          const cityLabel = stop.city === "madinah" ? "Madinah" : "Makkah"
+          return {
             "@type": "ListItem",
-            position: 1,
+            position: idx + 1,
             item: {
               "@type": "TouristDestination",
-              name: pkg.makkahHotelName
-                ? `Makkah Stay (${pkg.makkahNights} Nights — ${pkg.makkahHotelName})`
-                : `Makkah Stay (${pkg.makkahNights} Nights)`,
+              name: stop.hotelName
+                ? `${cityLabel} Stay (${stop.nights} Nights — ${stop.hotelName})`
+                : `${cityLabel} Stay (${stop.nights} Nights)`,
             },
-          },
-          {
-            "@type": "ListItem",
-            position: 2,
-            item: {
-              "@type": "TouristDestination",
-              name: pkg.madinahHotelName
-                ? `Madinah Stay (${pkg.madinahNights} Nights — ${pkg.madinahHotelName})`
-                : `Madinah Stay (${pkg.madinahNights} Nights)`,
-            },
-          },
-        ]
+          }
+        })
 
   return stripUndefinedDeep({
     "@context": "https://schema.org",
@@ -865,6 +911,36 @@ export interface GroupTicketJsonLdInput {
   seatsRemaining?: number
   status: string
   adultPricePkr: number
+  isDirect?: boolean
+  stopsCount?: number
+  viaAirportCode?: string | null
+}
+
+/**
+ * Formats an ISO date (`YYYY-MM-DD`) and optional PKT clock string (`HH:MM` or `HH:MM:SS`)
+ * into a strictly valid ISO-8601 datetime (`YYYY-MM-DDTHH:MM:SS+05:00`) without duplicating `:00`
+ * seconds (`DEDUP-15`). Falls back cleanly to the date string when time is absent or unparseable.
+ */
+export function formatPktIsoDateTime(
+  dateIso: string | null | undefined,
+  timeStr?: string | null
+): string {
+  const cleanDate = (dateIso ?? "").trim()
+  if (!cleanDate) {
+    return ""
+  }
+  const rawTime = (timeStr ?? "").trim()
+  if (!rawTime || /^tba$/i.test(rawTime)) {
+    return cleanDate
+  }
+  const match = /^([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(rawTime)
+  if (!match) {
+    return cleanDate
+  }
+  const hh = match[1]!.padStart(2, "0")
+  const mm = match[2]!.padStart(2, "0")
+  const ss = (match[3] ?? "00").padStart(2, "0")
+  return `${cleanDate}T${hh}:${mm}:${ss}+05:00`
 }
 
 const GROUP_TICKETS_JSON_LD_CAP = 40
@@ -975,16 +1051,26 @@ export function buildGroupTicketsHubJsonLd(
         (ticket.status === "open" || ticket.status === "filling_fast") &&
         remaining > 0
       const itemUrl = `${hubUrl}#${encodeURIComponent(ticket.ticketCode)}`
-      const departureTimestamp = ticket.outboundTime
-        ? `${ticket.outboundDate}T${ticket.outboundTime}:00+05:00`
-        : ticket.outboundDate
+      const departureTimestamp = formatPktIsoDateTime(
+        ticket.outboundDate,
+        ticket.outboundTime
+      )
+      const isConnecting =
+        ticket.isDirect === false ||
+        (typeof ticket.stopsCount === "number" && ticket.stopsCount > 0)
+      const viaCode = (ticket.viaAirportCode ?? "").trim().toUpperCase()
+      const stopDescriptor = isConnecting
+        ? viaCode
+          ? `, ${ticket.stopsCount && ticket.stopsCount > 1 ? `${ticket.stopsCount}-Stop` : "1-Stop"} via ${viaCode}`
+          : `, ${ticket.stopsCount && ticket.stopsCount > 1 ? `${ticket.stopsCount}-Stop` : "1-Stop"}`
+        : ""
 
       return {
         "@type": "ListItem",
         position: index + 1,
         item: {
           "@type": "Offer",
-          name: `${ticket.airlineNameSnapshot} ${ticket.sector} (${ticket.isRoundTrip ? "Round-Trip" : "One-Way"} — ${ticket.outboundFlightNumber})`,
+          name: `${ticket.airlineNameSnapshot} ${ticket.sector} (${ticket.isRoundTrip ? "Round-Trip" : "One-Way"}${stopDescriptor} — ${ticket.outboundFlightNumber})`,
           price: Math.round(ticket.adultPricePkr),
           priceCurrency: "PKR",
           availability: isBookable
@@ -997,7 +1083,7 @@ export function buildGroupTicketsHubJsonLd(
           },
           itemOffered: {
             "@type": "Flight",
-            name: `${ticket.sector} (${ticket.outboundFlightNumber})`,
+            name: `${ticket.sector}${stopDescriptor ? ` (${stopDescriptor.slice(2)})` : ""} (${ticket.outboundFlightNumber})`,
             flightNumber: ticket.outboundFlightNumber,
             provider: {
               "@type": "Airline",

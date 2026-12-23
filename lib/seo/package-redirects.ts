@@ -27,8 +27,8 @@ const DURATION_FACET_BOUNDS: Readonly<
 > = {
   "7-days": { minDays: 5, maxDays: 8 },
   "10-days": { minDays: 9, maxDays: 12 },
-  "15-days": { minDays: 13, maxDays: 16 },
-  "21-days": { minDays: 19, maxDays: 23 },
+  "15-days": { minDays: 13, maxDays: 18 },
+  "21-days": { minDays: 19, maxDays: 24 },
   "28-days": { minDays: 25, maxDays: 30 },
 }
 
@@ -50,8 +50,8 @@ export function bucketUmrahDurationDays(durationDays: number): string {
   const days = Math.round(durationDays)
   if (days >= 5 && days <= 8) return "7d"
   if (days >= 9 && days <= 12) return "10d"
-  if (days >= 13 && days <= 16) return "15d"
-  if (days >= 19 && days <= 23) return "21d"
+  if (days >= 13 && days <= 18) return "15d"
+  if (days >= 19 && days <= 24) return "21d"
   if (days >= 25 && days <= 30) return "28d"
   return `${days}d`
 }

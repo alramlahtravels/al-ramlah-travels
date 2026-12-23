@@ -2,9 +2,9 @@ import { createHash, timingSafeEqual } from "node:crypto"
 import { eq } from "drizzle-orm"
 import QRCode from "qrcode"
 import {
-  evaluateAdminVoucherGate,
   PREPAID_ISSUANCE_HOLD_HEADING,
   PREPAID_ISSUANCE_HOLD_MESSAGE,
+  requiresSupplierPnrVoucherGate,
 } from "@/components/admin/applications/voucher-gate"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
@@ -273,14 +273,23 @@ export async function resolvePublicVoucherByToken(
   const verifiedLedgerPaid = summarizeLedgerEntries(paymentRows).netVerifiedPaidPkr
   const grandTotalPkr = Math.max(0, Math.floor(Number(app.agreedTotalPkr ?? 0)))
   const rawSnapshot = parseInquirySnapshotJsonb(app.inquirySnapshotJson)
+  const paymentStatusStr = String(app.paymentStatus ?? "")
+  const paymentUnlocked =
+    (paymentStatusStr === "deposit_paid" ||
+      paymentStatusStr === "paid_in_full") &&
+    verifiedLedgerPaid > 0
 
-  const gate = evaluateAdminVoucherGate({
-    applicationStatus: app.status,
-    agreedTotalPkr: grandTotalPkr,
-    depositRequiredPkr: app.depositRequiredPkr,
-    amountPaidPkr: app.amountPaidPkr,
-    paymentStatus: app.paymentStatus,
-    verifiedPaymentsSumPkr: verifiedLedgerPaid,
+  if (!paymentUnlocked) {
+    return {
+      allowed: false,
+      httpStatus: 403,
+      reason: "awaiting_deposit",
+      referenceNumber: app.referenceNumber,
+      companyInfo,
+    }
+  }
+
+  const requiresIssuanceHold = requiresSupplierPnrVoucherGate({
     seatFulfillmentMode:
       app.supplier?.seatFulfillmentMode ??
       rawSnapshot?.vendor?.fulfillmentPolicy?.seatFulfillmentMode ??
@@ -289,39 +298,31 @@ export async function resolvePublicVoucherByToken(
       app.supplier?.bankSettlementReady ??
       rawSnapshot?.vendor?.fulfillmentPolicy?.bankSettlementReady ??
       null,
-    supplierPnr: app.supplierPnr,
-    voucherEarlyUnlocked: rawSnapshot?.voucherOverride?.earlyUnlocked === true,
   })
+  const hasSupplierPnr = Boolean((app.supplierPnr ?? "").trim())
+  const earlyUnlockedOverride =
+    rawSnapshot?.voucherOverride?.earlyUnlocked === true
 
-  if (!gate.allowed) {
-    if (gate.reason === "awaiting_supplier_issuance") {
-      const amountPaidPkr = Math.min(grandTotalPkr, verifiedLedgerPaid)
-      const balanceDuePkr = Math.max(0, grandTotalPkr - amountPaidPkr)
-      const settledInFull =
-        String(app.paymentStatus ?? "") === "paid_in_full" && balanceDuePkr === 0
-      return {
-        allowed: false,
-        httpStatus: 200,
-        reason: "awaiting_supplier_issuance",
-        referenceNumber: app.referenceNumber,
-        customerName: app.customerName,
-        paymentBanner: settledInFull
-          ? "PAID IN FULL"
-          : "DEPOSIT VERIFIED — BALANCE DUE",
-        grandTotalPkr,
-        amountPaidPkr,
-        balanceDuePkr,
-        companyInfo,
-        issuanceHoldHeading: PREPAID_ISSUANCE_HOLD_HEADING,
-        issuanceHoldMessage: PREPAID_ISSUANCE_HOLD_MESSAGE,
-      }
-    }
+  if (requiresIssuanceHold && !hasSupplierPnr && !earlyUnlockedOverride) {
+    const amountPaidPkr = Math.min(grandTotalPkr, verifiedLedgerPaid)
+    const balanceDuePkr = Math.max(0, grandTotalPkr - amountPaidPkr)
+    const settledInFull =
+      paymentStatusStr === "paid_in_full" && balanceDuePkr === 0
     return {
       allowed: false,
-      httpStatus: 403,
-      reason: gate.reason === "unapproved_status" ? "unapproved" : "awaiting_deposit",
+      httpStatus: 200,
+      reason: "awaiting_supplier_issuance",
       referenceNumber: app.referenceNumber,
+      customerName: app.customerName,
+      paymentBanner: settledInFull
+        ? "PAID IN FULL"
+        : "DEPOSIT VERIFIED — BALANCE DUE",
+      grandTotalPkr,
+      amountPaidPkr,
+      balanceDuePkr,
       companyInfo,
+      issuanceHoldHeading: PREPAID_ISSUANCE_HOLD_HEADING,
+      issuanceHoldMessage: PREPAID_ISSUANCE_HOLD_MESSAGE,
     }
   }
 
@@ -357,9 +358,13 @@ export async function resolvePublicVoucherByToken(
   const verificationUrl = `${appBaseUrl}/voucher/${encodeURIComponent(token)}`
   const qrSpec = buildQrSvgPath(verificationUrl)
 
-  const amountPaidPkr = gate.verifiedAmountPaidPkr
-  const balanceDuePkr = gate.balanceDuePkr
-  const isPaidInFull = gate.effectivePaymentStatus === "paid_in_full"
+  const amountPaidPkr = Math.min(grandTotalPkr, verifiedLedgerPaid)
+  const balanceDuePkr = Math.max(0, grandTotalPkr - amountPaidPkr)
+  const isPaidInFull =
+    paymentStatusStr === "paid_in_full" && balanceDuePkr === 0
+  const paymentBanner = isPaidInFull
+    ? ("PAID IN FULL" as const)
+    : ("DEPOSIT VERIFIED — BALANCE DUE" as const)
   const resolvedPackageMode: "with_flight" | "land_only" | null =
     groupItinerary.packageMode ??
     publicSnapshot?.packageMode ??
@@ -371,7 +376,7 @@ export async function resolvePublicVoucherByToken(
   return {
     allowed: true,
     httpStatus: 200,
-    paymentBanner: gate.paymentBanner,
+    paymentBanner,
     balanceDuePkr,
     amountPaidPkr,
     grandTotalPkr,

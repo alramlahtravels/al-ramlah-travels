@@ -7,6 +7,22 @@ export type VoucherBannerLabel =
   | "PAID IN FULL"
   | "DEPOSIT VERIFIED — BALANCE DUE"
 
+export const PREPAID_ISSUANCE_HOLD_HEADING =
+  "Approved · Confirming Airline & Hotel Issuance"
+
+export const PREPAID_ISSUANCE_HOLD_MESSAGE =
+  "Your booking is approved and payment has been verified. Our Askari 10, Lahore Cantt ticketing desk is confirming supplier airline & hotel issuance before releasing your QR Confirmation Voucher."
+
+export function requiresSupplierPnrVoucherGate(params: {
+  seatFulfillmentMode?: "held_allotment" | "prepaid_unheld" | "on_request" | null
+  bankSettlementReady?: boolean | null
+}): boolean {
+  return (
+    params.seatFulfillmentMode === "prepaid_unheld" ||
+    params.bankSettlementReady === false
+  )
+}
+
 export type AdminVoucherGateEvaluation =
   | {
       allowed: true
@@ -15,6 +31,7 @@ export type AdminVoucherGateEvaluation =
       grandTotalPkr: number
       verifiedAmountPaidPkr: number
       balanceDuePkr: number
+      earlyUnlockedOverride?: boolean
     }
   | {
       allowed: false
@@ -22,15 +39,20 @@ export type AdminVoucherGateEvaluation =
         | "unapproved_status"
         | "missing_quote"
         | "awaiting_verified_deposit"
+        | "awaiting_supplier_issuance"
       message: string
     }
 
 /**
  * Evaluates whether an application dossier is eligible to display/print an
- * Official Confirmation Voucher (`T-023`, `OD-04`, `OD-12`, `AUD-05a`):
- * Strictly requires `applicationStatus === "approved"` AND
- * `effectivePaymentStatus IN ("deposit_paid", "paid_in_full")` with positive verified payment.
- * Zero-deposit bookings (`depositRequiredPkr === 0`) require `paid_in_full`.
+ * Official Confirmation Voucher (`T-023`, `OD-04`, `OD-12`, `AUD-05a`, `Spec 0069 FLOW-14`):
+ * - Strictly requires `applicationStatus === "approved"` AND
+ *   `effectivePaymentStatus IN ("deposit_paid", "paid_in_full")` with positive verified payment.
+ * - Zero-deposit bookings (`depositRequiredPkr === 0`) require `paid_in_full`.
+ * - For `prepaid_unheld` or `bankSettlementReady === false` suppliers, holds the voucher behind
+ *   `"awaiting_supplier_issuance"` until `supplierPnr` is saved OR `super_admin` enables an
+ *   audited `voucherEarlyUnlocked` override. Normal `held_allotment` / `on_request` bookings
+ *   behave identically to baseline.
  */
 export function evaluateAdminVoucherGate(params: {
   applicationStatus: string
@@ -44,6 +66,10 @@ export function evaluateAdminVoucherGate(params: {
   quoteAmountPaidPkr?: number | null
   quotePaymentStatus?: string | null
   verifiedPaymentsSumPkr?: number | null
+  seatFulfillmentMode?: "held_allotment" | "prepaid_unheld" | "on_request" | null
+  bankSettlementReady?: boolean | null
+  supplierPnr?: string | null
+  voucherEarlyUnlocked?: boolean | null
 }): AdminVoucherGateEvaluation {
   if (params.applicationStatus !== "approved") {
     return {
@@ -136,6 +162,22 @@ export function evaluateAdminVoucherGate(params: {
     }
   }
 
+  const requiresPnrGate = requiresSupplierPnrVoucherGate({
+    seatFulfillmentMode: params.seatFulfillmentMode,
+    bankSettlementReady: params.bankSettlementReady,
+  })
+  const hasSupplierPnr =
+    typeof params.supplierPnr === "string" && params.supplierPnr.trim().length > 0
+  const hasEarlyUnlock = params.voucherEarlyUnlocked === true
+
+  if (requiresPnrGate && !hasSupplierPnr && !hasEarlyUnlock) {
+    return {
+      allowed: false,
+      reason: "awaiting_supplier_issuance",
+      message: `${PREPAID_ISSUANCE_HOLD_HEADING} — QR Confirmation Voucher is held until Supplier PNR is saved (or Super Admin enables Early-Unlock override).`,
+    }
+  }
+
   const effectiveStatusTyped: "deposit_paid" | "paid_in_full" =
     effectivePaymentStatus === "paid_in_full" ? "paid_in_full" : "deposit_paid"
   const balanceDuePkr = Math.max(0, grandTotalPkr - verifiedAmountPaidPkr)
@@ -151,6 +193,9 @@ export function evaluateAdminVoucherGate(params: {
     grandTotalPkr,
     verifiedAmountPaidPkr,
     balanceDuePkr,
+    ...(requiresPnrGate && !hasSupplierPnr && hasEarlyUnlock
+      ? { earlyUnlockedOverride: true }
+      : {}),
   }
 }
 

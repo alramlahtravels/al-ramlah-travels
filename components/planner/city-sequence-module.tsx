@@ -48,6 +48,12 @@ const SEQUENCES: SequenceOption[] = [
       "Land at Madinah Airport, visit Madinah first, travel to Makkah for Umrah, and return from Jeddah Airport",
   },
   {
+    id: "madinah_makkah_madinah",
+    label: "Madinah → Makkah → Madinah",
+    description:
+      "Land at Madinah Airport, visit Madinah first, perform Umrah in Makkah, return to Madinah, and depart from Madinah Airport",
+  },
+  {
     id: "makkah_madinah_makkah",
     label: "Makkah → Madinah → Makkah",
     description:
@@ -120,7 +126,7 @@ export function CitySequenceModule({
           </p>
         </div>
 
-        {/* Sequence Options — OD-09a: All 6 sequences remain selectable even when Visa is ON */}
+        {/* Sequence Options — OD-09a: All 7 sequences remain selectable even when Visa is ON */}
         <ToggleGroup
           multiple={false}
           value={[citySequence]}

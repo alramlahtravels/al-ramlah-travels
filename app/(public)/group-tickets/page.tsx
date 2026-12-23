@@ -36,7 +36,7 @@ export const metadata: Metadata = buildPublicMetadata({
 export default async function GroupTicketsHubPage() {
   const [tickets, popularCorridors, company] = await Promise.all([
     getPublicGroupTickets(),
-    getPopularPublicTicketCorridors(12),
+    getPopularPublicTicketCorridors(36),
     getCachedCompanyInfo(),
   ])
 

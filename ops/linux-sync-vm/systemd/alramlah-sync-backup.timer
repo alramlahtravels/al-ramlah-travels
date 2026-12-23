@@ -1,0 +1,12 @@
+[Unit]
+Description=Al Ramlah Travels Nightly Vendor Sync State Backup Timer (03:15 PKT / 22:15 UTC)
+
+[Timer]
+# Runs cleanly inside the 23:00-09:00 PKT quiet window when scheduled vendor sync is idle.
+OnCalendar=*-*-* 22:15:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+Unit=alramlah-sync-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -88,6 +88,7 @@ export interface KanbanApplicationItem {
   customerCity?: string
   adults: number
   children: number
+  childrenWithoutBed?: number
   infants: number
   totalPassportCount?: number
   bedAndSeatCount?: number
@@ -359,6 +360,8 @@ export function ApplicationsKanbanBoard({
   const [errorBanner, setErrorBanner] = React.useState<{
     message: string
     cardRef?: string
+    applicationId?: string
+    isVendorDrift?: boolean
   } | null>(null)
   const [quickPreviewCard, setQuickPreviewCard] =
     React.useState<KanbanApplicationItem | null>(null)
@@ -402,6 +405,8 @@ export function ApplicationsKanbanBoard({
           })
 
           if (!res.success) {
+            const isVendorDrift =
+              "code" in res && res.code === "VENDOR_DRIFT_CONFIRMATION_REQUIRED"
             const message =
               res.error ||
               "Status transition was rejected. Please review quote worksheet and seat allocations."
@@ -409,12 +414,18 @@ export function ApplicationsKanbanBoard({
             setErrorBanner({
               message,
               cardRef: app?.referenceNumber,
+              applicationId: movedAppId,
+              isVendorDrift,
             })
             toast.add({
-              title: app?.referenceNumber
-                ? `Action blocked for ${app.referenceNumber}`
-                : "Status move blocked",
-              description: message,
+              title: isVendorDrift
+                ? `Vendor drift blocked approval for ${app?.referenceNumber ?? "booking"}`
+                : app?.referenceNumber
+                  ? `Action blocked for ${app.referenceNumber}`
+                  : "Status move blocked",
+              description: isVendorDrift
+                ? `${message} Open the booking dossier to review live vendor drift and confirm.`
+                : message,
               type: "error",
             })
           } else {
@@ -449,6 +460,8 @@ export function ApplicationsKanbanBoard({
           setErrorBanner({
             message,
             cardRef: app?.referenceNumber,
+            applicationId: movedAppId,
+            isVendorDrift: false,
           })
           toast.add({
             title: "Status update failed",
@@ -633,13 +646,35 @@ export function ApplicationsKanbanBoard({
           className="rounded-xl border-status-danger-border bg-status-danger-bg p-3.5 text-xs text-status-danger shadow-sm animate-in fade-in-50 duration-200 motion-reduce:animate-none"
         >
           <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
-          <AlertDescription className="text-xs text-status-danger">
-            <span className="font-semibold text-status-danger">
-              {errorBanner.cardRef
-                ? `Action Blocked for [${errorBanner.cardRef}]: `
-                : "Action Blocked: "}
-            </span>
-            <span>{errorBanner.message}</span>
+          <AlertDescription className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-status-danger">
+            <div>
+              <span className="font-semibold text-status-danger">
+                {errorBanner.cardRef
+                  ? `Action Blocked for [${errorBanner.cardRef}]: `
+                  : "Action Blocked: "}
+              </span>
+              <span>{errorBanner.message}</span>
+            </div>
+            {errorBanner.applicationId && (
+              <Button
+                size="xs"
+                variant="outline"
+                className="border-status-danger-border bg-card text-xs font-semibold text-primary no-underline hover:bg-secondary hover:text-primary"
+                render={
+                  <Link
+                    href={`/admin/applications/${errorBanner.applicationId}`}
+                  />
+                }
+                nativeButton={false}
+              >
+                <span>
+                  {errorBanner.isVendorDrift
+                    ? "Review Drift & Confirm in Dossier"
+                    : "Open Booking Dossier"}
+                </span>
+                <ArrowUpRight data-icon="inline-end" aria-hidden="true" />
+              </Button>
+            )}
           </AlertDescription>
           <AlertAction>
             <button
@@ -1069,8 +1104,12 @@ function KanbanCardItem({
       <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-secondary/40 p-1.5 text-[11px] text-muted-foreground">
         <div className="flex items-center gap-1 font-medium text-foreground">
           <Users className="size-3 shrink-0 text-primary" aria-hidden="true" />
-          <span>
-            {card.adults}A, {card.children}C, {card.infants}I
+          <span className="tabular-nums">
+            {card.adults}A,{" "}
+            {(card.childrenWithoutBed ?? 0) > 0
+              ? `${Math.max(0, card.children - (card.childrenWithoutBed ?? 0))}CWB, ${card.childrenWithoutBed}CNB`
+              : `${card.children}C`}
+            , {card.infants}I
           </span>
         </div>
         {card.departureCity && (
@@ -1167,7 +1206,7 @@ function KanbanCardItem({
               aria-label={`Quick view application ${card.referenceNumber}`}
               title="Quick dossier preview"
               onClick={() => onQuickView(card)}
-              className="h-7 min-h-7 min-w-6 cursor-pointer border-border/80 text-muted-foreground hover:border-primary/50 hover:text-primary"
+              className="h-7 min-h-7 min-w-6 cursor-pointer border-border/80 text-muted-foreground hover:border-primary/50 hover:text-primary disabled:opacity-50"
             >
               <Eye className="size-3.5" aria-hidden="true" />
             </Button>

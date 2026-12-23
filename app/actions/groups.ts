@@ -8,6 +8,10 @@ import { z } from "zod"
 
 import { db, withTransaction, type TransactionClient } from "@/db"
 import * as schema from "@/db/schema"
+import {
+  parseMultiHotelOptionsJsonb,
+  type MultiHotelOption,
+} from "@/db/schema/jsonb-parsers"
 import { recordAuditLog } from "@/lib/audit-log"
 import { requireAdmin, requireSuperAdmin } from "@/lib/auth-guard"
 import { bumpInventoryRevisionTx } from "@/lib/domain/inventory-revision"
@@ -223,6 +227,22 @@ function revalidateGroupInventoryPaths(
   revalidateInventorySeoPaths(options)
 }
 
+function redactMultiHotelOptionsForStaff(
+  raw: unknown
+): MultiHotelOption[] {
+  return parseMultiHotelOptionsJsonb(raw).map((opt) => ({
+    ...opt,
+    vendorExternalRef: undefined,
+    netSharingPkr: null,
+    netQuintPkr: null,
+    netQuadPkr: null,
+    netTriplePkr: null,
+    netDoublePkr: null,
+    netChildWithoutBedPkr: null,
+    netInfantPkr: null,
+  }))
+}
+
 function redactGroupPackageForRole(
   row: typeof schema.groupPackages.$inferSelect,
   role: string
@@ -230,6 +250,9 @@ function redactGroupPackageForRole(
   if (role === "super_admin") {
     return row
   }
+  const safeMultiHotelOptions = redactMultiHotelOptionsForStaff(
+    row.multiHotelOptions
+  )
   return {
     ...row,
     supplierId: null,
@@ -244,15 +267,7 @@ function redactGroupPackageForRole(
     markupMode: null,
     markupValue: null,
     hasCustomMarkup: false,
-    multiHotelOptions: (row.multiHotelOptions ?? []).map((opt) => ({
-      ...opt,
-      vendorExternalRef: undefined,
-      netSharingPkr: null,
-      netQuintPkr: null,
-      netQuadPkr: null,
-      netTriplePkr: null,
-      netDoublePkr: null,
-    })),
+    multiHotelOptions: safeMultiHotelOptions,
   }
 }
 
@@ -316,21 +331,11 @@ export async function getStudioPackageMultiHotelOptionsAction(
   }
 
   const isSuperAdmin = session.user.role === "super_admin"
-  const rawOptions = Array.isArray(row.multiHotelOptions)
-    ? row.multiHotelOptions
-    : []
+  const rawOptions = parseMultiHotelOptionsJsonb(row.multiHotelOptions)
 
   const safeOptions = isSuperAdmin
     ? rawOptions
-    : rawOptions.map((opt) => ({
-        ...opt,
-        vendorExternalRef: undefined,
-        netSharingPkr: null,
-        netQuintPkr: null,
-        netQuadPkr: null,
-        netTriplePkr: null,
-        netDoublePkr: null,
-      }))
+    : redactMultiHotelOptionsForStaff(rawOptions)
 
   return {
     success: true as const,
@@ -364,26 +369,34 @@ async function upsertGroupPackageInTx(
     validated.markupValue !== null &&
     validated.markupValue !== undefined
 
-  const sanitizedMultiHotelOptions = validated.multiHotelOptions.map((opt) =>
-    isSuperAdmin
-      ? opt
-      : {
-          pkgCode: opt.pkgCode,
-          label: opt.label,
-          makkahHotelName: opt.makkahHotelName,
-          makkahDistance: opt.makkahDistance,
-          makkahShuttle: opt.makkahShuttle,
-          madinahHotelName: opt.madinahHotelName,
-          madinahDistance: opt.madinahDistance,
-          madinahShuttle: opt.madinahShuttle,
-          sharingPricePkr: opt.sharingPricePkr,
-          quintPricePkr: opt.quintPricePkr,
-          quadPricePkr: opt.quadPricePkr,
-          triplePricePkr: opt.triplePricePkr,
-          doublePricePkr: opt.doublePricePkr,
-          vendorExternalRef: opt.vendorExternalRef,
-        }
-  )
+  const sanitizedMultiHotelOptions: MultiHotelOption[] =
+    validated.multiHotelOptions.map((opt) =>
+      isSuperAdmin
+        ? opt
+        : {
+            pkgCode: opt.pkgCode,
+            label: opt.label,
+            makkahHotelName: opt.makkahHotelName,
+            makkahDistance: opt.makkahDistance,
+            makkahShuttle: opt.makkahShuttle,
+            makkahOrSimilar: opt.makkahOrSimilar,
+            makkahNights: opt.makkahNights,
+            madinahHotelName: opt.madinahHotelName,
+            madinahDistance: opt.madinahDistance,
+            madinahShuttle: opt.madinahShuttle,
+            madinahOrSimilar: opt.madinahOrSimilar,
+            madinahNights: opt.madinahNights,
+            stays: opt.stays,
+            sharingPricePkr: opt.sharingPricePkr,
+            quintPricePkr: opt.quintPricePkr,
+            quadPricePkr: opt.quadPricePkr,
+            triplePricePkr: opt.triplePricePkr,
+            doublePricePkr: opt.doublePricePkr,
+            childWithoutBedPricePkr: opt.childWithoutBedPricePkr,
+            infantPricePkr: opt.infantPricePkr,
+            vendorExternalRef: opt.vendorExternalRef,
+          }
+    )
 
   if (validated.id) {
     const [existingRow] = await tx
@@ -402,7 +415,9 @@ async function upsertGroupPackageInTx(
     const previousSlug = existingRow.slug
     const resolvedSlug = validated.slug || existingRow.slug
 
-    const existingMultiOptions = existingRow.multiHotelOptions ?? []
+    const existingMultiOptions = parseMultiHotelOptionsJsonb(
+      existingRow.multiHotelOptions
+    )
     const existingNetMap = new Map(
       existingMultiOptions.map((opt) => [opt.pkgCode, opt])
     )
@@ -411,45 +426,58 @@ async function upsertGroupPackageInTx(
       sanitizedMultiHotelOptions.length === 0 &&
       !clearMultiHotelOptions
 
-    const mergedMultiOptions = shouldPreserveExistingMultiOptions
-      ? existingMultiOptions
-      : sanitizedMultiHotelOptions.map((opt) => {
-          const prev = existingNetMap.get(opt.pkgCode)
-          if (!isSuperAdmin) {
-            return prev
-              ? {
-                  ...opt,
-                  netSharingPkr: prev.netSharingPkr,
-                  netQuintPkr: prev.netQuintPkr,
-                  netQuadPkr: prev.netQuadPkr,
-                  netTriplePkr: prev.netTriplePkr,
-                  netDoublePkr: prev.netDoublePkr,
-                }
-              : opt
-          }
-          if (!prev) return opt
-          return {
-            ...opt,
-            netSharingPkr:
-              opt.netSharingPkr !== undefined
-                ? opt.netSharingPkr
-                : prev.netSharingPkr,
-            netQuintPkr:
-              opt.netQuintPkr !== undefined
-                ? opt.netQuintPkr
-                : prev.netQuintPkr,
-            netQuadPkr:
-              opt.netQuadPkr !== undefined ? opt.netQuadPkr : prev.netQuadPkr,
-            netTriplePkr:
-              opt.netTriplePkr !== undefined
-                ? opt.netTriplePkr
-                : prev.netTriplePkr,
-            netDoublePkr:
-              opt.netDoublePkr !== undefined
-                ? opt.netDoublePkr
-                : prev.netDoublePkr,
-          }
-        })
+    const mergedMultiOptions: MultiHotelOption[] =
+      shouldPreserveExistingMultiOptions
+        ? existingMultiOptions
+        : sanitizedMultiHotelOptions.map((opt) => {
+            const prev = existingNetMap.get(opt.pkgCode)
+            if (!isSuperAdmin) {
+              return prev
+                ? {
+                    ...opt,
+                    netSharingPkr: prev.netSharingPkr,
+                    netQuintPkr: prev.netQuintPkr,
+                    netQuadPkr: prev.netQuadPkr,
+                    netTriplePkr: prev.netTriplePkr,
+                    netDoublePkr: prev.netDoublePkr,
+                    netChildWithoutBedPkr: prev.netChildWithoutBedPkr,
+                    netInfantPkr: prev.netInfantPkr,
+                  }
+                : opt
+            }
+            if (!prev) return opt
+            return {
+              ...opt,
+              netSharingPkr:
+                opt.netSharingPkr !== undefined
+                  ? opt.netSharingPkr
+                  : prev.netSharingPkr,
+              netQuintPkr:
+                opt.netQuintPkr !== undefined
+                  ? opt.netQuintPkr
+                  : prev.netQuintPkr,
+              netQuadPkr:
+                opt.netQuadPkr !== undefined
+                  ? opt.netQuadPkr
+                  : prev.netQuadPkr,
+              netTriplePkr:
+                opt.netTriplePkr !== undefined
+                  ? opt.netTriplePkr
+                  : prev.netTriplePkr,
+              netDoublePkr:
+                opt.netDoublePkr !== undefined
+                  ? opt.netDoublePkr
+                  : prev.netDoublePkr,
+              netChildWithoutBedPkr:
+                opt.netChildWithoutBedPkr !== undefined
+                  ? opt.netChildWithoutBedPkr
+                  : prev.netChildWithoutBedPkr,
+              netInfantPkr:
+                opt.netInfantPkr !== undefined
+                  ? opt.netInfantPkr
+                  : prev.netInfantPkr,
+            }
+          })
 
     const effectiveSupplierId =
       isSuperAdmin && validated.supplierId !== undefined

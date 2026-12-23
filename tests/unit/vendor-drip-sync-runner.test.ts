@@ -253,7 +253,7 @@ describe("Spec 0044: Canonical Anti-Burst Two-Phase Drip Vendor Sync Runner", ()
       enabled: false,
       disabledVendors: [],
       activeHoursPkt: { startHour: 9, endHour: 23 },
-      saerFlightsPerCycle: 12,
+      saerFlightsPerCycle: 10,
       upskyTabsPerCycle: 1,
       jinnahPagesPerCycle: 5,
       upskyHotelRatesTtlHours: 12,
@@ -923,9 +923,9 @@ describe("Spec 0044: Canonical Anti-Burst Two-Phase Drip Vendor Sync Runner", ()
     expect(bootRes.outcomes.saer?.reason).toBeUndefined()
     expect(bootRes.ok).toBe(true)
     expect(summaryCalls).toBe(1) // Phase 1 runs once
-    expect(bootRes.cyclesExecuted).toBe(2) // Wave 0 (12) + Wave 1 (3)
-    expect(deepBatches[0]?.length).toBe(12)
-    expect(deepBatches[1]?.length).toBe(3)
+    expect(bootRes.cyclesExecuted).toBe(2) // Wave 0 (10) + Wave 1 (5)
+    expect(deepBatches[0]?.length).toBe(10)
+    expect(deepBatches[1]?.length).toBe(5)
     expect(breatherWaits).toContain(60_000)
     expect(Object.keys(loadDeepCache(paths)).length).toBe(15)
   })

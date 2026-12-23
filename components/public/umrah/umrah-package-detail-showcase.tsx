@@ -34,6 +34,14 @@ import { AirlineLogo } from "@/components/public/airline-logo"
 import { ArabicText } from "@/components/public/arabic-text"
 import { formatPkr, toWaMeUrl } from "@/components/public/public-utils"
 import {
+  formatFlightStopSummary,
+  formatHotelMealPlanLabel,
+  formatTriStateMealShortLabel,
+  resolveInitialUmrahRoomAndAdults,
+  resolveOrderedHaramainStayDisplay,
+  snapAdultsForUmrahRoomTier,
+} from "@/components/seo/umrah-pricing-helpers"
+import {
   KaabaIcon,
   MadinahDomeIcon,
   SanctuaryHotelBanner,
@@ -52,12 +60,12 @@ import {
 import type {
   PublicFlightGroupCardDto,
   PublicFlightHotelOptionDto,
+  PublicTierWinnerAttributionDto,
   UmrahRoomOccupancyKey,
 } from "@/lib/umrah/flight-matrix-engine"
 import {
   resolveWholeRoomMultipleValidation,
   type PublicFlightHotelStayLegDto,
-  type PublicTierWinnerAttributionDto,
 } from "@/lib/umrah/vendor-winner-comparator"
 import { cn } from "@/lib/utils"
 
@@ -313,16 +321,44 @@ export function UmrahPackageDetailShowcase({
     selectedOptionCode,
   ])
 
+  const initialRoomSetup = useMemo(() => {
+    const leadOpt = options[0] ?? initialFlight.previewOption ?? null
+    const leadTiers: Array<{ key: UmrahRoomOccupancyKey; price: number }> = [
+      { key: "sharing", price: getRoomPrice(leadOpt, "sharing") },
+      { key: "quint", price: getRoomPrice(leadOpt, "quint") },
+      { key: "quad", price: getRoomPrice(leadOpt, "quad") },
+      { key: "triple", price: getRoomPrice(leadOpt, "triple") },
+      { key: "double", price: getRoomPrice(leadOpt, "double") },
+    ]
+    const preferredRoom = leadOpt?.lowestPositiveRoomType ?? "quad"
+    const preferredAdults =
+      initialFlight.packageMode === "with_flight" &&
+      initialFlight.seatsRemaining === 1
+        ? 1
+        : 2
+    const leadRules =
+      leadOpt?.tierWinners?.[preferredRoom]?.roomOccupancyRules ??
+      leadOpt?.roomOccupancyRules
+    return resolveInitialUmrahRoomAndAdults({
+      tiers: leadTiers,
+      preferredRoomType: preferredRoom,
+      preferredAdults,
+      childrenWithBed: 0,
+      roomOccupancyRules: leadRules,
+      maxSeats:
+        initialFlight.packageMode === "with_flight" &&
+        initialFlight.seatsRemaining > 0
+          ? initialFlight.seatsRemaining
+          : null,
+    })
+  }, [initialFlight.packageMode, initialFlight.previewOption, initialFlight.seatsRemaining, options])
+
   const [selectedRoom, setSelectedRoom] = useState<UmrahRoomOccupancyKey>(
-    () => activeOption?.lowestPositiveRoomType ?? "sharing"
+    () => initialRoomSetup.roomType
   )
-  const [adults, setAdults] = useState<number>(() =>
-    initialFlight.packageMode === "with_flight" &&
-    initialFlight.seatsRemaining === 1
-      ? 1
-      : 2
-  )
+  const [adults, setAdults] = useState<number>(() => initialRoomSetup.adults)
   const [children, setChildren] = useState<number>(0)
+  const [childrenWithoutBed, setChildrenWithoutBed] = useState<number>(0)
   const [infants, setInfants] = useState<number>(0)
 
   const currentFlightRef = useRef(activeFlight)
@@ -444,7 +480,24 @@ export function UmrahPackageDetailShowcase({
       ? activeTierWinner.mealIncluded
       : activeOption?.mealIncluded !== undefined
         ? activeOption.mealIncluded
-        : null
+        : activeFlight.mealIncluded ?? null
+  const activeMakkahOrSimilar = Boolean(
+    activeTierWinner?.makkahOrSimilar !== undefined
+      ? activeTierWinner.makkahOrSimilar
+      : (activeOption?.makkahOrSimilar ?? activeOption?.orSimilar)
+  )
+  const activeMadinahOrSimilar = Boolean(
+    activeTierWinner?.madinahOrSimilar !== undefined
+      ? activeTierWinner.madinahOrSimilar
+      : (activeOption?.madinahOrSimilar ?? activeOption?.orSimilar)
+  )
+  const activeHotelMealPlanRaw =
+    activeTierWinner?.hotelMealPlan !== undefined
+      ? activeTierWinner.hotelMealPlan
+      : (activeOption?.hotelMealPlan ?? null)
+  const activeHotelMealPlanLabel = activeHotelMealPlanRaw
+    ? formatHotelMealPlanLabel(activeHotelMealPlanRaw)
+    : null
   const activeBaggageAllowance =
     activeTierWinner?.baggageAllowance ??
     activeOption?.baggageAllowance ??
@@ -462,6 +515,9 @@ export function UmrahPackageDetailShowcase({
       activeIncludesVisa ? "Saudi E-Visa" : null,
       activeIncludesTransport ? "Ground Transfers" : null,
       activeIncludesZiyarat ? "Ziyarat Tours" : null,
+      activeHotelMealPlanLabel && activeHotelMealPlanLabel !== "Room Only"
+        ? `Hotel: ${activeHotelMealPlanLabel}`
+        : null,
       activeMealIncluded === true ? "In-Flight Meal" : null,
       ...activeGiftedInclusions,
     ].filter((item): item is string => Boolean(item && item.trim()))
@@ -479,6 +535,7 @@ export function UmrahPackageDetailShowcase({
     return []
   }, [
     activeGiftedInclusions,
+    activeHotelMealPlanLabel,
     activeIncludesTransport,
     activeIncludesVisa,
     activeIncludesZiyarat,
@@ -512,30 +569,72 @@ export function UmrahPackageDetailShowcase({
   const handleSelectRoom = useCallback(
     (room: UmrahRoomOccupancyKey) => {
       setSelectedRoom(room)
-      const minBeds = MIN_HOTEL_BEDS_BY_ROOM_TYPE[room]
-      if (adults + children < minBeds) {
-        setAdults(Math.max(1, minBeds - children))
+      const nextWinner = activeOption?.tierWinners?.[room] ?? null
+      const nextRules =
+        nextWinner?.roomOccupancyRules ?? activeOption?.roomOccupancyRules
+      const nextSeats = !isLandOnly
+        ? (nextWinner?.seatsRemaining ??
+          activeOption?.seatsRemaining ??
+          activeFlight.seatsRemaining)
+        : null
+      const snappedAdults = snapAdultsForUmrahRoomTier({
+        roomType: room,
+        desiredAdults: adults,
+        childrenWithBed: children,
+        roomOccupancyRules: nextRules,
+        maxSeats: nextSeats,
+      })
+      if (snappedAdults !== adults) {
+        setAdults(snappedAdults)
+        if (infants > snappedAdults) {
+          setInfants(snappedAdults)
+        }
       }
     },
-    [adults, children]
+    [
+      activeFlight.seatsRemaining,
+      activeOption?.roomOccupancyRules,
+      activeOption?.seatsRemaining,
+      activeOption?.tierWinners,
+      adults,
+      children,
+      infants,
+      isLandOnly,
+    ]
   )
 
   const maxSeatedLimit = !isLandOnly
     ? Math.max(1, Math.min(30, activeSeatsRemaining))
     : 30
 
+  const effectiveRoomOccupancyRules =
+    activeTierWinner?.roomOccupancyRules ?? activeOption?.roomOccupancyRules
+  const effectiveChildWithoutBedPricePkr = Math.max(
+    0,
+    Math.round(
+      activeTierWinner?.childWithoutBedPricePkr ??
+        activeOption?.childWithoutBedPricePkr ??
+        0
+    )
+  )
+  const effectiveChildrenWithoutBed =
+    effectiveChildWithoutBedPricePkr > 0 ? childrenWithoutBed : 0
+
   const adjustAdults = useCallback(
     (delta: number) => {
       const next = Math.max(
         1,
-        Math.min(Math.max(1, maxSeatedLimit - children), adults + delta)
+        Math.min(
+          Math.max(1, maxSeatedLimit - children - effectiveChildrenWithoutBed),
+          adults + delta
+        )
       )
       setAdults(next)
       if (infants > next) {
         setInfants(next)
       }
     },
-    [adults, children, infants, maxSeatedLimit]
+    [adults, children, effectiveChildrenWithoutBed, infants, maxSeatedLimit]
   )
 
   const adjustChildren = useCallback(
@@ -543,13 +642,43 @@ export function UmrahPackageDetailShowcase({
       const next = Math.max(
         0,
         Math.min(
-          Math.max(0, Math.min(20, maxSeatedLimit - adults)),
+          Math.max(
+            0,
+            Math.min(
+              20 - effectiveChildrenWithoutBed,
+              maxSeatedLimit - adults - effectiveChildrenWithoutBed
+            )
+          ),
           children + delta
         )
       )
       setChildren(next)
     },
-    [adults, children, maxSeatedLimit]
+    [adults, children, effectiveChildrenWithoutBed, maxSeatedLimit]
+  )
+
+  const adjustChildrenWithoutBed = useCallback(
+    (delta: number) => {
+      if (effectiveChildWithoutBedPricePkr <= 0) return
+      const next = Math.max(
+        0,
+        Math.min(
+          Math.max(
+            0,
+            Math.min(20 - children, maxSeatedLimit - adults - children)
+          ),
+          childrenWithoutBed + delta
+        )
+      )
+      setChildrenWithoutBed(next)
+    },
+    [
+      adults,
+      children,
+      childrenWithoutBed,
+      effectiveChildWithoutBedPricePkr,
+      maxSeatedLimit,
+    ]
   )
 
   const adjustInfants = useCallback(
@@ -567,16 +696,6 @@ export function UmrahPackageDetailShowcase({
       : [...PRIMARY_ROOM_TIERS]
   }, [activeOption])
 
-  const effectiveRoomOccupancyRules =
-    activeTierWinner?.roomOccupancyRules ?? activeOption?.roomOccupancyRules
-  const effectiveChildWithoutBedPricePkr = Math.max(
-    0,
-    Math.round(
-      activeTierWinner?.childWithoutBedPricePkr ??
-        activeOption?.childWithoutBedPricePkr ??
-        0
-    )
-  )
   const effectiveInfantPricePkr =
     activeTierWinner?.infantPricePkr ??
     activeOption?.infantPricePkr ??
@@ -585,12 +704,16 @@ export function UmrahPackageDetailShowcase({
 
   const adultUnitPkr = getRoomPrice(activeOption, selectedRoom)
   const bedTravellers = adults + children
+  const seatedTravellers = adults + children + effectiveChildrenWithoutBed
   const infantUnitPkr = Math.max(0, effectiveInfantPricePkr)
   const hasUnpricedInfant = infants > 0 && infantUnitPkr <= 0
   const bedsSubtotalPkr = adultUnitPkr > 0 ? bedTravellers * adultUnitPkr : 0
+  const childrenNoBedSubtotalPkr =
+    effectiveChildrenWithoutBed * effectiveChildWithoutBedPricePkr
   const infantsSubtotalPkr =
     infantUnitPkr > 0 ? infants * Math.round(infantUnitPkr) : 0
-  const estimatedTotalPkr = bedsSubtotalPkr + infantsSubtotalPkr
+  const estimatedTotalPkr =
+    bedsSubtotalPkr + childrenNoBedSubtotalPkr + infantsSubtotalPkr
   const minBedsForRoom = MIN_HOTEL_BEDS_BY_ROOM_TYPE[selectedRoom]
   const roomValidation = useMemo(
     () =>
@@ -601,7 +724,8 @@ export function UmrahPackageDetailShowcase({
       ),
     [selectedRoom, bedTravellers, effectiveRoomOccupancyRules]
   )
-  const isOverOptionSeats = !isLandOnly && bedTravellers > activeSeatsRemaining
+  const isOverOptionSeats =
+    !isLandOnly && seatedTravellers > activeSeatsRemaining
 
   const heroRoomKey =
     activeOption?.lowestPositiveRoomType ??
@@ -625,7 +749,45 @@ export function UmrahPackageDetailShowcase({
     activeFlight.airlineIataCode,
     shortAirlineName
   )
-  const arrivalCode = activeFlight.arrivalAirportCode ?? "JED"
+  const activeMakkahNights =
+    activeOption?.makkahNights ?? activeFlight.makkahNights
+  const activeMadinahNights =
+    activeOption?.madinahNights ?? activeFlight.madinahNights
+  const orderedStay = useMemo(
+    () =>
+      resolveOrderedHaramainStayDisplay({
+        arrivalAirportCode: activeFlight.arrivalAirportCode,
+        citySequence: activeFlight.citySequence,
+        stays: activeOption?.stays,
+        makkahNights: activeMakkahNights,
+        madinahNights: activeMadinahNights,
+        packageMode: activeFlight.packageMode,
+      }),
+    [
+      activeFlight.arrivalAirportCode,
+      activeFlight.citySequence,
+      activeFlight.packageMode,
+      activeMadinahNights,
+      activeMakkahNights,
+      activeOption?.stays,
+    ]
+  )
+  const flightStopInfo = useMemo(
+    () =>
+      formatFlightStopSummary({
+        isDirect: activeFlight.isDirect,
+        stopsCount: activeFlight.stopsCount,
+        viaAirportCode: activeFlight.viaAirportCode,
+        segments: activeFlight.segments,
+      }),
+    [
+      activeFlight.isDirect,
+      activeFlight.segments,
+      activeFlight.stopsCount,
+      activeFlight.viaAirportCode,
+    ]
+  )
+  const arrivalCode = orderedStay.arrivalAirportCode ?? "JED"
   const returnCode = activeFlight.returnAirportCode ?? arrivalCode
   const arrivalCityLabel = SAUDI_AIRPORT_CITY_MAP[arrivalCode] ?? arrivalCode
   const outboundArrival = formatArrivalTimeDisplay(
@@ -636,11 +798,6 @@ export function UmrahPackageDetailShowcase({
     activeFlight.returnArrivalTime,
     activeFlight.returnArrivesNextDay
   )
-
-  const activeMakkahNights =
-    activeOption?.makkahNights ?? activeFlight.makkahNights
-  const activeMadinahNights =
-    activeOption?.madinahNights ?? activeFlight.madinahNights
 
   const makkahName = formatHotelDisplayName(
     activeOption?.makkahHotelName ?? "Verified Makkah Hotel"
@@ -693,11 +850,19 @@ export function UmrahPackageDetailShowcase({
           roomType: selectedRoom,
           adults,
           children,
+          childrenWithoutBed: effectiveChildrenWithoutBed,
           infants,
         },
       })
     )
-  }, [activeOption, adults, children, infants, selectedRoom])
+  }, [
+    activeOption,
+    adults,
+    children,
+    effectiveChildrenWithoutBed,
+    infants,
+    selectedRoom,
+  ])
 
   const quoteSummaryMessage = useMemo(() => {
     const maskedBatch = maskPublicVendorCode(activeFlight.batchCode)
@@ -717,7 +882,7 @@ export function UmrahPackageDetailShowcase({
     const flightPart = isLandOnly
       ? "Land-Only Ground Package"
       : `${activeFlight.gatewayCode} to ${arrivalCode} (${formatDateShort(activeFlight.outboundDate)})`
-    const partyPart = `${adults} Adults, ${children} Children, ${infants} Infants`
+    const partyPart = `${adults} Adults, ${children} Children${effectiveChildrenWithoutBed > 0 ? `, ${effectiveChildrenWithoutBed} Children (No Bed)` : ""}, ${infants} Infants`
     const totalPart =
       adultUnitPkr > 0
         ? `${formatPkr(estimatedTotalPkr)}${hasUnpricedInfant ? " + Infant rate on request" : ""}`
@@ -736,6 +901,7 @@ export function UmrahPackageDetailShowcase({
     adults,
     arrivalCode,
     children,
+    effectiveChildrenWithoutBed,
     estimatedTotalPkr,
     hasUnpricedInfant,
     infants,
@@ -875,7 +1041,10 @@ export function UmrahPackageDetailShowcase({
 
                   <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs">
                     <span className="rounded-full bg-background px-2.5 py-0.5 font-semibold text-primary">
-                      {activeFlight.isDirect ? "Non-stop" : "Connecting"}
+                      {flightStopInfo.badgeLabel}
+                    </span>
+                    <span className="rounded-full border border-gold-border/60 bg-accent/65 px-2.5 py-0.5 font-mono font-semibold text-primary tabular-nums">
+                      {orderedStay.sequencePill}
                     </span>
                     {activeBaggageAllowance ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-background px-2.5 py-0.5 font-medium text-muted-foreground">
@@ -886,11 +1055,9 @@ export function UmrahPackageDetailShowcase({
                         <span>{activeBaggageAllowance}</span>
                       </span>
                     ) : null}
-                    {activeMealIncluded !== null ? (
-                      <span className="rounded-full bg-background px-2.5 py-0.5 font-medium text-muted-foreground">
-                        {activeMealIncluded ? "Meal Included" : "No Meal"}
-                      </span>
-                    ) : null}
+                    <span className="rounded-full bg-background px-2.5 py-0.5 font-medium text-muted-foreground">
+                      {formatTriStateMealShortLabel(activeMealIncluded)}
+                    </span>
                   </div>
                 </div>
 
@@ -971,59 +1138,69 @@ export function UmrahPackageDetailShowcase({
 
           {/* Row B — 4 Sanctuary Icon Stat Tiles */}
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="flex flex-col justify-between gap-1 rounded-xl border border-border/70 bg-secondary/50 p-3.5">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-gold-text">
-                <KaabaIcon className="size-4" />
-                <span>Makkah Stay</span>
-              </div>
-              <div className="flex items-baseline gap-1.5">
-                <span className="font-mono text-xl font-bold text-primary tabular-nums">
-                  {activeMakkahNights}
-                </span>
-                <span className="text-xs font-semibold text-primary">
-                  Nights in Makkah
-                </span>
-              </div>
-              <span className="truncate text-xs text-muted-foreground">
-                {makkahName} ({makkahDistanceLabel})
-              </span>
-            </div>
-
-            <div className="flex flex-col justify-between gap-1 rounded-xl border border-border/70 bg-secondary/50 p-3.5">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-gold-text">
-                <MadinahDomeIcon className="size-4" />
-                <span>Madinah Stay</span>
-              </div>
-              {hasMadinahHotel && madinahName ? (
-                <>
+            {orderedStay.cityOrder.map((cityKey) =>
+              cityKey === "makkah" ? (
+                <div
+                  key="tile-makkah"
+                  className="flex flex-col justify-between gap-1 rounded-xl border border-border/70 bg-secondary/50 p-3.5"
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-gold-text">
+                    <KaabaIcon className="size-4" />
+                    <span>Makkah Stay</span>
+                  </div>
                   <div className="flex items-baseline gap-1.5">
                     <span className="font-mono text-xl font-bold text-primary tabular-nums">
-                      {activeMadinahNights}
+                      {activeMakkahNights}
                     </span>
                     <span className="text-xs font-semibold text-primary">
-                      Nights in Madinah
+                      Nights in Makkah
                     </span>
                   </div>
                   <span className="truncate text-xs text-muted-foreground">
-                    {madinahName} ({madinahDistanceLabel})
+                    {makkahName} ({makkahDistanceLabel})
                   </span>
-                </>
+                </div>
               ) : (
-                <>
-                  <div className="flex items-baseline gap-1.5">
-                    <span className="font-mono text-xl font-bold text-primary tabular-nums">
-                      0
-                    </span>
-                    <span className="text-xs font-semibold text-primary">
-                      Makkah-Only Stay
-                    </span>
+                <div
+                  key="tile-madinah"
+                  className="flex flex-col justify-between gap-1 rounded-xl border border-border/70 bg-secondary/50 p-3.5"
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-gold-text">
+                    <MadinahDomeIcon className="size-4" />
+                    <span>Madinah Stay</span>
                   </div>
-                  <span className="truncate text-xs text-muted-foreground">
-                    Direct Makkah sanctuary focus
-                  </span>
-                </>
-              )}
-            </div>
+                  {hasMadinahHotel && madinahName ? (
+                    <>
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="font-mono text-xl font-bold text-primary tabular-nums">
+                          {activeMadinahNights}
+                        </span>
+                        <span className="text-xs font-semibold text-primary">
+                          Nights in Madinah
+                        </span>
+                      </div>
+                      <span className="truncate text-xs text-muted-foreground">
+                        {madinahName} ({madinahDistanceLabel})
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="font-mono text-xl font-bold text-primary tabular-nums">
+                          0
+                        </span>
+                        <span className="text-xs font-semibold text-primary">
+                          Makkah-Only Stay
+                        </span>
+                      </div>
+                      <span className="truncate text-xs text-muted-foreground">
+                        Direct Makkah sanctuary focus
+                      </span>
+                    </>
+                  )}
+                </div>
+              )
+            )}
 
             <div className="flex flex-col justify-between gap-1 rounded-xl border border-border/70 bg-secondary/50 p-3.5">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-gold-text">
@@ -1178,6 +1355,84 @@ export function UmrahPackageDetailShowcase({
                   ) : null}
                 </div>
 
+                {!flightStopInfo.isDirect &&
+                (flightStopInfo.outboundLegs.length > 0 ||
+                  flightStopInfo.viaCode) ? (
+                  <div className="flex flex-col gap-1 rounded-xl border border-gold-border/60 bg-accent/40 px-4 py-2.5 text-xs">
+                    <span className="font-semibold text-primary">
+                      Connecting Flight Routing ({flightStopInfo.badgeLabel})
+                    </span>
+                    {flightStopInfo.outboundLegs.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground tabular-nums">
+                        {flightStopInfo.outboundLegs.map((leg, idx) => (
+                          <span key={`show-out-${idx}`}>
+                            Outbound Leg {idx + 1}:{" "}
+                            <span className="font-mono font-semibold text-foreground">
+                              {leg.from} → {leg.to}
+                            </span>
+                            {leg.flightNumber ? (
+                              <>
+                                {" "}
+                                (
+                                <span className="font-mono">
+                                  {leg.flightNumber}
+                                </span>
+                                )
+                              </>
+                            ) : null}
+                            {leg.departureTime && leg.arrivalTime ? (
+                              <>
+                                {" "}
+                                <span className="font-mono">
+                                  {leg.departureTime}
+                                </span>{" "}
+                                to{" "}
+                                <span className="font-mono">
+                                  {leg.arrivalTime}
+                                </span>
+                              </>
+                            ) : null}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                    {flightStopInfo.returnLegs.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground tabular-nums">
+                        {flightStopInfo.returnLegs.map((leg, idx) => (
+                          <span key={`show-ret-${idx}`}>
+                            Return Leg {idx + 1}:{" "}
+                            <span className="font-mono font-semibold text-foreground">
+                              {leg.from} → {leg.to}
+                            </span>
+                            {leg.flightNumber ? (
+                              <>
+                                {" "}
+                                (
+                                <span className="font-mono">
+                                  {leg.flightNumber}
+                                </span>
+                                )
+                              </>
+                            ) : null}
+                            {leg.departureTime && leg.arrivalTime ? (
+                              <>
+                                {" "}
+                                <span className="font-mono">
+                                  {leg.departureTime}
+                                </span>{" "}
+                                to{" "}
+                                <span className="font-mono">
+                                  {leg.arrivalTime}
+                                </span>
+                              </>
+                            ) : null}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
                 {/* Return Leg */}
                 <div className="flex flex-col justify-between gap-3 rounded-xl border border-border/70 bg-secondary/45 p-4 sm:flex-row sm:items-center">
                   <div className="flex items-center gap-3">
@@ -1274,175 +1529,199 @@ export function UmrahPackageDetailShowcase({
                 hasMadinahHotel ? "md:grid-cols-2" : ""
               )}
             >
-              {/* Makkah Hotel Card */}
-              <article className="group flex flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xs">
-                <SanctuaryHotelBanner
-                  city="makkah"
-                  hotelName={makkahName}
-                  nights={activeMakkahNights}
-                  imageUrl={activeOption?.makkahHotelImageUrl}
-                  stars={activeOption?.makkahStars}
-                />
+              {orderedStay.cityOrder.map((cityKey) =>
+                cityKey === "makkah" ? (
+                  <article
+                    key="card-makkah"
+                    className="group flex flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xs"
+                  >
+                    <SanctuaryHotelBanner
+                      city="makkah"
+                      hotelName={makkahName}
+                      nights={activeMakkahNights}
+                      imageUrl={activeOption?.makkahHotelImageUrl}
+                      stars={activeOption?.makkahStars}
+                    />
 
-                <div className="flex flex-1 flex-col justify-between gap-3 p-4">
-                  <div className="flex flex-col gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {activeOption?.makkahHotelSlug ? (
-                        <Link
-                          href={`/hotels/makkah/${encodeURIComponent(activeOption.makkahHotelSlug)}`}
-                          className="text-base font-bold text-primary underline decoration-gold-text/45 underline-offset-4 transition-colors hover:text-gold-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
-                        >
-                          {makkahName}
-                        </Link>
-                      ) : (
-                        <h3 className="text-base font-bold text-primary">
-                          {makkahName}
-                        </h3>
-                      )}
+                    <div className="flex flex-1 flex-col justify-between gap-3 p-4">
+                      <div className="flex flex-col gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {activeOption?.makkahHotelSlug ? (
+                            <Link
+                              href={`/hotels/makkah/${encodeURIComponent(activeOption.makkahHotelSlug)}`}
+                              className="text-base font-bold text-primary underline decoration-gold-text/45 underline-offset-4 transition-colors hover:text-gold-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
+                            >
+                              {makkahName}
+                            </Link>
+                          ) : (
+                            <h3 className="text-base font-bold text-primary">
+                              {makkahName}
+                            </h3>
+                          )}
 
-                      {(activeOption?.makkahOrSimilar ??
-                        activeOption?.orSimilar) ? (
-                        <span className="rounded-md bg-secondary px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                          or similar
-                        </span>
-                      ) : null}
-                    </div>
+                          {activeMakkahOrSimilar ? (
+                            <span className="rounded-md bg-secondary px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                              or similar
+                            </span>
+                          ) : null}
 
-                    <div className="flex items-start gap-2 text-xs text-muted-foreground sm:text-sm">
-                      <MapPin
-                        className="mt-0.5 size-4 shrink-0 text-gold-text"
-                        aria-hidden="true"
-                      />
-                      <span>
-                        {makkahDistanceLabel}
-                        {activeOption?.makkahIsShuttle &&
-                        !/shuttle/i.test(makkahDistanceLabel)
-                          ? " (Dedicated Shuttle)"
-                          : ""}
-                      </span>
-                    </div>
+                          {activeHotelMealPlanLabel &&
+                          activeHotelMealPlanLabel !== "Room Only" ? (
+                            <span className="rounded-md border border-gold-border/60 bg-accent/55 px-2 py-0.5 text-xs font-semibold text-primary">
+                              {activeHotelMealPlanLabel}
+                            </span>
+                          ) : null}
+                        </div>
 
-                    {activeOption?.makkahRoad ? (
-                      <p className="text-xs leading-relaxed text-muted-foreground">
-                        {activeOption.makkahRoad}
-                      </p>
-                    ) : null}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
-                    {activeOption?.makkahHotelSlug ? (
-                      <Link
-                        href={`/hotels/makkah/${encodeURIComponent(activeOption.makkahHotelSlug)}`}
-                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-secondary px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
-                      >
-                        <span>View Hotel Profile</span>
-                      </Link>
-                    ) : null}
-
-                    {makkahMapUrl ? (
-                      <a
-                        href={makkahMapUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
-                      >
-                        <MapPin
-                          className="size-3.5 text-gold-text"
-                          aria-hidden="true"
-                        />
-                        <span>Open in Google Maps</span>
-                        <ExternalLink className="size-3" aria-hidden="true" />
-                      </a>
-                    ) : null}
-                  </div>
-                </div>
-              </article>
-
-              {/* Madinah Hotel Card */}
-              {hasMadinahHotel && madinahName ? (
-                <article className="group flex flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xs">
-                  <SanctuaryHotelBanner
-                    city="madinah"
-                    hotelName={madinahName}
-                    nights={activeMadinahNights}
-                    imageUrl={activeOption?.madinahHotelImageUrl}
-                    stars={activeOption?.madinahStars}
-                  />
-
-                  <div className="flex flex-1 flex-col justify-between gap-3 p-4">
-                    <div className="flex flex-col gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        {activeOption?.madinahHotelSlug ? (
-                          <Link
-                            href={`/hotels/madinah/${encodeURIComponent(activeOption.madinahHotelSlug)}`}
-                            className="text-base font-bold text-primary underline decoration-gold-text/45 underline-offset-4 transition-colors hover:text-gold-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
-                          >
-                            {madinahName}
-                          </Link>
-                        ) : (
-                          <h3 className="text-base font-bold text-primary">
-                            {madinahName}
-                          </h3>
-                        )}
-
-                        {(activeOption?.madinahOrSimilar ??
-                          activeOption?.orSimilar) ? (
-                          <span className="rounded-md bg-secondary px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                            or similar
+                        <div className="flex items-start gap-2 text-xs text-muted-foreground sm:text-sm">
+                          <MapPin
+                            className="mt-0.5 size-4 shrink-0 text-gold-text"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {makkahDistanceLabel}
+                            {activeOption?.makkahIsShuttle &&
+                            !/shuttle/i.test(makkahDistanceLabel)
+                              ? " (Dedicated Shuttle)"
+                              : ""}
                           </span>
+                        </div>
+
+                        {activeOption?.makkahRoad ? (
+                          <p className="text-xs leading-relaxed text-muted-foreground">
+                            {activeOption.makkahRoad}
+                          </p>
                         ) : null}
                       </div>
 
-                      <div className="flex items-start gap-2 text-xs text-muted-foreground sm:text-sm">
-                        <MapPin
-                          className="mt-0.5 size-4 shrink-0 text-gold-text"
-                          aria-hidden="true"
-                        />
-                        <span>
-                          {madinahDistanceLabel}
-                          {activeOption?.madinahIsShuttle &&
-                          !/shuttle/i.test(madinahDistanceLabel ?? "")
-                            ? " (Dedicated Shuttle)"
-                            : ""}
-                        </span>
+                      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+                        {activeOption?.makkahHotelSlug ? (
+                          <Link
+                            href={`/hotels/makkah/${encodeURIComponent(activeOption.makkahHotelSlug)}`}
+                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-secondary px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
+                          >
+                            <span>View Hotel Profile</span>
+                          </Link>
+                        ) : null}
+
+                        {makkahMapUrl ? (
+                          <a
+                            href={makkahMapUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
+                          >
+                            <MapPin
+                              className="size-3.5 text-gold-text"
+                              aria-hidden="true"
+                            />
+                            <span>Open in Google Maps</span>
+                            <ExternalLink
+                              className="size-3"
+                              aria-hidden="true"
+                            />
+                          </a>
+                        ) : null}
                       </div>
-
-                      {activeOption?.madinahRoad ? (
-                        <p className="text-xs leading-relaxed text-muted-foreground">
-                          {activeOption.madinahRoad}
-                        </p>
-                      ) : null}
                     </div>
+                  </article>
+                ) : hasMadinahHotel && madinahName ? (
+                  <article
+                    key="card-madinah"
+                    className="group flex flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xs"
+                  >
+                    <SanctuaryHotelBanner
+                      city="madinah"
+                      hotelName={madinahName}
+                      nights={activeMadinahNights}
+                      imageUrl={activeOption?.madinahHotelImageUrl}
+                      stars={activeOption?.madinahStars}
+                    />
 
-                    <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
-                      {activeOption?.madinahHotelSlug ? (
-                        <Link
-                          href={`/hotels/madinah/${encodeURIComponent(activeOption.madinahHotelSlug)}`}
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-secondary px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
-                        >
-                          <span>View Hotel Profile</span>
-                        </Link>
-                      ) : null}
+                    <div className="flex flex-1 flex-col justify-between gap-3 p-4">
+                      <div className="flex flex-col gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {activeOption?.madinahHotelSlug ? (
+                            <Link
+                              href={`/hotels/madinah/${encodeURIComponent(activeOption.madinahHotelSlug)}`}
+                              className="text-base font-bold text-primary underline decoration-gold-text/45 underline-offset-4 transition-colors hover:text-gold-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
+                            >
+                              {madinahName}
+                            </Link>
+                          ) : (
+                            <h3 className="text-base font-bold text-primary">
+                              {madinahName}
+                            </h3>
+                          )}
 
-                      {madinahMapUrl ? (
-                        <a
-                          href={madinahMapUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
-                        >
+                          {activeMadinahOrSimilar ? (
+                            <span className="rounded-md bg-secondary px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                              or similar
+                            </span>
+                          ) : null}
+
+                          {activeHotelMealPlanLabel &&
+                          activeHotelMealPlanLabel !== "Room Only" ? (
+                            <span className="rounded-md border border-gold-border/60 bg-accent/55 px-2 py-0.5 text-xs font-semibold text-primary">
+                              {activeHotelMealPlanLabel}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="flex items-start gap-2 text-xs text-muted-foreground sm:text-sm">
                           <MapPin
-                            className="size-3.5 text-gold-text"
+                            className="mt-0.5 size-4 shrink-0 text-gold-text"
                             aria-hidden="true"
                           />
-                          <span>Open in Google Maps</span>
-                          <ExternalLink className="size-3" aria-hidden="true" />
-                        </a>
-                      ) : null}
+                          <span>
+                            {madinahDistanceLabel}
+                            {activeOption?.madinahIsShuttle &&
+                            !/shuttle/i.test(madinahDistanceLabel ?? "")
+                              ? " (Dedicated Shuttle)"
+                              : ""}
+                          </span>
+                        </div>
+
+                        {activeOption?.madinahRoad ? (
+                          <p className="text-xs leading-relaxed text-muted-foreground">
+                            {activeOption.madinahRoad}
+                          </p>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+                        {activeOption?.madinahHotelSlug ? (
+                          <Link
+                            href={`/hotels/madinah/${encodeURIComponent(activeOption.madinahHotelSlug)}`}
+                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-secondary px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
+                          >
+                            <span>View Hotel Profile</span>
+                          </Link>
+                        ) : null}
+
+                        {madinahMapUrl ? (
+                          <a
+                            href={madinahMapUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
+                          >
+                            <MapPin
+                              className="size-3.5 text-gold-text"
+                              aria-hidden="true"
+                            />
+                            <span>Open in Google Maps</span>
+                            <ExternalLink
+                              className="size-3"
+                              aria-hidden="true"
+                            />
+                          </a>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
-                </article>
-              ) : null}
+                  </article>
+                ) : null
+              )}
             </div>
 
             {activeStayLegs ? (
@@ -1581,7 +1860,7 @@ export function UmrahPackageDetailShowcase({
                     <button
                       type="button"
                       aria-label="Increase adults"
-                      disabled={adults + children >= maxSeatedLimit}
+                      disabled={seatedTravellers >= maxSeatedLimit}
                       onClick={() => adjustAdults(1)}
                       className="inline-flex size-9 items-center justify-center rounded-lg border border-border bg-background text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
                     >
@@ -1594,17 +1873,11 @@ export function UmrahPackageDetailShowcase({
                 <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-secondary/45 px-3.5 py-2.5">
                   <div className="flex flex-col">
                     <span className="text-sm font-semibold text-primary">
-                      Children
+                      Children (With Bed)
                     </span>
                     <span className="text-xs text-muted-foreground">
-                      2 to 11 yrs, with bed
+                      2 to 11 yrs, full bed
                     </span>
-                    {effectiveChildWithoutBedPricePkr > 0 ? (
-                      <span className="text-xs text-muted-foreground tabular-nums">
-                        No-bed option:{" "}
-                        {formatPkr(effectiveChildWithoutBedPricePkr)}
-                      </span>
-                    ) : null}
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -1623,7 +1896,8 @@ export function UmrahPackageDetailShowcase({
                       type="button"
                       aria-label="Increase children"
                       disabled={
-                        children >= 20 || adults + children >= maxSeatedLimit
+                        children + effectiveChildrenWithoutBed >= 20 ||
+                        seatedTravellers >= maxSeatedLimit
                       }
                       onClick={() => adjustChildren(1)}
                       className="inline-flex size-9 items-center justify-center rounded-lg border border-border bg-background text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
@@ -1632,6 +1906,50 @@ export function UmrahPackageDetailShowcase({
                     </button>
                   </div>
                 </div>
+
+                {effectiveChildWithoutBedPricePkr > 0 ? (
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-secondary/45 px-3.5 py-2.5">
+                    <div className="flex flex-col">
+                      <span className="text-sm font-semibold text-primary">
+                        Children (No Bed)
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        {isLandOnly
+                          ? "2 to 11 yrs, 0 beds"
+                          : "2 to 11 yrs, 0 beds, 1 seat"}
+                      </span>
+                      <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                        {formatPkr(effectiveChildWithoutBedPricePkr)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        aria-label="Decrease children without bed"
+                        disabled={childrenWithoutBed <= 0}
+                        onClick={() => adjustChildrenWithoutBed(-1)}
+                        className="inline-flex size-9 items-center justify-center rounded-lg border border-border bg-background text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
+                      >
+                        <Minus className="size-4" aria-hidden="true" />
+                      </button>
+                      <span className="min-w-7 text-center font-mono text-sm font-bold text-primary tabular-nums">
+                        {childrenWithoutBed}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase children without bed"
+                        disabled={
+                          children + effectiveChildrenWithoutBed >= 20 ||
+                          seatedTravellers >= maxSeatedLimit
+                        }
+                        onClick={() => adjustChildrenWithoutBed(1)}
+                        className="inline-flex size-9 items-center justify-center rounded-lg border border-border bg-background text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
+                      >
+                        <Plus className="size-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
 
                 {/* Infants Stepper */}
                 <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-secondary/45 px-3.5 py-2.5">
@@ -1697,11 +2015,29 @@ export function UmrahPackageDetailShowcase({
                     </span>
                   </div>
 
+                  {effectiveChildrenWithoutBed > 0 ? (
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-muted-foreground">
+                        {effectiveChildrenWithoutBed}{" "}
+                        {effectiveChildrenWithoutBed === 1
+                          ? "Child (No Bed)"
+                          : "Children (No Bed)"}{" "}
+                        x{" "}
+                        <span className="font-mono font-semibold text-primary tabular-nums">
+                          {formatPkr(effectiveChildWithoutBedPricePkr)}
+                        </span>
+                      </span>
+                      <span className="font-mono font-semibold text-primary tabular-nums">
+                        {formatPkr(childrenNoBedSubtotalPkr)}
+                      </span>
+                    </div>
+                  ) : null}
+
                   {infants > 0 ? (
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="text-muted-foreground">
                         {infants} {infants === 1 ? "Infant" : "Infants"} (0
-                        beds, 0 seats) x{" "}
+                        beds{isLandOnly ? "" : ", 0 seats"}) x{" "}
                         <span className="font-mono font-semibold text-primary tabular-nums">
                           {infantUnitPkr > 0
                             ? formatPkr(infantUnitPkr)
@@ -1731,7 +2067,7 @@ export function UmrahPackageDetailShowcase({
                       role="alert"
                       className="rounded-lg border border-status-danger-border bg-status-danger-bg px-3 py-2 text-xs font-medium text-status-danger"
                     >
-                      {bedTravellers} seated guests exceeds the{" "}
+                      {seatedTravellers} seated guests exceeds the{" "}
                       {activeSeatsRemaining} seat(s) available for this room
                       option.
                     </p>
@@ -1837,11 +2173,24 @@ export function UmrahPackageDetailShowcase({
                     aria-hidden="true"
                   />
                   <span>
-                    <strong className="text-primary">
-                      Makkah Entry via Jeddah (JED):
-                    </strong>{" "}
-                    Makkah has no airport; Makkah-first itineraries arrive at
-                    Jeddah (JED) with ground or Haramain rail transfer.
+                    {orderedStay.startsInMadinah ? (
+                      <>
+                        <strong className="text-primary">
+                          Madinah-First Entry via Madinah (MED):
+                        </strong>{" "}
+                        This itinerary begins in Madinah al-Munawwarah via
+                        Prince Mohammad bin Abdulaziz Airport (MED) before
+                        traveling south to Makkah al-Mukarramah.
+                      </>
+                    ) : (
+                      <>
+                        <strong className="text-primary">
+                          Makkah Entry via Jeddah (JED):
+                        </strong>{" "}
+                        Makkah has no airport; Makkah-first itineraries arrive
+                        at Jeddah (JED) with ground or Haramain rail transfer.
+                      </>
+                    )}
                   </span>
                 </li>
 
@@ -2003,37 +2352,39 @@ export function UmrahPackageDetailShowcase({
 
             {/* Compact Selected Hotel Summary Box */}
             <div className="flex flex-col gap-2 rounded-xl bg-secondary/55 p-3 text-xs">
-              <div className="flex items-start gap-2">
-                <KaabaIcon className="mt-0.5 size-4 shrink-0 text-gold-text" />
-                <div className="min-w-0 flex-1">
-                  <span className="font-bold text-primary">
-                    <span className="font-mono tabular-nums">
-                      {activeMakkahNights}
-                    </span>{" "}
-                    Nights
-                  </span>{" "}
-                  <span className="font-semibold text-foreground">
-                    {makkahName}
-                  </span>
-                </div>
-              </div>
-
-              {hasMadinahHotel && madinahName ? (
-                <div className="flex items-start gap-2">
-                  <MadinahDomeIcon className="mt-0.5 size-4 shrink-0 text-gold-text" />
-                  <div className="min-w-0 flex-1">
-                    <span className="font-bold text-primary">
-                      <span className="font-mono tabular-nums">
-                        {activeMadinahNights}
+              {orderedStay.cityOrder.map((cityKey) =>
+                cityKey === "makkah" ? (
+                  <div key="sticky-makkah" className="flex items-start gap-2">
+                    <KaabaIcon className="mt-0.5 size-4 shrink-0 text-gold-text" />
+                    <div className="min-w-0 flex-1">
+                      <span className="font-bold text-primary">
+                        <span className="font-mono tabular-nums">
+                          {activeMakkahNights}
+                        </span>{" "}
+                        Nights
                       </span>{" "}
-                      Nights
-                    </span>{" "}
-                    <span className="font-semibold text-foreground">
-                      {madinahName}
-                    </span>
+                      <span className="font-semibold text-foreground">
+                        {makkahName}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              ) : null}
+                ) : hasMadinahHotel && madinahName ? (
+                  <div key="sticky-madinah" className="flex items-start gap-2">
+                    <MadinahDomeIcon className="mt-0.5 size-4 shrink-0 text-gold-text" />
+                    <div className="min-w-0 flex-1">
+                      <span className="font-bold text-primary">
+                        <span className="font-mono tabular-nums">
+                          {activeMadinahNights}
+                        </span>{" "}
+                        Nights
+                      </span>{" "}
+                      <span className="font-semibold text-foreground">
+                        {madinahName}
+                      </span>
+                    </div>
+                  </div>
+                ) : null
+              )}
 
               {activeOptions.length > 1 ? (
                 <a
@@ -2124,7 +2475,8 @@ export function UmrahPackageDetailShowcase({
                     type="button"
                     aria-label="Sticky increase children"
                     disabled={
-                      children >= 20 || adults + children >= maxSeatedLimit
+                      children + effectiveChildrenWithoutBed >= 20 ||
+                      seatedTravellers >= maxSeatedLimit
                     }
                     onClick={() => adjustChildren(1)}
                     className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-background text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
@@ -2133,6 +2485,40 @@ export function UmrahPackageDetailShowcase({
                   </button>
                 </div>
               </div>
+
+              {effectiveChildWithoutBedPricePkr > 0 ? (
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-secondary/45 px-3 py-2 text-xs">
+                  <span className="font-semibold text-primary">
+                    Child (No Bed)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-label="Sticky decrease children without bed"
+                      disabled={childrenWithoutBed <= 0}
+                      onClick={() => adjustChildrenWithoutBed(-1)}
+                      className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-background text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
+                    >
+                      <Minus className="size-3.5" aria-hidden="true" />
+                    </button>
+                    <span className="min-w-6 text-center font-mono text-xs font-bold text-primary tabular-nums">
+                      {childrenWithoutBed}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Sticky increase children without bed"
+                      disabled={
+                        children + effectiveChildrenWithoutBed >= 20 ||
+                        seatedTravellers >= maxSeatedLimit
+                      }
+                      onClick={() => adjustChildrenWithoutBed(1)}
+                      className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-background text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
+                    >
+                      <Plus className="size-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              ) : null}
 
               <div className="flex items-center justify-between gap-2 rounded-xl bg-secondary/45 px-3 py-2 text-xs">
                 <span className="font-semibold text-primary">Infants</span>

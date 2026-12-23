@@ -107,11 +107,11 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 91  | Spec 0066 · Policy-compliant direct-beats-reseller per-tier winner engine, option-scoped truthfulness, whole-room multiples, `307` failover & split stays                                    | Slice 87   | done |
 | 92  | Spec 0067 · Admin fulfillment workbench, drift approval gate, pre-approval reassign/swap, Studio sync control plane, quarantined/staged inspector & Catalog wholesale benchmarks             | Slice 88   | done |
 | 93  | Spec 0068 · Multi vendor sync foundation, schema migration, deduplication, runner resilience, and MCP v2.1 contract                                                                         | Slice 89   | done |
-| 94  | End to end booking, swap, voucher safety, storefront, and SEO truthfulness across all vendors                                                                                               | Slice 90   | planned |
-| 95  | SAER.PK v2 quota safe direct HTTP sync rewrite, portal provenance, Land Only packages, Hotel Stays SAR tariffs, and discount canary                                                         | Slice 91   | planned |
-| 96  | SkyPass Travel & Tours dual engine onboarding (direct Group Tickets cutover and grouped staged Umrah packages feed)                                                                         | Slice 92   | planned |
-| 97  | KPT Travels Multan direct originator onboarding, dual TOTP authentication, Ticket Only and Umrah packages, and live SAR hotel and transport rates                                           | Slice 93   | planned |
-| 98  | Linux Cloud Sync VM deployment for automated 24/7 static IP multi vendor syncing (`from spec 0068`)                                                                                         | Slice 94   | planned |
+| 94  | Spec 0069 · End to end booking, swap, voucher safety, storefront, and SEO truthfulness across all vendors                                                                                   | Slice 90   | done |
+| 95  | Spec 0070 · SAER.PK v2 quota safe direct HTTP sync rewrite, portal provenance, Land Only packages, Hotel Stays SAR tariffs, and discount canary                                             | Slice 91   | done |
+| 96  | Spec 0071 · SkyPass Travel & Tours dual engine onboarding (direct Group Tickets cutover and grouped staged Umrah packages feed)                                                             | Slice 92   | done |
+| 97  | Spec 0072 · KPT Travels Multan direct originator onboarding, dual TOTP authentication, Ticket Only and Umrah packages, and live SAR hotel and transport rates                               | Slice 93   | done |
+| 98  | Spec 0073 · Linux Cloud Sync VM deployment for automated 24/7 static IP multi vendor syncing                                                                                                | Slice 94   | done    |
 
 ## Foundations
 
@@ -1527,48 +1527,80 @@ spec [0068](docs/specs/0068-multi-vendor-sync-foundation-dedup-resilience-and-mc
 
 ## Slice 90: End to end booking, swap, voucher safety, storefront, and SEO truthfulness across all vendors
 
-### 94. Slice 90 · End to end booking, swap, voucher safety, storefront, and SEO truthfulness across all vendors · planned · needs a decision · Beta
+### 94. Slice 90 · Spec 0069 · End to end booking, swap, voucher safety, storefront, and SEO truthfulness across all vendors · done · Beta
 
 Standardize pilgrim booking, fulfillment, voucher, storefront, and SEO behavior across all vendor models while preserving the agency WhatsApp first workflow: enforce Adult only ticket rules and passenger aware backup offer failover across UI and Server Actions; unify all four Umrah booking interfaces for zero sharing defaults, whole room multiples, Child Without Bed steppers, and Land Only arrival and own flight collection; preserve exact super admin copyable portal booking IDs, fulfillment policy cues, and UpSky gross payable versus commission credit math in Admin Dossier while always masking vendor codes on printable vouchers; refresh immutable snapshots, clear old supplier PNRs, and enforce target compatibility and Land Only support on admin Reassign and Swap; add the prepaid unheld QR voucher safety gate requiring a supplier PNR (with a super admin early unlock override) plus departure expiry checks on pilgrim quote acceptance and active PNR warnings on cancellation; surface accurate 1 Stop flight segments and Madinah first arrival order across boards, modals, Custom Builder, tracker, Dossier, and vouchers; and fix JSON LD time formatting, the 28 days national route, duration facet gaps, missing Saudi and Gulf airports and carriers, and regional city IndexNow coverage.
 **Done when:** Adult only tickets, zero sharing packages, whole room multiples, CWB, Land Only, 1 Stop, and Madinah first itineraries quote, book, swap, track, and render accurately end to end, prepaid unheld bookings hold the confirmed QR voucher until supplier PNR or super admin override, super admin Dossier exposes copyable portal booking references with zero staff or public leakage, all SEO routes and JSON LD pass validation, and typecheck, lint, ui lint, unit tests, build, and `cdd:check` all pass.
+spec [0069](docs/specs/0069-booking-swap-voucher-storefront-and-seo-truthfulness.md) · code in `db/schema/jsonb-parsers.ts`, `lib/domain/`, `lib/umrah/`, `lib/seo/`, `lib/validations/`, `app/actions/`, `app/(public)/`, `app/admin/(dashboard)/applications/[id]/`, `components/public/`, `components/seo/`, `components/planner/`, `components/admin/`
 
-- [ ] Design it (spec): `/architect end to end booking swap voucher storefront and seo truthfulness`
+- [x] Design it (spec): `/architect end to end booking swap voucher storefront and seo truthfulness` ([0069](docs/specs/0069-booking-swap-voucher-storefront-and-seo-truthfulness.md))
+- [x] Build it: `/develop end to end booking swap voucher storefront and seo truthfulness`
+  - [x] Milestone 1 (`69A` Backend Core): Additive JSONB parsers, Adult-Only ticket policy & family backup failover, Group Ticket child fare snapshots, Land-Only arrival/own-flight persistence, hardened Reassign/Swap (`with_flight <-> land_only`, synced Flight-Matrix options, full snapshot refresh, stale PNR clear), 3 drift blind-spot fixes, active-only `vendor_sync_items` snapshot lookup, `upstreamRefs`/`fulfillmentPolicy`/UpSky `comtype=1` breakdown with `T-061` redaction, prepaid QR voucher safety gate + audited `super_admin` early-unlock override, active-PNR cancel guard, quote-accept expiry guard, 1-Stop segments, Madinah-first 3-leg chaining & tri-state meals (`AC-1`–`AC-6`)
+  - [x] Milestone 2 (`69B` SEO & Public Storefront UI): `DEDUP-15` ISO-8601 JSON-LD normalization, `DEDUP-16` airport/carrier/corridor/`28-days`/facet/IndexNow coverage, Custom Builder `madinah_makkah_madinah`, unified 4 Umrah booking UIs (zero-sharing defaults, whole-room multiples, CWB, Land-Only, `tierWinners` refresh), Adult-Only/1-Stop/tri-state meal Ticket Explorer & Modal, Flight Board/Card, Status Tracker & Public Voucher `awaiting_supplier_issuance` hold UI (`AC-1`, `AC-2`, `AC-5`, `AC-6`, `AC-7`)
+  - [x] Milestone 3 (`69C` Admin Desk, Dossier, Kanban & Printable Voucher UI): Copyable `super_admin` Portal Booking Reference Checklist, UpSky gross/commission breakdown, `T-061` staff redaction, always-masked `ART-...` printable vouchers, explicit CWB & Hotel Beds vs Flight/Coach Seats manifest, prepaid voucher hold + early-unlock override controls, active-PNR cancel guard, upgraded Reassign/Swap workbench (`land_only_package` + Flight-Matrix options), Kanban drift deep-link & Studio per-option curation preservation (`AC-3`–`AC-6`)
+- [x] Verify it: `/check verify end to end booking swap voucher storefront and seo truthfulness` (`ui:lint` `0` FAIL across `192` files, `next typegen` + `typecheck` + `tests/e2e` `tsc` `0`, `npm run lint` `0` errors, `npm run build` `0` across `207` static/SSG pages, `cdd:check` `9/9`)
+- [x] Test it: `/test end to end booking swap voucher storefront and seo truthfulness` (`spec-0069` `35/35` unit tests across `spec-0069-booking-swap-and-voucher`, `spec-0069-storefront-and-seo`, `spec-0069-admin-desk-and-redaction` + full `68`-file / `565`-test `tests/unit` & `tests/seo` suite passing)
 
 ## Slice 91: SAER.PK v2 quota safe direct HTTP sync rewrite, Land Only packages, and Hotel Stays SAR tariffs
 
-### 95. Slice 91 · SAER.PK v2 quota safe direct HTTP sync rewrite, Land Only packages, and Hotel Stays SAR tariffs · planned · needs a decision · Beta
+### 95. Slice 91 · Spec 0070 · SAER.PK v2 quota safe direct HTTP sync rewrite, Land Only packages, and Hotel Stays SAR tariffs · done · Beta
 
 Rebuild the SAER.PK integration around direct HTTP with proper Bearer token rotation, split bounded RPCs well below the 300 second ceiling, and strict rolling hourly request limits well below the live portal quota, eliminating browser background tab stalls, duplicate flight expansions, single flight 404 reconciliation blocks, and ignored offset pagination; add portal level provenance tagging for resold UpSky and SkyPass ticket cutover without touching SAER 40 hotel Umrah packages, grouped Land Only package syncing, 12 hour contracted Hotel Stays SAR benchmark syncing, CWB and Infant pricing with quote and 16,000 PKR discount drift canaries, and clean hotel and baggage normalization.
 **Done when:** the rewritten SAER integration runs end to end through the runner and ingestion pipeline within strict hourly request limits with zero bursts or retry loops, syncs With Flight Umrah, Group Tickets, grouped Land Only packages, and 40 contracted SAR hotel tariffs cleanly, tags upstream portals accurately for ticket standby failover, and passes full unit, integration, and `cdd:check` gates.
+spec [0070](docs/specs/0070-saer-v2-quota-safe-direct-sync-rewrite.md) · code in `C:\dev\saer-mcp`, `lib/vendor-sync-runner/`, `tests/unit/`
 
-- [ ] Design it (spec): `/architect saer v2 quota safe direct sync rewrite`
+- [x] Design it (spec): `/architect saer v2 quota safe direct sync rewrite` ([0070](docs/specs/0070-saer-v2-quota-safe-direct-sync-rewrite.md))
+- [x] Build it: `/develop saer v2 quota safe direct sync rewrite`
+  - [x] Milestone 1 (`Wave 1` — `C:\dev\saer-mcp` `:8789`): Pure Node 22 direct HTTP client, Bearer-to-Bearer JWT rotation, rolling hourly quota ledger, `:59..:03` `502` `transient_reload`, split bounded RPCs (`summary`, `deep_flights <= 10`, single-call `tickets`, grouped `land_only`, 12h `hotel_stays` SAR), `portal_<24hex>` provenance, CWB/Infant & `16,000 PKR` discount canary (`al-ramlah-vendor-sync/v2.1`)
+  - [x] Milestone 2 (`Wave 2` — `web/` Cutover): Remove `"saer"` from `CDP_BACKED_RUNNER_VENDORS`, wire split bounded SAER scopes in `lib/vendor-sync-runner/`, and reconcile multi-harness MCP configs, `AGENTS.md`, and `scope.md`
+- [x] Verify it: `/check verify saer v2 quota safe direct sync rewrite` (`saer-mcp` build/typecheck/lint/tests + `web/` release gates & `cdd:check` `9/9`)
+- [x] Test it: `/test saer v2 quota safe direct sync rewrite` (`saer-mcp` offline Vitest suites + `web/` Wave 2 contract & runner suites)
 
 ## Slice 92: SkyPass Travel & Tours dual engine onboarding and SAER Portal 2 cutover
 
-### 96. Slice 92 · SkyPass Travel & Tours dual engine onboarding and SAER Portal 2 cutover · planned · needs a decision · Beta
+### 96. Slice 92 · Spec 0071 · SkyPass Travel & Tours dual engine onboarding and SAER Portal 2 cutover · done · Beta
 
 Build and onboard a dedicated pure HTTP integration for SkyPass Travel & Tours using split bounded RPCs covering both live Group Tickets (published directly to supersede SAER Portal 2 resold copies plus newly surfaced corridors and 1 Stop routes) and the independent Umrah Packages feed (exported grouped per flight card and ingested staged with delta hashing for Studio review until settlement bank details are confirmed), enforcing a strict read only route allowlist that blocks mutating seat soft holds and cross agency PNR pages, Sucuri pacing and HTML challenge detection, cookie domain pinning, HTML entity decoding, zero sharing coercion to On Request, Adult only ticket tagging, and stable flight keys.
 **Done when:** the new SkyPass integration syncs all live Group Tickets and grouped Umrah Packages end to end with zero mutating seat hold calls and zero cross agency PNR exposure, Group Tickets publish live and supersede SAER Portal 2 copies cleanly, Umrah Packages stay staged with delta hash skipping, and all adapter, ingestion, UI, and `cdd:check` gates pass.
+spec [0071](docs/specs/0071-skypass-dual-engine-onboarding-and-cutover.md) · code in `C:\dev\skypass-mcp`, `lib/vendor-sync-runner/`, `scripts/verify-cdd.mjs`, `.mcp.json`, `web/.mcp.json`, `.gemini/settings.json`, `.agents/plugins/al-ramlah-workspace/mcp_config.json`, `tests/unit/`
 
-- [ ] Design it (spec): `/architect skypass dual engine onboarding and cutover`
+- [x] Design it (spec): `/architect skypass dual engine onboarding and cutover` ([0071](docs/specs/0071-skypass-dual-engine-onboarding-and-cutover.md))
+- [x] Build it: `/develop skypass dual engine onboarding and cutover`
+  - [x] Milestone 1 (`Wave 1` — `C:\dev\skypass-mcp` `:8794`): Pure Node 22 HTTP MCP `v2.1` server & coordinator (`x-skypass-token`), mechanical read-only URL/method allowlist blocking seat soft-holds & cross-agency PNR leaks, Sucuri pacing/challenge breaker, Engine A Group Tickets (`1-Stop`, Adult-only, bounded `probeBookingDetails`), Engine B grouped Umrah packages (HTML decode, zero-sharing `null`, `bankSettlementReady: false`)
+  - [x] Milestone 2 (`Wave 2` — `web/` Cutover & 7/7 MCP Parity): Wire split SkyPass RPCs in `lib/vendor-sync-runner/`, register `skypass` across all workspace MCP configs, upgrade `verify-cdd.mjs` Gate 3 to `7/7`, and verify SAER Portal #2 `backup_standby` cutover + staged Umrah ingestion
+- [x] Verify it: `/check verify skypass dual engine onboarding and cutover` (`skypass-mcp` build/typecheck/lint/tests + `web/` release gates & `cdd:check` `9/9`)
+- [x] Test it: `/test skypass dual engine onboarding and cutover` (`skypass-mcp` offline Vitest suites + `web/` Wave 2 cutover & contract suites)
 
 ## Slice 93: KPT Travels Multan direct originator onboarding and live SAR benchmarks
 
-### 97. Slice 93 · KPT Travels Multan direct originator onboarding and live SAR benchmarks · planned · needs a decision · Beta
+### 97. Slice 93 · Spec 0072 · KPT Travels Multan direct originator onboarding and live SAR benchmarks · done · Beta
 
 Build and onboard a dedicated pure HTTP integration for KPT Travels (Kahror Pacca Travels) with dual TOTP authentication (unattended local TOTP seed mode with clock skew checks and clean fallback to 24 hour morning operator login with zero retry cooldown and Studio TOTP alerts on expiry), bypassing the portal home page crash to ingest Multan Umrah packages (including direct Multan to Madinah flights with Madinah Makkah Madinah 3 leg stays and the lowest Infant fare), separate Ticket Only fares with child and infant pricing, and live contracted SAR hotel and transport rates (merging split hotel rows and tracking exchange rate canaries) while stripping hidden wholesale inputs and quarantining known upstream data corruption.
 **Done when:** the new KPT Travels integration authenticates safely under both TOTP modes, syncs Multan Umrah packages, Ticket Only fares, and live SAR hotel and transport benchmarks from minimal single pass fetches without leaking hidden inputs or ingesting quarantined junk rows, and passes all adapter, ingestion, UI, and `cdd:check` gates.
+spec [0072](docs/specs/0072-kpt-travels-multan-direct-originator-onboarding.md) · code in `C:\dev\kpttravels-mcp`, `lib/vendor-sync-runner/`, `scripts/verify-cdd.mjs`, `.mcp.json`, `web/.mcp.json`, `.gemini/settings.json`, `.agents/plugins/al-ramlah-workspace/mcp_config.json`, `tests/unit/`
 
-- [ ] Design it (spec): `/architect kpt travels multan direct originator onboarding`
+- [x] Design it (spec): `/architect kpt travels multan direct originator onboarding` ([0072](docs/specs/0072-kpt-travels-multan-direct-originator-onboarding.md))
+- [x] Build it: `/develop kpt travels multan direct originator onboarding`
+  - [x] Milestone 1 (`Wave 1` — `C:\dev\kpttravels-mcp` `:8793`): Pure Node 22 HTTP MCP `v2.1` server & coordinator (`x-kpt-token`), dual-mode RFC 6238 TOTP auth (`totp_seed` clock-skew guard + `totp_manual_24h` `totp_required` cooldown), `/index.php` crash bypass, Multan `MUX-MED-MUX` 3-leg Umrah & Ticket-Only parsers, SAR hotel/transport benchmarks (`df_roe = 75`), hidden-input stripping & corruption quarantine
+  - [x] Milestone 2 (`Wave 2` — `web/` Cutover & 7/7 MCP Parity): Wire split KPT RPCs in `lib/vendor-sync-runner/`, register `kpttravels` across all workspace MCP configs, upgrade `verify-cdd.mjs` Gate 3 to `7/7`, and verify `madinah_makkah_madinah` + SAR `vendor_catalog_rates` offline contract tests
+- [x] Verify it: `/check verify kpt travels multan direct originator onboarding` (`kpttravels-mcp` build/typecheck/lint/tests + `web/` release gates & `cdd:check` `9/9`)
+- [x] Test it: `/test kpt travels multan direct originator onboarding` (`kpttravels-mcp` offline Vitest suites + `web/` Wave 2 KPT contract & runner suites)
 
 ## Slice 94: Linux Cloud Sync VM deployment for automated 24/7 static IP multi vendor syncing
 
-### 98. Slice 94 · Linux Cloud Sync VM deployment for automated 24/7 static IP multi vendor syncing (`from spec 0068`) · planned · needs a decision · Beta
+### 98. Slice 94 · Spec 0073 · Linux Cloud Sync VM deployment for automated 24/7 static IP multi vendor syncing · done · Beta
 
-Deploy the OS agnostic canonical vendor sync runner and all seven scheduled MCP coordinators onto a dedicated small Linux cloud VM with a static IP, persistent disk for session cookies, state, and Chromium profiles, and automated `systemd` or Docker scheduling during `09:00` to `23:00` PKT, controlled remotely through Admin Studio pause, resume, cadence, and alert monitoring so syncing runs continuously without relying on a local Windows laptop.
-**Done when:** the cloud VM deployment manifests, container or `systemd` definitions, secret injection runbook, remote health and session recovery flow, and end to end cloud sync verification pass with zero duplicate sync scripts and full `cdd:check` compliance.
+Deploy the OS agnostic canonical vendor sync runner and all seven scheduled MCP coordinators onto a dedicated small Linux cloud VM (`2 vCPU / 4 GB RAM`, Ubuntu 24.04 LTS) with a static IPv4, persistent attached disk (`/var/lib/alramlah`) for session cookies, state, and Chromium profiles (strictly isolated to `upsky` `:9334` and `tfctours` `:9336`), and automated lingering `systemd --user` scheduling (`alramlah-vendor-sync.timer`, `45min` active timer with `09:00` to `23:00` PKT enforced inside canonical `npm run vendor:sync`), controlled remotely through Admin Studio pause, resume, cadence, and alert monitoring so syncing runs continuously without relying on a local Windows laptop.
+**Done when:** the cloud VM deployment manifests (`web/ops/linux-sync-vm/`), lingering `systemd` user unit definitions, zero-secret `.env.example` templates, provisioning/healthcheck/backup scripts, `RB-14` operations and laptop-decommission runbook, and automated unit + `cdd:check` verification pass with zero duplicate sync scripts and full constitutional compliance.
+spec [0073](docs/specs/0073-linux-cloud-sync-vm-deployment.md) · code in `ops/linux-sync-vm/`, `docs/audit/runbooks/RB-14-linux-cloud-sync-vm-ops.md`, `tests/unit/spec-0073-linux-sync-vm.test.ts`
 
-- [ ] Design it (spec): `/architect linux cloud sync vm deployment`
+- [x] Design it (spec): `/architect linux cloud sync vm deployment` ([0073](docs/specs/0073-linux-cloud-sync-vm-deployment.md))
+- [x] Build it: `/develop linux cloud sync vm deployment`
+  - [x] Milestone 1 (`73A` — Systemd Units & Zero-Secret Env Pack): 14 lingering `systemd --user` units (`alramlah-vendor-sync.{service,timer}`, `alramlah-mcp-coordinators.target`, 7× loopback `127.0.0.1` `alramlah-mcp-*.service` `:8788`–`:8794`, 2× CDP-only `alramlah-cdp-{upsky,tfctours}.service` `:9334`/`:9336`, `alramlah-sync-backup.{service,timer}` `22:15 UTC` / `03:15 PKT`) + 8 secret-free `.env.example` templates under `web/ops/linux-sync-vm/`
+  - [x] Milestone 2 (`73B` — Idempotent Linux Ops Scripts): LF-clean `set -euo pipefail` `provision-sync-vm.sh` (paused-by-default `config.json`, `chrony`, UFW SSH-only, `fail2ban`, Node 22, non-Snap Google Chrome + `xvfb`/`x11vnc`), strictly read-only `healthcheck-sync-vm.sh`, and `umask 077` `backup-sync-state.sh` (`age`/`gpg` optional encryption, `*sync.lock*`/`mcp/*/token` exclusion, 14-day retention)
+  - [x] Milestone 3 (`73C` — Operations Runbook & Governance): `RB-14-linux-cloud-sync-vm-ops.md` (provisioning, mandatory Windows laptop `schedule:uninstall` cutover, SSH-tunneled UpSky/TFC CDP/VNC & KPT Mode A/B TOTP refresh, `/admin/studio` remote ops, DR) + `INDEX.md` & `scope.md` sync
+- [x] Verify it: `/check verify linux cloud sync vm deployment` (`cdd:check` `9/9`, `typecheck`, `lint`, `bash -n`, link & secret audits)
+- [x] Test it: `/test linux cloud sync vm deployment` ([spec-0073-linux-sync-vm.test.ts](tests/unit/spec-0073-linux-sync-vm.test.ts) — `7/7` manifest, port, loopback, 2-vendor CDP, zero-secret & hygiene assertions passing)
 
 ## Deferred
 

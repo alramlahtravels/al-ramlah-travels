@@ -125,6 +125,7 @@ export const customJourneyApplicationSchema = z
         "makkah_madinah",
         "madinah_makkah",
         "makkah_madinah_makkah",
+        "madinah_makkah_madinah",
         "makkah_madinah_jeddah",
         "makkah_only",
         "madinah_only",
@@ -487,10 +488,21 @@ export const customUmrahApplicationSchema = customJourneyApplicationSchema
 
 export const groupBookingSchema = z.object({
   groupPackageId: z.string().uuid(),
-  groupDepartureId: z.string().uuid(),
+  groupDepartureId: z.string().uuid().optional().nullable().or(z.literal("")),
   selectedRoomType: z.enum(["sharing", "quint", "double", "triple", "quad"]),
-  selectedMultiHotelOptionCode: z.string().trim().max(64).optional(),
-  passengers: passengerCountsSchema,
+  selectedMultiHotelOptionCode: z.string().trim().max(160).optional(),
+  preferredArrivalDate: isoDateFieldSchema.optional().nullable().or(z.literal("")),
+  ownFlightDetails: z
+    .string()
+    .trim()
+    .max(300, "Own flight details cannot exceed 300 characters")
+    .optional()
+    .nullable(),
+  passengers: passengerCountsSchema.and(
+    z.object({
+      childrenWithoutBed: z.number().int().min(0).max(20).default(0).optional(),
+    })
+  ),
   contact: customerContactSchema,
   clientSubmissionId: z.string().trim().min(8).max(64).optional(),
   honeypot: z.string().max(0, "Automated submission rejected").optional(),

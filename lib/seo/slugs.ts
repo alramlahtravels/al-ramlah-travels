@@ -6,6 +6,8 @@ export type PakistanGatewayCitySlug =
   | "faisalabad"
   | "peshawar"
   | "quetta"
+  | "dera-ghazi-khan"
+  | "rahim-yar-khan"
 
 export type HaramainCitySlug = "makkah" | "madinah"
 
@@ -26,7 +28,17 @@ export interface PakistanGatewayCityInfo {
   routeSegment: `from-${PakistanGatewayCitySlug}`
   cityName: string
   province: string
-  airportCode: "LHE" | "KHI" | "ISB" | "MUX" | "SKT" | "LYP" | "PEW" | "UET"
+  airportCode:
+    | "LHE"
+    | "KHI"
+    | "ISB"
+    | "MUX"
+    | "SKT"
+    | "LYP"
+    | "PEW"
+    | "UET"
+    | "DGK"
+    | "RYK"
   airportName: string
   terminalBriefing: string
   catchmentCities: readonly string[]
@@ -202,6 +214,46 @@ export const ALL_PAKISTAN_GATEWAY_CITIES: Record<
     directCarriersSummary:
       "Direct and 1-stop Umrah flights via PIA (PK), Flydubai (FZ), and SalamAir (OV) to Jeddah (JED) and Madinah (MED).",
   },
+  "dera-ghazi-khan": {
+    slug: "dera-ghazi-khan",
+    routeSegment: "from-dera-ghazi-khan",
+    cityName: "Dera Ghazi Khan",
+    province: "Southern Punjab",
+    airportCode: "DGK",
+    airportName: "Dera Ghazi Khan International Airport",
+    terminalBriefing:
+      "Regional Southern Punjab gateway serving Dera Ghazi Khan, Rajanpur, Layyah, and Taunsa Sharif pilgrims with direct Gulf connections and seasonal Saudi Umrah group departures.",
+    catchmentCities: [
+      "Dera Ghazi Khan",
+      "Taunsa Sharif",
+      "Rajanpur",
+      "Layyah",
+      "Jampur",
+      "Kot Addu",
+    ],
+    directCarriersSummary:
+      "Direct and 1-stop Umrah and Gulf flights via PIA (PK), Flydubai (FZ), and Air Arabia (G9) connecting into Jeddah (JED), Madinah (MED), and UAE hubs.",
+  },
+  "rahim-yar-khan": {
+    slug: "rahim-yar-khan",
+    routeSegment: "from-rahim-yar-khan",
+    cityName: "Rahim Yar Khan",
+    province: "Southern Punjab",
+    airportCode: "RYK",
+    airportName: "Shaikh Zayed International Airport",
+    terminalBriefing:
+      "Dedicated Southern Punjab & upper-Sindh border gateway serving Rahim Yar Khan, Sadiqabad, Khanpur, and Bahawalpur pilgrims with streamlined international check-in.",
+    catchmentCities: [
+      "Rahim Yar Khan",
+      "Sadiqabad",
+      "Khanpur",
+      "Liaquatpur",
+      "Ghotki",
+      "Bahawalpur",
+    ],
+    directCarriersSummary:
+      "Direct UAE and seasonal Umrah departures via PIA (PK), Etihad / Air Arabia Abu Dhabi, and Gulf partners connecting onward to Jeddah (JED) and Madinah (MED).",
+  },
 } as const
 
 export const UMRAH_GATEWAY_CITY_SLUGS: readonly UmrahGatewayCitySlug[] = [
@@ -220,6 +272,8 @@ export const ALL_PAKISTAN_GATEWAY_CITY_SLUGS: readonly PakistanGatewayCitySlug[]
     "faisalabad",
     "peshawar",
     "quetta",
+    "dera-ghazi-khan",
+    "rahim-yar-khan",
   ] as const
 
 export interface AirportDirectoryEntry {
@@ -301,6 +355,27 @@ export const AIRPORT_DIRECTORY: Readonly<
     citySlug: "rahim-yar-khan",
     cityName: "Rahim Yar Khan",
     airportName: "Shaikh Zayed International Airport",
+    country: "Pakistan",
+  },
+  GWD: {
+    code: "GWD",
+    citySlug: "gwadar",
+    cityName: "Gwadar",
+    airportName: "New Gwadar International Airport",
+    country: "Pakistan",
+  },
+  SKZ: {
+    code: "SKZ",
+    citySlug: "sukkur",
+    cityName: "Sukkur",
+    airportName: "Begum Nusrat Bhutto Airport",
+    country: "Pakistan",
+  },
+  BHV: {
+    code: "BHV",
+    citySlug: "bahawalpur",
+    cityName: "Bahawalpur",
+    airportName: "Bahawalpur International Airport",
     country: "Pakistan",
   },
   JED: {
@@ -486,6 +561,27 @@ export const AIRPORT_DIRECTORY: Readonly<
     airportName: "Manchester Airport",
     country: "United Kingdom",
   },
+  BHX: {
+    code: "BHX",
+    citySlug: "birmingham",
+    cityName: "Birmingham",
+    airportName: "Birmingham Airport",
+    country: "United Kingdom",
+  },
+  EDI: {
+    code: "EDI",
+    citySlug: "edinburgh",
+    cityName: "Edinburgh",
+    airportName: "Edinburgh Airport",
+    country: "United Kingdom",
+  },
+  IST: {
+    code: "IST",
+    citySlug: "istanbul",
+    cityName: "Istanbul",
+    airportName: "Istanbul Airport",
+    country: "Turkey",
+  },
 } as const
 
 export interface HaramainCityInfo {
@@ -555,6 +651,14 @@ const GATEWAY_ALIASES: Readonly<Record<string, PakistanGatewayCitySlug>> = {
   pew: "peshawar",
   quetta: "quetta",
   uet: "quetta",
+  "dera-ghazi-khan": "dera-ghazi-khan",
+  "dera ghazi khan": "dera-ghazi-khan",
+  "dg-khan": "dera-ghazi-khan",
+  "dg khan": "dera-ghazi-khan",
+  dgk: "dera-ghazi-khan",
+  "rahim-yar-khan": "rahim-yar-khan",
+  "rahim yar khan": "rahim-yar-khan",
+  ryk: "rahim-yar-khan",
 }
 
 export function resolveAnyPakistanGatewayCity(

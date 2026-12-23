@@ -1,0 +1,33 @@
+[Unit]
+Description=Al Ramlah Travels Jinnah Travels MCP Coordinator (127.0.0.1:8791, Pure HTTP)
+After=network-online.target
+PartOf=alramlah-mcp-coordinators.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/alramlah/jinnah-travels-mcp
+Environment=NODE_ENV=production
+Environment=JINNAH_MCP_PORT=8791
+Environment=JINNAH_MCP_HOME=/var/lib/alramlah/mcp/jinnah
+Environment=JINNAH_MCP_ENV_FILE=/etc/alramlah/env/mcp-jinnah.env
+EnvironmentFile=/etc/alramlah/env/mcp-jinnah.env
+Environment=JINNAH_MCP_HOST=127.0.0.1
+# Canonical non-symlinked entrypoint for pure-HTTP public GET API coordinator.
+ExecStart=/usr/bin/node /opt/alramlah/jinnah-travels-mcp/dist/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+UMask=0077
+MemoryHigh=192M
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=64
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=alramlah-mcp-jinnah
+
+[Install]
+WantedBy=alramlah-mcp-coordinators.target

@@ -35,7 +35,12 @@ import {
 import { AirlineLogo } from "@/components/public/airline-logo"
 import { ArabicText } from "@/components/public/arabic-text"
 import { formatPkr } from "@/components/public/public-utils"
+import {
+  formatFlightStopSummary,
+  formatTriStateMealLabel,
+} from "@/components/seo/umrah-pricing-helpers"
 import { useTrackedWaMeUrl } from "@/components/seo/utm-tracker"
+import { resolveMatchedTicketOffer } from "@/lib/umrah/display-formatters"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -148,21 +153,42 @@ const STANDARD_ORIGIN_ORDER = [
   "LYP",
   "PEW",
   "UET",
+  "DGK",
+  "RYK",
+  "GWD",
+  "SKZ",
+  "BHV",
 ]
 const STANDARD_DEST_ORDER = [
   "JED",
   "MED",
   "RUH",
   "DMM",
+  "ELQ",
+  "TUU",
+  "TIF",
+  "YNB",
+  "GIZ",
+  "AHB",
+  "HAS",
+  "ABT",
   "DXB",
   "SHJ",
   "AUH",
+  "RKT",
+  "AAN",
+  "FJR",
   "MCT",
+  "SLL",
+  "OHS",
   "BAH",
   "DOH",
   "KWI",
+  "IST",
   "LHR",
   "MAN",
+  "BHX",
+  "EDI",
 ]
 
 function compareAsciiAsc(a: string, b: string): number {
@@ -241,15 +267,52 @@ function formatTicketBaggageLabel(
   return trimmed
 }
 
-function hasCheckedBaggageIncluded(
+export function hasCheckedBaggageIncluded(
   allowance: string | null | undefined
 ): boolean {
   const text = (allowance ?? "").trim().toLowerCase()
   if (!text) return false
-  if (text === "0 kg" || text === "no bag" || text === "hand carry only") {
+  if (
+    text === "-" ||
+    text.startsWith("-kg") ||
+    text.startsWith("- kg") ||
+    /^[-–—]+\s*kg\b/.test(text) ||
+    text === "0 kg" ||
+    text === "0kg" ||
+    text === "no bag" ||
+    text === "no baggage" ||
+    text.includes("hand carry only") ||
+    text.includes("cabin only") ||
+    text.includes("no checked")
+  ) {
     return false
   }
-  return true
+  const plusMatch = /^(\d+(?:\.\d+)?)\s*\+\s*(\d+(?:\.\d+)?)/.exec(text)
+  if (plusMatch) {
+    const checkedKg = Number(plusMatch[1])
+    return Number.isFinite(checkedKg) && checkedKg > 0
+  }
+  const leadingNumMatch = /^(\d+(?:\.\d+)?)\s*k?g\b/.exec(text)
+  if (leadingNumMatch) {
+    const kg = Number(leadingNumMatch[1])
+    return Number.isFinite(kg) && kg > 0
+  }
+  const anyPositiveNum = /(\d+(?:\.\d+)?)/.exec(text)
+  if (anyPositiveNum) {
+    const kg = Number(anyPositiveNum[1])
+    return Number.isFinite(kg) && kg > 0
+  }
+  return false
+}
+
+function isTicketFamilyEligible(ticket: PublicGroupTicketDto): boolean {
+  if (ticket.allowsChildren !== false && ticket.allowsInfants !== false) {
+    return true
+  }
+  if (ticket.hasChildFriendlyBackup) return true
+  return (ticket.backupOffers ?? []).some(
+    (b) => b.allowsChildren !== false && b.allowsInfants !== false
+  )
 }
 
 function toggleCode(list: string[], code: string): string[] {
@@ -558,6 +621,7 @@ export function GroupTicketsExplorer({
   const [selectedAirlines, setSelectedAirlines] = useState<string[]>([])
   const [baggageOnly, setBaggageOnly] = useState<boolean>(false)
   const [mealOnly, setMealOnly] = useState<boolean>(false)
+  const [familyFriendlyOnly, setFamilyFriendlyOnly] = useState<boolean>(false)
   const [sortBy, setSortBy] = useState<SortKey>("lowest_fare")
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_BATCH_SIZE)
   const [expandedTicketIds, setExpandedTicketIds] = useState<
@@ -584,6 +648,7 @@ export function GroupTicketsExplorer({
   const deferredSelectedAirlines = useDeferredValue(selectedAirlines)
   const deferredBaggageOnly = useDeferredValue(baggageOnly)
   const deferredMealOnly = useDeferredValue(mealOnly)
+  const deferredFamilyFriendlyOnly = useDeferredValue(familyFriendlyOnly)
   const deferredSortBy = useDeferredValue(sortBy)
   const deferredVisibleLimit = useDeferredValue(visibleLimit)
   const deferredRequestedPassengers = useDeferredValue(requestedPassengers)
@@ -819,15 +884,24 @@ export function GroupTicketsExplorer({
       if (baggageOnly && !hasBaggage) {
         continue
       }
-      if (mealOnly && !ticket.mealIncluded) {
+      if (mealOnly && ticket.mealIncluded !== true) {
         continue
       }
-      if (
-        deferredRequestedPassengers.hasUrlOverride &&
-        deferredRequestedSeatCount > 1 &&
-        ticket.seatsRemaining < deferredRequestedSeatCount
-      ) {
+      if (familyFriendlyOnly && !isTicketFamilyEligible(ticket)) {
         continue
+      }
+      if (deferredRequestedPassengers.hasUrlOverride) {
+        const matched = resolveMatchedTicketOffer(
+          ticket,
+          Math.max(1, deferredRequestedSeatCount),
+          {
+            children: deferredRequestedPassengers.children,
+            infants: deferredRequestedPassengers.infants,
+          }
+        )
+        if (!matched.eligible) {
+          continue
+        }
       }
       if (normalizedQuery && !hay.includes(normalizedQuery)) {
         continue
@@ -859,7 +933,10 @@ export function GroupTicketsExplorer({
     selectedAirlines,
     baggageOnly,
     mealOnly,
+    familyFriendlyOnly,
     deferredRequestedPassengers.hasUrlOverride,
+    deferredRequestedPassengers.children,
+    deferredRequestedPassengers.infants,
     deferredRequestedSeatCount,
     searchQuery,
     todayPkt,
@@ -1171,15 +1248,24 @@ export function GroupTicketsExplorer({
       if (deferredBaggageOnly && !hasBaggage) {
         continue
       }
-      if (deferredMealOnly && !ticket.mealIncluded) {
+      if (deferredMealOnly && ticket.mealIncluded !== true) {
         continue
       }
-      if (
-        deferredRequestedPassengers.hasUrlOverride &&
-        deferredRequestedSeatCount > 1 &&
-        ticket.seatsRemaining < deferredRequestedSeatCount
-      ) {
+      if (deferredFamilyFriendlyOnly && !isTicketFamilyEligible(ticket)) {
         continue
+      }
+      if (deferredRequestedPassengers.hasUrlOverride) {
+        const matched = resolveMatchedTicketOffer(
+          ticket,
+          Math.max(1, deferredRequestedSeatCount),
+          {
+            children: deferredRequestedPassengers.children,
+            infants: deferredRequestedPassengers.infants,
+          }
+        )
+        if (!matched.eligible) {
+          continue
+        }
       }
       if (normalizedQuery && !hay.includes(normalizedQuery)) {
         continue
@@ -1200,7 +1286,10 @@ export function GroupTicketsExplorer({
     deferredSelectedAirlines,
     deferredBaggageOnly,
     deferredMealOnly,
+    deferredFamilyFriendlyOnly,
     deferredRequestedPassengers.hasUrlOverride,
+    deferredRequestedPassengers.children,
+    deferredRequestedPassengers.infants,
     deferredRequestedSeatCount,
   ])
 
@@ -1268,6 +1357,7 @@ export function GroupTicketsExplorer({
     if (selectedAirlines.length > 0) count += 1
     if (baggageOnly) count += 1
     if (mealOnly) count += 1
+    if (familyFriendlyOnly) count += 1
     if (requestedPassengers.hasUrlOverride && requestedSeatCount > 1) {
       count += 1
     }
@@ -1284,6 +1374,7 @@ export function GroupTicketsExplorer({
     selectedAirlines,
     baggageOnly,
     mealOnly,
+    familyFriendlyOnly,
     requestedPassengers.hasUrlOverride,
     requestedSeatCount,
   ])
@@ -1302,6 +1393,7 @@ export function GroupTicketsExplorer({
       setSelectedAirlines([])
       setBaggageOnly(false)
       setMealOnly(false)
+      setFamilyFriendlyOnly(false)
       setRequestedPassengers({
         adults: 1,
         children: 0,
@@ -1413,6 +1505,17 @@ export function GroupTicketsExplorer({
           }),
       })
     }
+    if (familyFriendlyOnly) {
+      chips.push({
+        key: "family",
+        label: "Family-Friendly (Children & Infants)",
+        onRemove: () =>
+          React.startTransition(() => {
+            setFamilyFriendlyOnly(false)
+            setVisibleLimit(PAGE_BATCH_SIZE)
+          }),
+      })
+    }
     if (searchQuery.trim()) {
       chips.push({
         key: "query",
@@ -1444,6 +1547,7 @@ export function GroupTicketsExplorer({
   }, [
     baggageOnly,
     categoryFilter,
+    familyFriendlyOnly,
     mealOnly,
     normalizedLockedDest,
     normalizedLockedOrigin,
@@ -1699,6 +1803,24 @@ export function GroupTicketsExplorer({
               }}
             />
             <span className="font-medium">Meal Included</span>
+          </label>
+          <label
+            htmlFor={`${idPrefix}-family-only`}
+            className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
+          >
+            <Checkbox
+              id={`${idPrefix}-family-only`}
+              checked={familyFriendlyOnly}
+              onCheckedChange={(checked) => {
+                React.startTransition(() => {
+                  setFamilyFriendlyOnly(checked === true)
+                  setVisibleLimit(PAGE_BATCH_SIZE)
+                })
+              }}
+            />
+            <span className="font-medium">
+              Family-Friendly (Children &amp; Infants)
+            </span>
           </label>
         </div>
       </div>
@@ -2558,16 +2680,44 @@ export function GroupTicketsExplorer({
                     ticket.adultPricePkr > 0
                       ? formatPkr(ticket.adultPricePkr)
                       : "On Request"
+                  const primaryAdultsOnly =
+                    ticket.allowsChildren === false ||
+                    ticket.allowsInfants === false
+                  const hasFamilyBackup = Boolean(
+                    ticket.hasChildFriendlyBackup ||
+                    (ticket.backupOffers ?? []).some(
+                      (b) =>
+                        b.allowsChildren !== false && b.allowsInfants !== false
+                    )
+                  )
                   const childRate =
-                    ticket.childPricePkr > 0
-                      ? ticket.childPricePkr
-                      : ticket.adultPricePkr
+                    ticket.allowsChildren === false
+                      ? 0
+                      : ticket.childPricePkr > 0
+                        ? ticket.childPricePkr
+                        : ticket.adultPricePkr
                   const childRateText =
-                    childRate > 0 ? formatPkr(childRate) : "On Request"
+                    ticket.allowsChildren === false
+                      ? hasFamilyBackup
+                        ? "Available on Family Block"
+                        : "Not Eligible (Adults Only)"
+                      : childRate > 0
+                        ? formatPkr(childRate)
+                        : "On Request"
                   const infantRateText =
-                    ticket.infantPricePkr > 0
-                      ? formatPkr(ticket.infantPricePkr)
-                      : "On Request"
+                    ticket.allowsInfants === false
+                      ? hasFamilyBackup
+                        ? "Available on Family Block"
+                        : "Not Eligible (Adults Only)"
+                      : ticket.infantPricePkr > 0
+                        ? formatPkr(ticket.infantPricePkr)
+                        : "On Request"
+                  const stopInfo = formatFlightStopSummary({
+                    isDirect: ticket.isDirect,
+                    stopsCount: ticket.stopsCount,
+                    viaAirportCode: ticket.viaAirportCode,
+                    segments: ticket.segments,
+                  })
                   const canBook = !isSoldOut && ticket.adultPricePkr > 0
                   const isCheapest =
                     lowestFilteredAdultPkr !== null &&
@@ -2630,7 +2780,20 @@ export function GroupTicketsExplorer({
                                 Lowest Fare
                               </Badge>
                             ) : null}
+                            {primaryAdultsOnly ? (
+                              <Badge
+                                variant="outline"
+                                className="border-status-warning-border bg-status-warning-bg text-status-warning"
+                              >
+                                Adults Only (12+)
+                              </Badge>
+                            ) : null}
                           </div>
+                          {primaryAdultsOnly && hasFamilyBackup ? (
+                            <span className="text-xs font-medium text-gold-text">
+                              Family-eligible block available in checkout
+                            </span>
+                          ) : null}
                         </div>
 
                         {/* Col 2: Visual Route Timeline, Seats & Inclusions */}
@@ -2669,6 +2832,15 @@ export function GroupTicketsExplorer({
                                 )}
                                 <span className="h-px flex-1 bg-border" />
                               </div>
+                              {!stopInfo.isDirect ? (
+                                <span className="rounded-md border border-gold-border/60 bg-accent/55 px-1.5 py-0.5 font-mono text-xs font-semibold text-primary tabular-nums">
+                                  {stopInfo.badgeLabel}
+                                </span>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">
+                                  Non-stop
+                                </span>
+                              )}
                             </div>
 
                             <div className="flex min-w-[76px] flex-col items-end text-right">
@@ -2731,9 +2903,7 @@ export function GroupTicketsExplorer({
                                 aria-hidden="true"
                               />
                               <span>
-                                {ticket.mealIncluded
-                                  ? "In-Flight Meal Included"
-                                  : "Meal Optional / Excluded"}
+                                {formatTriStateMealLabel(ticket.mealIncluded)}
                               </span>
                             </span>
                           </div>
@@ -2870,6 +3040,51 @@ export function GroupTicketsExplorer({
                               ({ticket.sector})
                             </span>
                           </div>
+                          {!stopInfo.isDirect &&
+                          (stopInfo.outboundLegs.length > 0 ||
+                            stopInfo.viaCode) ? (
+                            <div className="rounded-lg bg-background/80 px-2.5 py-2 sm:col-span-3">
+                              <span className="block text-xs font-semibold text-primary">
+                                Connecting Flight Routing ({stopInfo.badgeLabel})
+                              </span>
+                              {stopInfo.outboundLegs.length > 0 ? (
+                                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
+                                  {stopInfo.outboundLegs.map((leg, legIdx) => (
+                                    <span
+                                      key={`${ticket.id}-out-${legIdx}`}
+                                    >
+                                      Leg {legIdx + 1}:{" "}
+                                      <span className="font-mono font-semibold text-foreground">
+                                        {leg.from} → {leg.to}
+                                      </span>
+                                      {leg.flightNumber ? (
+                                        <>
+                                          {" "}
+                                          (
+                                          <span className="font-mono">
+                                            {leg.flightNumber}
+                                          </span>
+                                          )
+                                        </>
+                                      ) : null}
+                                      {leg.departureTime && leg.arrivalTime ? (
+                                        <>
+                                          {" "}
+                                          <span className="font-mono">
+                                            {leg.departureTime}
+                                          </span>{" "}
+                                          to{" "}
+                                          <span className="font-mono">
+                                            {leg.arrivalTime}
+                                          </span>
+                                        </>
+                                      ) : null}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
                         </CollapsibleContent>
                       </Collapsible>
                     </article>

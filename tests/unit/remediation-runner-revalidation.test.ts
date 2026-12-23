@@ -662,9 +662,9 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
       )
 
       expect(bootRes.ok).toBe(true)
-      expect(deepBatches).toHaveLength(2) // Wave 0 (12) + Wave 1 saerPhase2Only (3)
-      expect(deepBatches[0]).toHaveLength(12)
-      expect(deepBatches[1]).toHaveLength(3)
+      expect(deepBatches).toHaveLength(2) // Wave 0 (10) + Wave 1 saerPhase2Only (5)
+      expect(deepBatches[0]).toHaveLength(10)
+      expect(deepBatches[1]).toHaveLength(5)
 
       const stateAfterBootstrap = loadOrInitState(paths).state
       const deepCacheAfterBootstrap = loadDeepCache(paths)
@@ -809,8 +809,8 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
 
       expect(bootRes.ok).toBe(true)
       expect(deepBatches).toHaveLength(2)
-      expect(deepBatches[0]).toHaveLength(12)
-      expect(deepBatches[1]).toHaveLength(2)
+      expect(deepBatches[0]).toHaveLength(10)
+      expect(deepBatches[1]).toHaveLength(4)
 
       // Next cycle with identical 295,000 summary triggers 0 Phase-2 calls
       await executeVendorSyncCommand(

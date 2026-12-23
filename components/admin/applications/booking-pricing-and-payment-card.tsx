@@ -33,10 +33,15 @@ import {
   recordApplicationRefundAction,
   saveDirectBookingPricingAction,
   sendBookingSummaryEmailAction,
+  setVoucherEarlyUnlockOverrideAction,
   verifyApplicationPaymentAction,
   voidApplicationPaymentAction,
 } from "@/app/actions/quotes"
-import { evaluateAdminVoucherGate } from "@/components/admin/applications/voucher-gate"
+import {
+  evaluateAdminVoucherGate,
+  PREPAID_ISSUANCE_HOLD_HEADING,
+  requiresSupplierPnrVoucherGate,
+} from "@/components/admin/applications/voucher-gate"
 import {
   PaymentStatusBadge,
   StatusBadge,
@@ -64,6 +69,10 @@ import {
   computeOverpaidPkr,
   summarizeLedgerEntries,
 } from "@/lib/domain/payment-ledger"
+import type {
+  InquirySnapshotPricingBreakdown,
+  InquirySnapshotVoucherOverride,
+} from "@/db/schema/jsonb-parsers"
 import type { ApplicationVendorDriftReport } from "@/lib/domain/application-drift"
 import type { ApplicationRateHintsResult } from "@/lib/domain/quote-hints"
 import { formatWhatsAppPhone, toWaMeUrl } from "@/lib/phone"
@@ -98,6 +107,13 @@ export interface DirectBookingApplicationProps {
   customerPriceNotes: string | null
   internalAdminNotes: string | null
   voucherToken: string | null
+  hasActiveSupplierPnr?: boolean
+  supplierPnr?: string | null
+  seatFulfillmentMode?: "held_allotment" | "prepaid_unheld" | "on_request" | null
+  bankSettlementReady?: boolean | null
+  voucherEarlyUnlocked?: boolean
+  voucherOverride?: InquirySnapshotVoucherOverride | null
+  pricingBreakdown?: InquirySnapshotPricingBreakdown | null
 }
 
 export interface PaymentHistoryRow {
@@ -261,6 +277,12 @@ export function BookingPricingAndPaymentCard({
 
   const [savingPricing, setSavingPricing] = React.useState(false)
   const [confirmVendorDrift, setConfirmVendorDrift] = React.useState(false)
+  const [confirmActiveSupplierPnrCancel, setConfirmActiveSupplierPnrCancel] =
+    React.useState(false)
+  const [serverPnrCancelState, setServerPnrCancelState] = React.useState<{
+    message: string
+    activeSupplierPnr?: string | null
+  } | null>(null)
   const [serverDriftState, setServerDriftState] = React.useState<{
     message: string
     drift: ApplicationVendorDriftReport | null
@@ -269,6 +291,45 @@ export function BookingPricingAndPaymentCard({
     tone: "success" | "error"
     message: string
   } | null>(null)
+
+  // FLOW-14: Super Admin audited Early-Unlock QR Voucher Override state
+  const [localVoucherOverride, setLocalVoucherOverride] =
+    React.useState<InquirySnapshotVoucherOverride | null>(
+      isSuperAdmin ? (application.voucherOverride ?? null) : null
+    )
+  const [overrideReasonInput, setOverrideReasonInput] = React.useState("")
+  const [savingOverride, setSavingOverride] = React.useState(false)
+  const [overrideFeedback, setOverrideFeedback] = React.useState<{
+    tone: "success" | "error"
+    message: string
+  } | null>(null)
+
+  const safePricingBreakdown = isSuperAdmin
+    ? (application.pricingBreakdown ?? null)
+    : null
+  const showCommissionGrossBreakdown = Boolean(
+    isSuperAdmin &&
+      safePricingBreakdown &&
+      (safePricingBreakdown.priceBasis === "commission_gross" ||
+        (safePricingBreakdown.commissionDeductionTotalPkr ?? 0) > 0)
+  )
+
+  const hasActiveSupplierPnr = Boolean(
+    application.hasActiveSupplierPnr ||
+      (isSuperAdmin && application.supplierPnr?.trim()) ||
+      serverPnrCancelState
+  )
+  const isCancellingOrRejecting =
+    (targetStatus === "cancelled" || targetStatus === "rejected") &&
+    application.status !== targetStatus
+  const showActivePnrCancelWarning =
+    (isCancellingOrRejecting && hasActiveSupplierPnr) ||
+    Boolean(serverPnrCancelState)
+  const visibleActiveSupplierPnr = isSuperAdmin
+    ? (application.supplierPnr?.trim() ||
+        serverPnrCancelState?.activeSupplierPnr?.trim() ||
+        null)
+    : null
 
   const effectiveDriftReport = isSuperAdmin
     ? (serverDriftState?.drift ?? driftReport ?? null)
@@ -373,6 +434,21 @@ export function BookingPricingAndPaymentCard({
     applicationStatus: application.status,
   })
 
+  const effectiveVoucherEarlyUnlocked = isSuperAdmin
+    ? Boolean(
+        localVoucherOverride?.earlyUnlocked ?? application.voucherEarlyUnlocked
+      )
+    : Boolean(application.voucherEarlyUnlocked)
+  const requiresPnrVoucherGate = requiresSupplierPnrVoucherGate({
+    seatFulfillmentMode: application.seatFulfillmentMode ?? null,
+    bankSettlementReady: application.bankSettlementReady ?? true,
+  })
+  const gateSupplierPnrValue = isSuperAdmin
+    ? (application.supplierPnr ?? null)
+    : application.hasActiveSupplierPnr
+      ? "ON_FILE"
+      : null
+
   const voucherGate = evaluateAdminVoucherGate({
     applicationStatus: application.status,
     agreedTotalPkr: currentTotalPkr,
@@ -384,6 +460,10 @@ export function BookingPricingAndPaymentCard({
       : application.amountPaidPkr > 0
         ? null
         : 0,
+    seatFulfillmentMode: application.seatFulfillmentMode ?? null,
+    bankSettlementReady: application.bankSettlementReady ?? true,
+    supplierPnr: gateSupplierPnrValue,
+    voucherEarlyUnlocked: effectiveVoucherEarlyUnlocked,
   })
 
   const isClosedBooking =
@@ -415,8 +495,28 @@ export function BookingPricingAndPaymentCard({
 
   const handleSavePricing = async (overrideStatus?: DirectBookingApplicationProps["status"]) => {
     setPricingFeedback(null)
-    setSavingPricing(true)
     const statusToSubmit = overrideStatus ?? targetStatus
+    const isTerminalCancelAttempt =
+      (statusToSubmit === "cancelled" || statusToSubmit === "rejected") &&
+      application.status !== statusToSubmit
+
+    if (
+      isTerminalCancelAttempt &&
+      hasActiveSupplierPnr &&
+      !confirmActiveSupplierPnrCancel
+    ) {
+      const message =
+        "This booking has an active Supplier PNR. Confirm the Active Supplier PNR Cancellation Warning checkbox before cancelling or rejecting."
+      setPricingFeedback({ tone: "error", message })
+      toast.add({
+        title: "Active Supplier PNR confirmation required",
+        description: message,
+        type: "error",
+      })
+      return
+    }
+
+    setSavingPricing(true)
 
     try {
       const res = await saveDirectBookingPricingAction({
@@ -428,6 +528,9 @@ export function BookingPricingAndPaymentCard({
           : {}),
         customerPriceNotes: customerPriceNotes.trim() || null,
         targetStatus: statusToSubmit,
+        ...(confirmActiveSupplierPnrCancel
+          ? { confirmActiveSupplierPnrCancel: true }
+          : {}),
         ...(isSuperAdmin
           ? {
               supplierId: supplierId || null,
@@ -440,6 +543,36 @@ export function BookingPricingAndPaymentCard({
       })
 
       if (!res.success) {
+        if (
+          "code" in res &&
+          res.code === "ACTIVE_SUPPLIER_PNR_CANCELLATION_CONFIRMATION_REQUIRED"
+        ) {
+          const activePnr =
+            isSuperAdmin &&
+            "activeSupplierPnr" in res &&
+            typeof res.activeSupplierPnr === "string"
+              ? res.activeSupplierPnr
+              : null
+          const message =
+            res.error ||
+            "Active Supplier PNR detected. Confirm upstream portal cancellation before cancelling or rejecting this booking."
+          setServerPnrCancelState({
+            message,
+            activeSupplierPnr: activePnr,
+          })
+          setConfirmActiveSupplierPnrCancel(false)
+          setPricingFeedback({
+            tone: "error",
+            message,
+          })
+          toast.add({
+            title: "Active Supplier PNR warning",
+            description: message,
+            type: "error",
+          })
+          return
+        }
+
         if ("code" in res && res.code === "VENDOR_DRIFT_CONFIRMATION_REQUIRED") {
           const returnedDrift =
             isSuperAdmin && "drift" in res && res.drift
@@ -483,6 +616,8 @@ export function BookingPricingAndPaymentCard({
 
       setServerDriftState(null)
       setConfirmVendorDrift(false)
+      setServerPnrCancelState(null)
+      setConfirmActiveSupplierPnrCancel(false)
       setTargetStatus(res.status)
       setDepositRequiredInput(
         res.depositRequiredPkr > 0 ? String(res.depositRequiredPkr) : ""
@@ -992,6 +1127,76 @@ export function BookingPricingAndPaymentCard({
     }
   }
 
+  const handleToggleVoucherEarlyUnlock = async (nextEarlyUnlocked: boolean) => {
+    if (!isSuperAdmin) return
+    const reason = overrideReasonInput.trim()
+    if (reason.length < 5) {
+      const message =
+        "Enter an audit reason of at least 5 characters before toggling early voucher unlock."
+      setOverrideFeedback({ tone: "error", message })
+      toast.add({
+        title: "Audit reason required",
+        description: message,
+        type: "error",
+      })
+      return
+    }
+
+    setOverrideFeedback(null)
+    setSavingOverride(true)
+    try {
+      const res = await setVoucherEarlyUnlockOverrideAction({
+        applicationId: application.id,
+        earlyUnlocked: nextEarlyUnlocked,
+        reason,
+      })
+      if (!res.success) {
+        const message =
+          res.error || "Unable to update QR voucher early-unlock override."
+        setOverrideFeedback({ tone: "error", message })
+        toast.add({
+          title: "Voucher override failed",
+          description: message,
+          type: "error",
+        })
+        return
+      }
+
+      setLocalVoucherOverride(res.voucherOverride)
+      setOverrideReasonInput("")
+      setIssuedVoucherUrl(
+        res.voucherToken
+          ? `/voucher/${encodeURIComponent(res.voucherToken)}`
+          : null
+      )
+      const message = nextEarlyUnlocked
+        ? "QR Voucher early-unlock override enabled and logged in audit trail."
+        : "QR Voucher early-unlock override revoked; voucher held pending Supplier PNR."
+      setOverrideFeedback({ tone: "success", message })
+      toast.add({
+        title: nextEarlyUnlocked
+          ? "Early-unlock enabled"
+          : "Early-unlock revoked",
+        description: message,
+        type: "success",
+      })
+      router.refresh()
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Unexpected error updating QR voucher override."
+      setOverrideFeedback({ tone: "error", message })
+      toast.add({
+        title: "Voucher override failed",
+        description: message,
+        type: "error",
+      })
+    } finally {
+      setSavingOverride(false)
+    }
+  }
+
   const handleCopyVoucherUrl = async () => {
     if (!issuedVoucherUrl || typeof window === "undefined") return
     try {
@@ -1133,33 +1338,33 @@ export function BookingPricingAndPaymentCard({
               <div className="grid grid-cols-2 gap-1.5 text-[11px] text-muted-foreground">
                 {rateHints.visaHint.totalPkr > 0 && (
                   <span>
-                    Visa:{" "}
+                    Visa: PKR{" "}
                     <strong className="font-mono text-foreground tabular-nums">
-                      PKR {rateHints.visaHint.totalPkr.toLocaleString()}
+                      {rateHints.visaHint.totalPkr.toLocaleString()}
                     </strong>
                   </span>
                 )}
                 {rateHints.makkahHotelHint.totalPkr > 0 && (
                   <span>
-                    Makkah Hotel:{" "}
+                    Makkah Hotel: PKR{" "}
                     <strong className="font-mono text-foreground tabular-nums">
-                      PKR {rateHints.makkahHotelHint.totalPkr.toLocaleString()}
+                      {rateHints.makkahHotelHint.totalPkr.toLocaleString()}
                     </strong>
                   </span>
                 )}
                 {rateHints.madinahHotelHint.totalPkr > 0 && (
                   <span>
-                    Madinah Hotel:{" "}
+                    Madinah Hotel: PKR{" "}
                     <strong className="font-mono text-foreground tabular-nums">
-                      PKR {rateHints.madinahHotelHint.totalPkr.toLocaleString()}
+                      {rateHints.madinahHotelHint.totalPkr.toLocaleString()}
                     </strong>
                   </span>
                 )}
                 {rateHints.transportHint.totalPkr > 0 && (
                   <span>
-                    Transport:{" "}
+                    Transport: PKR{" "}
                     <strong className="font-mono text-foreground tabular-nums">
-                      PKR {rateHints.transportHint.totalPkr.toLocaleString()}
+                      {rateHints.transportHint.totalPkr.toLocaleString()}
                     </strong>
                   </span>
                 )}
@@ -1225,7 +1430,7 @@ export function BookingPricingAndPaymentCard({
                   setDepositRequiredInput(val)
                   setExplicitZeroDeposit(val.trim() === "0")
                 }}
-                placeholder="0 = requires 100% full payment before voucher unlock"
+                placeholder="0 = requires 100% full payment before voucher release"
                 className="font-mono tabular-nums"
               />
             </Field>
@@ -1241,11 +1446,15 @@ export function BookingPricingAndPaymentCard({
             <NativeSelect
               id="booking-target-status"
               value={targetStatus}
-              onChange={(e) =>
-                setTargetStatus(
-                  e.target.value as DirectBookingApplicationProps["status"]
-                )
-              }
+              onChange={(e) => {
+                const nextStatus = e.target
+                  .value as DirectBookingApplicationProps["status"]
+                setTargetStatus(nextStatus)
+                if (nextStatus !== "cancelled" && nextStatus !== "rejected") {
+                  setConfirmActiveSupplierPnrCancel(false)
+                  setServerPnrCancelState(null)
+                }
+              }}
               className="w-full [&_select]:h-9 [&_select]:bg-background [&_select]:text-xs [&_select]:font-medium"
             >
               <NativeSelectOption value="pending_quote">
@@ -1296,13 +1505,16 @@ export function BookingPricingAndPaymentCard({
                 </span>
                 {parsedSupplierNet > 0 && (
                   <span
-                    className={`font-mono text-xs font-bold tabular-nums ${
+                    className={`text-xs font-bold tabular-nums ${
                       previewMarginPkr >= 0
                         ? "text-status-success"
                         : "text-status-danger"
                     }`}
                   >
-                    Margin: PKR {previewMarginPkr.toLocaleString("en-PK")}
+                    Margin: PKR{" "}
+                    <span className="font-mono">
+                      {previewMarginPkr.toLocaleString("en-PK")}
+                    </span>
                   </span>
                 )}
               </div>
@@ -1373,6 +1585,88 @@ export function BookingPricingAndPaymentCard({
                 </label>
               )}
 
+              {/* FLOW-15 (`super_admin`-only): UpSky `comtype=1` gross payable vs commission credit cashflow breakdown */}
+              {showCommissionGrossBreakdown && safePricingBreakdown && (
+                <div className="flex flex-col gap-2 rounded-lg border border-gold-border/80 bg-card p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-semibold text-primary">
+                      Vendor Portal Cashflow Breakdown (Gross Commission Basis)
+                    </span>
+                    <Badge
+                      variant="outline"
+                      className="border-gold-border bg-accent text-[11px] font-semibold text-gold-text"
+                    >
+                      {safePricingBreakdown.priceBasis.replace(/_/g, " ")}
+                    </Badge>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <div className="rounded-md border border-border bg-background p-2">
+                      <span className="block text-[11px] text-muted-foreground">
+                        Gross Payable to Vendor
+                      </span>
+                      <span className="text-xs font-bold text-foreground tabular-nums">
+                        PKR{" "}
+                        <span className="font-mono">
+                          {Math.round(
+                            safePricingBreakdown.grossPayableTotalPkr ?? 0
+                          ).toLocaleString("en-PK")}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="rounded-md border border-status-success-border/70 bg-status-success-bg/50 p-2">
+                      <span className="block text-[11px] text-status-success">
+                        Commission Credit
+                      </span>
+                      <span className="text-xs font-bold text-status-success tabular-nums">
+                        -PKR{" "}
+                        <span className="font-mono">
+                          {Math.round(
+                            safePricingBreakdown.commissionDeductionTotalPkr ?? 0
+                          ).toLocaleString("en-PK")}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="rounded-md border border-primary/25 bg-primary/5 p-2">
+                      <span className="block text-[11px] text-muted-foreground">
+                        Effective Net Cost
+                      </span>
+                      <span className="text-xs font-bold text-primary tabular-nums">
+                        PKR{" "}
+                        <span className="font-mono">
+                          {Math.round(
+                            safePricingBreakdown.effectiveNetTotalPkr ??
+                              Math.max(
+                                0,
+                                (safePricingBreakdown.grossPayableTotalPkr ?? 0) -
+                                  (safePricingBreakdown.commissionDeductionTotalPkr ??
+                                    0)
+                              )
+                          ).toLocaleString("en-PK")}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+                  {(safePricingBreakdown.grossPayablePerPaxPkr ||
+                    safePricingBreakdown.commissionDeductionPerPaxPkr) && (
+                    <p className="text-[11px] text-muted-foreground tabular-nums">
+                      Per-pax portal invoice: PKR{" "}
+                      <span className="font-mono font-semibold text-foreground">
+                        {Math.round(
+                          safePricingBreakdown.grossPayablePerPaxPkr ?? 0
+                        ).toLocaleString("en-PK")}
+                      </span>{" "}
+                      gross less PKR{" "}
+                      <span className="font-mono font-semibold text-status-success">
+                        {Math.round(
+                          safePricingBreakdown.commissionDeductionPerPaxPkr ?? 0
+                        ).toLocaleString("en-PK")}
+                      </span>{" "}
+                      off-screen commission credit.
+                    </p>
+                  )}
+                </div>
+              )}
+
               <Field className="gap-1.5">
                 <FieldLabel
                   htmlFor="booking-internal-admin-notes"
@@ -1401,9 +1695,12 @@ export function BookingPricingAndPaymentCard({
                 </span>
                 {typeof effectiveDriftReport?.netDeltaPkr === "number" &&
                   effectiveDriftReport.netDeltaPkr !== 0 && (
-                    <span className="font-mono font-bold tabular-nums">
+                    <span className="font-bold tabular-nums">
                       Net Delta: {effectiveDriftReport.netDeltaPkr > 0 ? "+" : ""}
-                      PKR {effectiveDriftReport.netDeltaPkr.toLocaleString("en-PK")}
+                      PKR{" "}
+                      <span className="font-mono">
+                        {effectiveDriftReport.netDeltaPkr.toLocaleString("en-PK")}
+                      </span>
                     </span>
                   )}
               </div>
@@ -1424,9 +1721,12 @@ export function BookingPricingAndPaymentCard({
                 </span>
                 {typeof effectiveDriftReport?.netDeltaPkr === "number" &&
                   effectiveDriftReport.netDeltaPkr !== 0 && (
-                    <span className="font-mono font-bold tabular-nums">
+                    <span className="font-bold tabular-nums">
                       Net Delta: {effectiveDriftReport.netDeltaPkr > 0 ? "+" : ""}
-                      PKR {effectiveDriftReport.netDeltaPkr.toLocaleString("en-PK")}
+                      PKR{" "}
+                      <span className="font-mono">
+                        {effectiveDriftReport.netDeltaPkr.toLocaleString("en-PK")}
+                      </span>
                     </span>
                   )}
               </div>
@@ -1469,6 +1769,64 @@ export function BookingPricingAndPaymentCard({
                   </strong>
                   <span className="text-muted-foreground">
                     Authorizes approving this booking despite the live cost, seat, or option changes above (logged in audit trail).
+                  </span>
+                </span>
+              </label>
+            </div>
+          )}
+
+          {/* FLOW-14: Active Supplier PNR Cancellation Confirmation Gate */}
+          {showActivePnrCancelWarning && (
+            <div
+              role="alert"
+              className="flex flex-col gap-2.5 rounded-xl border border-status-danger-border bg-status-danger-bg p-3.5 text-xs text-status-danger"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-bold">
+                  <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+                  <span>Active Supplier PNR Cancellation Warning</span>
+                </span>
+                {visibleActiveSupplierPnr && (
+                  <Badge
+                    variant="outline"
+                    className="border-status-danger-border bg-card text-xs font-bold text-status-danger"
+                  >
+                    PNR:{" "}
+                    <span className="font-mono">{visibleActiveSupplierPnr}</span>
+                  </Badge>
+                )}
+              </div>
+
+              <p className="text-xs leading-relaxed">
+                {serverPnrCancelState?.message ||
+                  (isSuperAdmin
+                    ? "Cancelling or rejecting releases local seat allocations only — it does NOT auto-cancel the upstream supplier portal PNR. Cancel/void the booking in the vendor portal first to avoid airline or hotel penalties."
+                    : "An active supplier confirmation is recorded on this booking. Confirm that upstream cancellation has been coordinated with the operations desk before cancelling or rejecting.")}
+              </p>
+
+              <label
+                htmlFor="booking-confirm-active-pnr-cancel"
+                className="flex cursor-pointer items-start gap-2 rounded-lg border border-status-danger-border bg-card p-2.5 text-xs text-foreground"
+              >
+                <Checkbox
+                  id="booking-confirm-active-pnr-cancel"
+                  checked={confirmActiveSupplierPnrCancel}
+                  onCheckedChange={(checked) =>
+                    setConfirmActiveSupplierPnrCancel(Boolean(checked))
+                  }
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block font-semibold">
+                    Confirm cancellation despite active Supplier PNR
+                  </strong>
+                  <span className="text-muted-foreground">
+                    I have verified upstream supplier cancellation/void handling
+                    and authorize changing this booking to{" "}
+                    <span className="font-semibold capitalize">
+                      {targetStatus}
+                    </span>
+                    .
                   </span>
                 </span>
               </label>
@@ -1535,8 +1893,9 @@ export function BookingPricingAndPaymentCard({
                 Append-only verified PKR payments against this booking.
               </CardDescription>
             </div>
-            <Badge variant="outline" className="font-mono text-xs tabular-nums">
-              {paymentsHistory.length} Entries
+            <Badge variant="outline" className="text-xs tabular-nums">
+              <span className="font-mono">{paymentsHistory.length}</span>{" "}
+              Entries
             </Badge>
           </div>
         </CardHeader>
@@ -1668,8 +2027,9 @@ export function BookingPricingAndPaymentCard({
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
                       <span>{PAYMENT_METHOD_LABELS[p.paymentMethod]}</span>
                       {p.bankReference && (
-                        <span className="font-mono text-foreground">
-                          Ref: {p.bankReference}
+                        <span className="text-foreground">
+                          Ref:{" "}
+                          <span className="font-mono">{p.bankReference}</span>
                         </span>
                       )}
                       {receiptUrl && (
@@ -2144,10 +2504,23 @@ export function BookingPricingAndPaymentCard({
         <CardContent className="flex flex-col gap-3.5 pt-4">
           {voucherGate.allowed ? (
             <div className="flex flex-col gap-2.5 rounded-xl border border-status-success-border bg-status-success-bg/70 p-3.5 text-xs text-status-success">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-bold">{voucherGate.paymentBanner}</span>
-                <span className="font-mono font-semibold tabular-nums">
-                  Paid PKR {voucherGate.verifiedAmountPaidPkr.toLocaleString("en-PK")}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-bold">{voucherGate.paymentBanner}</span>
+                  {voucherGate.earlyUnlockedOverride && (
+                    <Badge
+                      variant="outline"
+                      className="border-status-warning-border bg-status-warning-bg text-[11px] font-semibold text-status-warning"
+                    >
+                      Early-Release Override Active
+                    </Badge>
+                  )}
+                </div>
+                <span className="font-semibold tabular-nums">
+                  Paid PKR{" "}
+                  <span className="font-mono">
+                    {voucherGate.verifiedAmountPaidPkr.toLocaleString("en-PK")}
+                  </span>
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -2198,10 +2571,102 @@ export function BookingPricingAndPaymentCard({
                   </Button>
                 )}
               </div>
+
+              {isSuperAdmin &&
+                requiresPnrVoucherGate &&
+                voucherGate.earlyUnlockedOverride && (
+                  <div className="flex flex-col gap-2 border-t border-status-success-border/60 pt-2.5 text-foreground">
+                    {localVoucherOverride?.reason && (
+                      <p className="text-[11px] text-muted-foreground">
+                        <strong className="text-foreground">
+                          Override reason:
+                        </strong>{" "}
+                        {localVoucherOverride.reason}
+                      </p>
+                    )}
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <Input
+                        id="voucher-revoke-override-reason"
+                        type="text"
+                        value={overrideReasonInput}
+                        onChange={(e) => setOverrideReasonInput(e.target.value)}
+                        placeholder="Audit reason to revoke early-release (min 5 chars)"
+                        className="h-8 flex-1 bg-card text-xs"
+                      />
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={savingOverride}
+                        onClick={() => handleToggleVoucherEarlyUnlock(false)}
+                        className="border-status-warning-border bg-card text-xs font-semibold text-status-warning hover:bg-status-warning-bg"
+                      >
+                        <Lock className="size-3" aria-hidden="true" />
+                        <span>
+                          {savingOverride ? "Revoking..." : "Revoke Override"}
+                        </span>
+                      </Button>
+                    </div>
+                  </div>
+                )}
+            </div>
+          ) : voucherGate.reason === "awaiting_supplier_issuance" ? (
+            <div className="flex flex-col gap-3 rounded-xl border border-status-warning-border bg-status-warning-bg p-3.5 text-xs text-status-warning">
+              <div className="flex items-start gap-2.5">
+                <Lock className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <div className="flex flex-col gap-1">
+                  <span className="font-bold text-foreground">
+                    QR Voucher held until Supplier PNR is saved
+                  </span>
+                  <span className="font-semibold text-status-warning">
+                    {PREPAID_ISSUANCE_HOLD_HEADING}
+                  </span>
+                  <span className="text-muted-foreground">
+                    Payment is verified, but this supplier allotment requires
+                    saving the confirmed Supplier PNR before releasing the
+                    pilgrim&apos;s QR Confirmation Voucher.
+                  </span>
+                </div>
+              </div>
+
+              {isSuperAdmin && (
+                <div className="flex flex-col gap-2 rounded-lg border border-status-warning-border/70 bg-card p-3 text-foreground">
+                  <Field className="gap-1">
+                    <FieldLabel
+                      htmlFor="voucher-early-unlock-reason"
+                      className="text-[11px] font-semibold text-foreground"
+                    >
+                      Super Admin Early-Release QR Voucher Override (Audited)
+                    </FieldLabel>
+                    <Input
+                      id="voucher-early-unlock-reason"
+                      type="text"
+                      value={overrideReasonInput}
+                      onChange={(e) => setOverrideReasonInput(e.target.value)}
+                      placeholder="Mandatory reason (min 5 chars), e.g. Bank wire cleared; PNR issuing shortly"
+                      className="h-8 bg-background text-xs"
+                    />
+                  </Field>
+                  <Button
+                    type="button"
+                    size="xs"
+                    disabled={savingOverride}
+                    onClick={() => handleToggleVoucherEarlyUnlock(true)}
+                    className="w-fit bg-primary text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+                  >
+                    <ShieldCheck className="size-3.5" aria-hidden="true" />
+                    <span>
+                      {savingOverride
+                        ? "Releasing..."
+                        : "Early-Release QR Voucher Override"}
+                    </span>
+                  </Button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="flex items-start gap-2.5 rounded-xl border border-gold-border bg-accent/60 p-3.5 text-xs text-gold-text">
-              <Lock className="size-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <Lock className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <div className="flex flex-col gap-1">
                 <span className="font-bold text-foreground">
                   Confirmation Voucher Locked
@@ -2209,6 +2674,28 @@ export function BookingPricingAndPaymentCard({
                 <span>{voucherGate.message}</span>
               </div>
             </div>
+          )}
+
+          {overrideFeedback && (
+            <Alert
+              variant={
+                overrideFeedback.tone === "error" ? "destructive" : "default"
+              }
+              className={`p-2.5 text-xs ${
+                overrideFeedback.tone === "error"
+                  ? "border-status-danger-border bg-status-danger-bg text-status-danger"
+                  : "border-status-success-border bg-status-success-bg text-status-success"
+              }`}
+            >
+              {overrideFeedback.tone === "error" ? (
+                <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+              )}
+              <AlertDescription className="text-xs text-current">
+                {overrideFeedback.message}
+              </AlertDescription>
+            </Alert>
           )}
 
           {/* Direct WhatsApp + Email Summary */}

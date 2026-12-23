@@ -4,12 +4,14 @@ import * as schema from "@/db/schema"
 import {
   parseInquirySnapshotJsonb,
   parseMultiHotelOptionsJsonb,
+  type FlightSegmentsJson,
   type InquirySnapshot,
   type InquirySnapshotBackupVendor,
+  type InquirySnapshotLandOnly,
   type InquirySnapshotPricing,
   type StayLeg,
 } from "@/db/schema/jsonb-parsers"
-import { getPktTodayIso } from "@/lib/domain/date-chaining"
+import { getPktTodayIso, type CitySequence } from "@/lib/domain/date-chaining"
 import { buildMatrixOptionCode } from "@/lib/domain/inquiry-snapshot"
 import { expandVendorPayloadHotelOptions } from "@/lib/domain/vendor-sync-compact"
 import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
@@ -24,6 +26,7 @@ export type ApplicationDriftReasonCode =
   | "DEPARTURE_EXPIRED"
   | "TICKET_CLOSED_OR_INACTIVE"
   | "TICKET_EXPIRED"
+  | "TICKET_PASSENGER_POLICY_INCOMPATIBLE"
   | "SEATS_INSUFFICIENT"
 
 export interface ApplicationDriftIssue {
@@ -75,10 +78,25 @@ export interface StaffSafeInquirySnapshotSummary {
     | "group_ticket"
     | "custom_builder"
     | "hajj_inquiry"
+  packageMode?: "with_flight" | "land_only" | null
+  citySequence?: CitySequence | null
+  landOnly?: InquirySnapshotLandOnly | null
+  fulfillmentPolicy?: {
+    seatFulfillmentMode: "held_allotment" | "prepaid_unheld" | "on_request"
+    bankSettlementReady: boolean
+    requiresPortal2fa: boolean
+  } | null
+  voucherEarlyUnlocked?: boolean
   flight: {
     batchCode: string | null
     gatewayCode: string | null
     arrivalAirportCode: string | null
+    sector?: string | null
+    isRoundTrip?: boolean
+    isDirect?: boolean
+    stopsCount?: number
+    viaAirportCode?: string | null
+    segments?: FlightSegmentsJson | null
     airlineIata: string | null
     airlineName: string | null
     outboundFlightNumber: string | null
@@ -116,11 +134,13 @@ export interface StaffSafeInquirySnapshotSummary {
     selectedRoomType: string | null
     pax: {
       adults: number
+      children?: number
       childrenWithBed: number
       childrenWithoutBed: number
       infants: number
     }
     unitRetailPkr: number | null
+    childRetailPkr?: number | null
     cwbRetailPkr: number | null
     infantRetailPkr: number | null
     totalRetailPkr: number
@@ -169,6 +189,12 @@ export function sanitizeInquirySnapshotForStaff(
           : null,
         gatewayCode: validated.flight.gatewayCode ?? null,
         arrivalAirportCode: validated.flight.arrivalAirportCode ?? null,
+        sector: validated.flight.sector ?? null,
+        isRoundTrip: validated.flight.isRoundTrip,
+        isDirect: validated.flight.isDirect,
+        stopsCount: validated.flight.stopsCount,
+        viaAirportCode: validated.flight.viaAirportCode ?? null,
+        segments: validated.flight.segments ?? null,
         airlineIata: validated.flight.airlineIata ?? null,
         airlineName: validated.flight.airlineName ?? null,
         outboundFlightNumber: validated.flight.outboundFlightNumber ?? null,
@@ -220,17 +246,35 @@ export function sanitizeInquirySnapshotForStaff(
   return {
     capturedAtIso: validated.capturedAtIso,
     bookingKind: validated.bookingKind,
+    packageMode: validated.packageMode ?? null,
+    citySequence: validated.citySequence ?? null,
+    landOnly: validated.landOnly ? { ...validated.landOnly } : null,
+    fulfillmentPolicy: validated.vendor?.fulfillmentPolicy
+      ? {
+          seatFulfillmentMode:
+            validated.vendor.fulfillmentPolicy.seatFulfillmentMode,
+          bankSettlementReady:
+            validated.vendor.fulfillmentPolicy.bankSettlementReady,
+          requiresPortal2fa:
+            validated.vendor.fulfillmentPolicy.requiresPortal2fa,
+        }
+      : null,
+    voucherEarlyUnlocked: validated.voucherOverride?.earlyUnlocked === true,
     flight,
     hotels,
     pricing: {
       selectedRoomType: validated.pricing.selectedRoomType ?? null,
       pax: {
         adults: validated.pricing.pax.adults,
+        ...(typeof validated.pricing.pax.children === "number"
+          ? { children: validated.pricing.pax.children }
+          : {}),
         childrenWithBed: validated.pricing.pax.childrenWithBed,
         childrenWithoutBed: validated.pricing.pax.childrenWithoutBed,
         infants: validated.pricing.pax.infants,
       },
       unitRetailPkr: validated.pricing.unitRetailPkr ?? null,
+      childRetailPkr: validated.pricing.childRetailPkr ?? null,
       cwbRetailPkr: validated.pricing.cwbRetailPkr ?? null,
       infantRetailPkr: validated.pricing.infantRetailPkr ?? null,
       totalRetailPkr: validated.pricing.totalRetailPkr,
@@ -254,6 +298,7 @@ export interface EvaluateApplicationVendorDriftInput {
   }
   selectedRoomType?: InquirySnapshotPricing["selectedRoomType"]
   snapshotTotalNetPkr: number | null
+  snapshotInfantNetPkr?: number | null
   recordedSupplierNetCostPkr?: number | null
   selectedOptionRef?: string | null
   vendorExternalRefSnapshot?: string | null
@@ -263,6 +308,7 @@ export interface EvaluateApplicationVendorDriftInput {
     vendorExternalRef?: string | null
     liveOptionMatched: boolean | null
     liveOptionRemovedUpstream?: boolean
+    liveRoomTierDropped?: boolean
     liveUnitNetPkr: number | null
     liveCwbNetPkr?: number | null
     liveInfantNetPkr?: number | null
@@ -281,6 +327,8 @@ export interface EvaluateApplicationVendorDriftInput {
     outboundDate: string
     totalSeats: number
     bookedSeats: number
+    allowsChildren?: boolean
+    allowsInfants?: boolean
     liveOptionRemovedUpstream?: boolean
     liveAdultNetPkr: number | null
     liveChildNetPkr?: number | null
@@ -345,6 +393,7 @@ function computePackageLiveTotalNetPkr(input: {
   unitNetPkr: number | null
   cwbNetPkr?: number | null
   infantNetPkr?: number | null
+  snapshotInfantNetPkr?: number | null
   pax: EvaluateApplicationVendorDriftInput["pax"]
 }): number | null {
   if (
@@ -371,12 +420,19 @@ function computePackageLiveTotalNetPkr(input: {
       : cnb > 0
         ? roundedUnitNet
         : 0
+  // FLOW-07: Offline infant net (0 / null) MUST NOT trigger a false NET_COST_DECREASED
+  // when snapshot carried a positive infant net/retail fallback.
   const infantRate =
     typeof input.infantNetPkr === "number" &&
     Number.isFinite(input.infantNetPkr) &&
-    input.infantNetPkr >= 0
+    input.infantNetPkr > 0
       ? Math.round(input.infantNetPkr)
-      : 0
+      : infants > 0 &&
+          typeof input.snapshotInfantNetPkr === "number" &&
+          Number.isFinite(input.snapshotInfantNetPkr) &&
+          input.snapshotInfantNetPkr > 0
+        ? Math.round(input.snapshotInfantNetPkr)
+        : 0
 
   return Math.round(
     (adults + cwb) * roundedUnitNet + cnb * cwbRate + infants * infantRate
@@ -387,6 +443,7 @@ function computeTicketLiveTotalNetPkr(input: {
   adultNetPkr: number | null
   childNetPkr?: number | null
   infantNetPkr?: number | null
+  snapshotInfantNetPkr?: number | null
   pax: EvaluateApplicationVendorDriftInput["pax"]
 }): number | null {
   if (
@@ -407,9 +464,14 @@ function computeTicketLiveTotalNetPkr(input: {
       ? Math.round(input.childNetPkr)
       : Math.round(input.adultNetPkr)
   const infantRate =
-    typeof input.infantNetPkr === "number" && input.infantNetPkr >= 0
+    typeof input.infantNetPkr === "number" && input.infantNetPkr > 0
       ? Math.round(input.infantNetPkr)
-      : 0
+      : infants > 0 &&
+          typeof input.snapshotInfantNetPkr === "number" &&
+          Number.isFinite(input.snapshotInfantNetPkr) &&
+          input.snapshotInfantNetPkr > 0
+        ? Math.round(input.snapshotInfantNetPkr)
+        : 0
 
   return Math.round(
     adults * Math.round(input.adultNetPkr) +
@@ -459,17 +521,22 @@ export function evaluateApplicationVendorDriftPure(
 
       if (
         input.packageState.liveOptionRemovedUpstream === true ||
-        input.packageState.liveOptionMatched === false
+        input.packageState.liveOptionMatched === false ||
+        input.packageState.liveRoomTierDropped === true
       ) {
         issues.push({
           code: "OPTION_REMOVED_UPSTREAM",
           severity: "blocking",
-          message: input.selectedOptionRef
-            ? `Booked hotel option "${input.selectedOptionRef}" is no longer available upstream.`
-            : "Booked vendor option has been marked removed upstream.",
+          message: input.packageState.liveRoomTierDropped
+            ? `Booked room tier (${(input.selectedRoomType ?? "selected").toUpperCase()}) is no longer priced on hotel option "${input.selectedOptionRef ?? "selected"}".`
+            : input.selectedOptionRef
+              ? `Booked hotel option "${input.selectedOptionRef}" is no longer available upstream.`
+              : "Booked vendor option has been marked removed upstream.",
           snapshotValue:
             input.selectedOptionRef ?? input.vendorExternalRefSnapshot ?? null,
-          liveValue: "removed_upstream",
+          liveValue: input.packageState.liveRoomTierDropped
+            ? "room_tier_unavailable"
+            : "removed_upstream",
         })
       }
 
@@ -477,6 +544,7 @@ export function evaluateApplicationVendorDriftPure(
         unitNetPkr: input.packageState.liveUnitNetPkr,
         cwbNetPkr: input.packageState.liveCwbNetPkr,
         infantNetPkr: input.packageState.liveInfantNetPkr,
+        snapshotInfantNetPkr: input.snapshotInfantNetPkr,
         pax: input.pax,
       })
     }
@@ -578,11 +646,39 @@ export function evaluateApplicationVendorDriftPure(
           liveValue: "removed_upstream",
         })
       }
+      const ticketChildren = Math.max(
+        0,
+        Math.round(input.pax.childrenWithBed + input.pax.childrenWithoutBed)
+      )
+      if (
+        ticketChildren > 0 &&
+        input.ticketState.allowsChildren === false
+      ) {
+        issues.push({
+          code: "TICKET_PASSENGER_POLICY_INCOMPATIBLE",
+          severity: "blocking",
+          message:
+            "Assigned group ticket is Adults Only (12+) and does not permit child passengers.",
+          snapshotValue: `${ticketChildren} child(ren)`,
+          liveValue: "adults_only",
+        })
+      }
+      if (input.pax.infants > 0 && input.ticketState.allowsInfants === false) {
+        issues.push({
+          code: "TICKET_PASSENGER_POLICY_INCOMPATIBLE",
+          severity: "blocking",
+          message:
+            "Assigned group ticket does not permit infant passengers.",
+          snapshotValue: `${input.pax.infants} infant(s)`,
+          liveValue: "infants_not_allowed",
+        })
+      }
 
       liveTotalNetPkr = computeTicketLiveTotalNetPkr({
         adultNetPkr: input.ticketState.liveAdultNetPkr,
         childNetPkr: input.ticketState.liveChildNetPkr,
         infantNetPkr: input.ticketState.liveInfantNetPkr,
+        snapshotInfantNetPkr: input.snapshotInfantNetPkr,
         pax: input.pax,
       })
     }
@@ -976,6 +1072,7 @@ export async function evaluateApplicationVendorDrift(
     )
 
     let liveOptionMatched: boolean | null = null
+    let liveRoomTierDropped = false
     let liveUnitNetPkr: number | null = pkgRow
       ? pickPackageNetByRoom(pkgRow, roomType)
       : null
@@ -991,16 +1088,24 @@ export async function evaluateApplicationVendorDrift(
       let found = false
       for (const syncRow of activeSyncRows) {
         const expanded = expandVendorPayloadHotelOptions(syncRow.payloadJson)
-        for (const opt of expanded) {
-          const hashed = buildMatrixOptionCode(pkgRow.id, opt.optionRef).toLowerCase()
+        for (let optIdx = 0; optIdx < expanded.length; optIdx++) {
+          const opt = expanded[optIdx]!
+          const rawRef = opt.optionRef.trim() || `opt-${optIdx}`
+          const hashed = buildMatrixOptionCode(pkgRow.id, rawRef).toLowerCase()
           if (
-            opt.optionRef.trim().toLowerCase() === optionTargetLower ||
+            rawRef.toLowerCase() === optionTargetLower ||
             hashed === optionTargetLower ||
             opt.title.trim().toLowerCase() === optionTargetLower
           ) {
             found = true
             const candidateNet = pickExpandedNetByRoom(opt, roomType)
-            if (candidateNet !== null) liveUnitNetPkr = candidateNet
+            // FLOW-07: Dropped room tier on a matched hotel option MUST NOT fall back to lead package net!
+            if (typeof candidateNet === "number" && candidateNet > 0) {
+              liveUnitNetPkr = candidateNet
+            } else {
+              liveUnitNetPkr = null
+              liveRoomTierDropped = true
+            }
             if (typeof opt.trueNetPkr.childWithoutBed === "number") {
               liveCwbNetPkr = opt.trueNetPkr.childWithoutBed
             }
@@ -1028,7 +1133,30 @@ export async function evaluateApplicationVendorDrift(
         if (multiHit) {
           found = true
           const candidateNet = pickMultiOptionNetByRoom(multiHit, roomType)
-          if (candidateNet !== null) liveUnitNetPkr = candidateNet
+          if (typeof candidateNet === "number" && candidateNet > 0) {
+            liveUnitNetPkr = candidateNet
+          } else {
+            const retailForTier =
+              roomType === "sharing"
+                ? multiHit.sharingPricePkr
+                : roomType === "quint"
+                  ? (multiHit.quintPricePkr ?? 0)
+                  : roomType === "triple"
+                    ? multiHit.triplePricePkr
+                    : roomType === "double"
+                      ? multiHit.doublePricePkr
+                      : multiHit.quadPricePkr
+            liveUnitNetPkr = null
+            if (retailForTier <= 0) {
+              liveRoomTierDropped = true
+            }
+          }
+          if (typeof multiHit.netChildWithoutBedPkr === "number") {
+            liveCwbNetPkr = multiHit.netChildWithoutBedPkr
+          }
+          if (typeof multiHit.netInfantPkr === "number") {
+            liveInfantNetPkr = multiHit.netInfantPkr
+          }
         }
       }
 
@@ -1224,12 +1352,22 @@ export async function evaluateApplicationVendorDrift(
       )
     )
 
+    const snapshotInfantNetBaseline =
+      typeof snapshot?.pricing.infantNetPkr === "number" &&
+      snapshot.pricing.infantNetPkr > 0
+        ? snapshot.pricing.infantNetPkr
+        : typeof snapshot?.pricing.infantRetailPkr === "number" &&
+            snapshot.pricing.infantRetailPkr > 0
+          ? snapshot.pricing.infantRetailPkr
+          : null
+
     return evaluateApplicationVendorDriftPure({
       bookingKind,
       seatsRequired,
       pax,
       selectedRoomType: roomType,
       snapshotTotalNetPkr: snapshot?.pricing.totalNetPkr ?? null,
+      snapshotInfantNetPkr: snapshotInfantNetBaseline,
       recordedSupplierNetCostPkr: appRow.supplierNetCostPkr ?? null,
       selectedOptionRef,
       vendorExternalRefSnapshot,
@@ -1240,6 +1378,7 @@ export async function evaluateApplicationVendorDrift(
             vendorExternalRef: pkgRow.vendorExternalRef,
             liveOptionMatched,
             liveOptionRemovedUpstream: removedMatchingRef,
+            liveRoomTierDropped,
             liveUnitNetPkr,
             liveCwbNetPkr,
             liveInfantNetPkr,
@@ -1270,6 +1409,8 @@ export async function evaluateApplicationVendorDrift(
           outboundDate: schema.groupTickets.outboundDate,
           totalSeats: schema.groupTickets.totalSeats,
           bookedSeats: schema.groupTickets.bookedSeats,
+          allowsChildren: schema.groupTickets.allowsChildren,
+          allowsInfants: schema.groupTickets.allowsInfants,
           supplierId: schema.groupTickets.supplierId,
           vendorExternalRef: schema.groupTickets.vendorExternalRef,
           canonicalTicketKey: schema.groupTickets.canonicalTicketKey,
@@ -1324,6 +1465,8 @@ export async function evaluateApplicationVendorDrift(
             outboundDate: schema.groupTickets.outboundDate,
             totalSeats: schema.groupTickets.totalSeats,
             bookedSeats: schema.groupTickets.bookedSeats,
+            allowsChildren: schema.groupTickets.allowsChildren,
+            allowsInfants: schema.groupTickets.allowsInfants,
             adultPricePkr: schema.groupTickets.adultPricePkr,
             netAdultPkr: schema.groupTickets.netAdultPkr,
             netChildPkr: schema.groupTickets.netChildPkr,
@@ -1386,8 +1529,11 @@ export async function evaluateApplicationVendorDrift(
         supplierNameById.set(s.id, s.name)
       }
 
+      const ticketChildrenCount = pax.childrenWithBed + pax.childrenWithoutBed
       for (const ct of competingTickets) {
         if (!ct.supplierId) continue
+        if (ticketChildrenCount > 0 && ct.allowsChildren === false) continue
+        if (pax.infants > 0 && ct.allowsInfants === false) continue
         const compSup = supById.get(ct.supplierId)
         if (!compSup || compSup.isActive === false) continue
         liveOffers.push({
@@ -1444,12 +1590,22 @@ export async function evaluateApplicationVendorDrift(
       )
     )
 
+    const ticketSnapshotInfantNetBaseline =
+      typeof snapshot?.pricing.infantNetPkr === "number" &&
+      snapshot.pricing.infantNetPkr > 0
+        ? snapshot.pricing.infantNetPkr
+        : typeof snapshot?.pricing.infantRetailPkr === "number" &&
+            snapshot.pricing.infantRetailPkr > 0
+          ? snapshot.pricing.infantRetailPkr
+          : null
+
     return evaluateApplicationVendorDriftPure({
       bookingKind,
       seatsRequired,
       pax,
       selectedRoomType: null,
       snapshotTotalNetPkr: snapshot?.pricing.totalNetPkr ?? null,
+      snapshotInfantNetPkr: ticketSnapshotInfantNetBaseline,
       recordedSupplierNetCostPkr: appRow.supplierNetCostPkr ?? null,
       selectedOptionRef,
       vendorExternalRefSnapshot,
@@ -1461,6 +1617,8 @@ export async function evaluateApplicationVendorDrift(
             outboundDate: ticketRow.outboundDate,
             totalSeats: ticketRow.totalSeats,
             bookedSeats: ticketRow.bookedSeats,
+            allowsChildren: ticketRow.allowsChildren !== false,
+            allowsInfants: ticketRow.allowsInfants !== false,
             liveOptionRemovedUpstream: ticketRemovedUpstream,
             liveAdultNetPkr: ticketRow.netAdultPkr,
             liveChildNetPkr: ticketRow.netChildPkr,

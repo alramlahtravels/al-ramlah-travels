@@ -66,6 +66,8 @@ export const saveDirectBookingPricingSchema = z
     allowBelowNetCost: z.boolean().default(false).optional(),
     /** Super-admin confirmation flag required when approving despite live vendor drift (`Spec 0067`) */
     confirmVendorDrift: z.boolean().default(false).optional(),
+    /** Explicit confirmation flag required when cancelling/rejecting an application with an active supplier PNR (`Spec 0069 FLOW-14`) */
+    confirmActiveSupplierPnrCancel: z.boolean().default(false).optional(),
     /** Upstream supplier PNR / booking locator (`super_admin` only, `Spec 0067`) */
     supplierPnr: z.string().trim().max(64).optional().nullable(),
     targetStatus: drizzleCompatibleAppStatusField.optional(),
@@ -95,6 +97,7 @@ export const applicationStatusUpdateSchema = z.object({
   status: drizzleCompatibleAppStatusField,
   assignedStaffUserId: z.string().trim().max(128).optional(),
   confirmVendorDrift: z.boolean().default(false).optional(),
+  confirmActiveSupplierPnrCancel: z.boolean().default(false).optional(),
 })
 
 export const recordApplicationPaymentSchema = z.object({

@@ -2159,16 +2159,27 @@ export function deduplicatePublicGroupTickets(
           typeof candidate.mealIncluded === "boolean"
             ? candidate.mealIncluded
             : null,
-        allowsChildren: candidate.allowsChildren !== false,
-        allowsInfants: candidate.allowsInfants !== false,
-        isDirect:
-          typeof candidate.isDirect === "boolean"
-            ? candidate.isDirect
-            : (candidate.stopsCount ?? 0) === 0,
-        stopsCount: candidate.stopsCount ?? 0,
-        viaAirportCode: candidate.viaAirportCode ?? null,
-        segments: candidate.segments ?? null,
-        seatsPlus: candidate.seatsPlus === true,
+        ...(candidate.allowsChildren !== undefined
+          ? { allowsChildren: candidate.allowsChildren }
+          : {}),
+        ...(candidate.allowsInfants !== undefined
+          ? { allowsInfants: candidate.allowsInfants }
+          : {}),
+        ...(candidate.isDirect !== undefined
+          ? { isDirect: candidate.isDirect }
+          : {}),
+        ...(candidate.stopsCount !== undefined
+          ? { stopsCount: candidate.stopsCount }
+          : {}),
+        ...(candidate.viaAirportCode !== undefined
+          ? { viaAirportCode: candidate.viaAirportCode }
+          : {}),
+        ...(candidate.segments !== undefined
+          ? { segments: candidate.segments }
+          : {}),
+        ...(candidate.seatsPlus !== undefined
+          ? { seatsPlus: candidate.seatsPlus }
+          : {}),
       }))
 
     const primaryRestrictsFamily =

@@ -1,0 +1,32 @@
+[Unit]
+Description=Al Ramlah Travels canonical anti-burst two-phase drip vendor sync
+Documentation=https://alramlahtravels.com
+# Hardened VM user unit: do NOT overwrite with `npm run vendor:sync -- schedule:install`.
+After=network-online.target alramlah-mcp-coordinators.target
+Wants=alramlah-mcp-coordinators.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/alramlah/al-ramlah-travels/web
+Environment=ALRAMLAH_SYNC_SCHEDULER_MODE=systemd
+EnvironmentFile=/etc/alramlah/env/vendor-sync.env
+# CONST-SYNC-01: Always invoke canonical web/scripts/vendor-sync.ts via npm run vendor:sync.
+# Fail-closed unless ALRAMLAH_SYNC_CONFIRMED_HOST is explicitly populated in vendor-sync.env.
+ExecStart=/usr/bin/env npm run vendor:sync -- run --scheduled --confirm-target=${ALRAMLAH_SYNC_CONFIRMED_HOST}
+TimeoutStartSec=2520
+TimeoutStopSec=30
+KillMode=mixed
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+UMask=0077
+MemoryHigh=512M
+MemoryMax=768M
+CPUQuota=100%
+TasksMax=128
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=alramlah-vendor-sync
+
+[Install]
+WantedBy=default.target

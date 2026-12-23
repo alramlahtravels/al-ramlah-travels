@@ -127,12 +127,20 @@ export interface StudioHotelRecord
 
 export type StudioPackageRecord = Omit<
   PackageWithRelations,
-  "makkahHotel" | "madinahHotel"
+  "makkahHotel" | "madinahHotel" | "departures"
 > & {
   optionsCount?: number
   multiOptionsDbCount?: number
   isCuratedInStudio?: boolean
   hasCustomMarkup?: boolean
+  departures: Array<
+    PackageWithRelations["departures"][number] & {
+      arrivalAirportCode?: string | null
+      isDirect?: boolean
+      stopsCount?: number
+      viaAirportCode?: string | null
+    }
+  >
   makkahHotel?: {
     id: string
     name: string
@@ -907,9 +915,26 @@ function FlightPackageRowCard({
                     <span className="font-mono tabular-nums">
                       {primaryDep.departureCity?.airportCode || "PK"}
                     </span>{" "}
-                    → JED
+                    →{" "}
+                    <span className="font-mono tabular-nums">
+                      {primaryDep.arrivalAirportCode || "JED"}
+                    </span>
                   </span>
                 </span>
+                {((primaryDep.stopsCount ?? 0) > 0 ||
+                  primaryDep.isDirect === false) && (
+                  <Badge
+                    variant="outline"
+                    className="border-status-warning-border bg-status-warning-bg text-[11px] font-semibold text-status-warning"
+                  >
+                    {(primaryDep.stopsCount ?? 1) > 1
+                      ? `${primaryDep.stopsCount}-Stop`
+                      : "1-Stop"}
+                    {primaryDep.viaAirportCode
+                      ? ` via ${primaryDep.viaAirportCode}`
+                      : ""}
+                  </Badge>
+                )}
 
                 <span className="inline-flex items-center gap-1">
                   <Calendar
@@ -1417,9 +1442,19 @@ function FlightPackageRowCard({
                             <TableRow key={opt.optionCode}>
                               <TableCell className="px-3 py-2.5 align-middle">
                                 <div className="flex flex-col gap-0.5">
-                                  <span className="font-semibold text-foreground">
-                                    {opt.makkahHotelName}
-                                  </span>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-semibold text-foreground">
+                                      {opt.makkahHotelName}
+                                    </span>
+                                    {opt.makkahOrSimilar && (
+                                      <Badge
+                                        variant="outline"
+                                        className="border-gold-border bg-accent text-[10px] font-medium text-gold-text"
+                                      >
+                                        or similar
+                                      </Badge>
+                                    )}
+                                  </div>
                                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                                     {opt.makkahStars ? (
                                       <span className="inline-flex items-center gap-0.5 font-mono font-semibold text-gold-text tabular-nums">
@@ -1452,10 +1487,20 @@ function FlightPackageRowCard({
 
                               <TableCell className="px-3 py-2.5 align-middle">
                                 <div className="flex flex-col gap-0.5">
-                                  <span className="font-semibold text-foreground">
-                                    {opt.madinahHotelName ||
-                                      "Madinah Hotel TBA"}
-                                  </span>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-semibold text-foreground">
+                                      {opt.madinahHotelName ||
+                                        "Madinah Hotel TBA"}
+                                    </span>
+                                    {opt.madinahOrSimilar && (
+                                      <Badge
+                                        variant="outline"
+                                        className="border-gold-border bg-accent text-[10px] font-medium text-gold-text"
+                                      >
+                                        or similar
+                                      </Badge>
+                                    )}
+                                  </div>
                                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                                     {opt.madinahStars ? (
                                       <span className="inline-flex items-center gap-0.5 font-mono font-semibold text-gold-text tabular-nums">

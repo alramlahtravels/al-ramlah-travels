@@ -1493,7 +1493,9 @@ describe("Spec 0048 Phase 3 Storefront UX, Hotel Maps/Galleries, Cross-Vendor De
     }>
 
     expect(facetEl.props.data.boardFilters.departureCities).toEqual(["LHE"])
-    expect(facetEl.props.data.boardFilters.durations).toEqual([13, 14, 15, 16])
+    expect(facetEl.props.data.boardFilters.durations).toEqual([
+      13, 14, 15, 16, 17, 18,
+    ])
     expect(facetEl.props.data.boardFilters.roomType).toBe("any")
     expect(facetEl.props.data.boardFilters.page).toBe(1)
     expect(facetEl.props.data.boardData.page).toBe(1)
@@ -1509,7 +1511,9 @@ describe("Spec 0048 Phase 3 Storefront UX, Hotel Maps/Galleries, Cross-Vendor De
     )
     expect(hydratedFacetData).not.toBeNull()
     expect(hydratedFacetData!.boardFilters.departureCities).toEqual(["LHE"])
-    expect(hydratedFacetData!.boardFilters.durations).toEqual([13, 14, 15, 16])
+    expect(hydratedFacetData!.boardFilters.durations).toEqual([
+      13, 14, 15, 16, 17, 18,
+    ])
     expect(hydratedFacetData!.boardFilters.roomType).toBe("double")
     expect(hydratedFacetData!.boardFilters.maxPricePkr).toBe(500_000)
     expect(hydratedFacetData!.boardFilters.page).toBe(2)

@@ -16,15 +16,25 @@ import {
 import { asc, eq, inArray } from "drizzle-orm"
 import { z } from "zod"
 
-import { evaluateAdminVoucherGate } from "@/components/admin/applications/voucher-gate"
+import {
+  evaluateAdminVoucherGate,
+  PREPAID_ISSUANCE_HOLD_HEADING,
+} from "@/components/admin/applications/voucher-gate"
 import { VoucherPrintButton } from "@/components/admin/applications/voucher-print-button"
 import { TabularPrice } from "@/components/layout/status-badge"
 import { ArabicText } from "@/components/public/arabic-text"
 import { buildQrSvgPath } from "@/components/public/voucher-loader"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
+import {
+  parseFlightSegmentsJsonb,
+  parseInquirySnapshotJsonb,
+  type FlightSegmentJson,
+  type FlightSegmentsJson,
+} from "@/db/schema/jsonb-parsers"
 import { requireAdminPageSession } from "@/lib/auth-guard"
 import { getCompanyInfo } from "@/lib/company-info"
+import { formatCitySequence } from "@/lib/domain/date-chaining"
 import { sanitizeInquirySnapshotForRole } from "@/lib/domain/inquiry-snapshot"
 import { summarizeLedgerEntries } from "@/lib/domain/payment-ledger"
 import { resolveGroupBookingItineraryWithSync } from "@/lib/domain/voucher-itinerary"
@@ -40,6 +50,99 @@ interface VoucherPageProps {
   params: Promise<{
     id: string
   }>
+}
+
+function formatVoucherConnectingBadge(params: {
+  isDirect?: boolean | null
+  stopsCount?: number | null
+  viaAirportCode?: string | null
+}): string | null {
+  const stops =
+    typeof params.stopsCount === "number" && Number.isFinite(params.stopsCount)
+      ? Math.max(0, Math.round(params.stopsCount))
+      : params.isDirect === false
+        ? 1
+        : 0
+  if (stops === 0 && params.isDirect !== false) {
+    return null
+  }
+  const effectiveStops = Math.max(1, stops)
+  const via = (params.viaAirportCode ?? "").trim().toUpperCase()
+  return via
+    ? `${effectiveStops}-Stop via ${via}`
+    : `${effectiveStops}-Stop Connecting`
+}
+
+function formatVoucherSegmentSchedule(seg: FlightSegmentJson): string {
+  const dep = seg.departureTime ?? ""
+  const arr = seg.arrivalTime ?? ""
+  const times = dep && arr ? `${dep} → ${arr}` : dep || arr
+  return `${seg.departureDate}${times ? ` · ${times}` : ""}${seg.arrivesNextDay ? " (+1d)" : ""}`
+}
+
+function VoucherConnectingSegments({
+  segments,
+}: {
+  segments: FlightSegmentsJson | null | undefined
+}) {
+  if (
+    !segments ||
+    (segments.outbound.length === 0 && segments.return.length === 0)
+  ) {
+    return null
+  }
+  return (
+    <div className="mt-2 flex flex-col gap-2 rounded-lg border border-border/80 bg-background p-2.5 text-xs">
+      {segments.outbound.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <span className="text-xs font-semibold text-primary">
+            Outbound Connecting Legs ({segments.outbound.length})
+          </span>
+          {segments.outbound.map((seg, idx) => (
+            <div
+              key={`v-out-${seg.leg}-${seg.flightNumber}-${idx}`}
+              className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/60 bg-card px-2.5 py-1"
+            >
+              <span className="font-semibold text-foreground tabular-nums">
+                Leg {seg.leg}:{" "}
+                <span className="font-mono">{seg.flightNumber}</span> ·{" "}
+                <span className="font-mono">
+                  {seg.originCode} → {seg.destinationCode}
+                </span>
+              </span>
+              <span className="font-mono text-muted-foreground tabular-nums">
+                {formatVoucherSegmentSchedule(seg)}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      {segments.return.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <span className="text-xs font-semibold text-primary">
+            Return Connecting Legs ({segments.return.length})
+          </span>
+          {segments.return.map((seg, idx) => (
+            <div
+              key={`v-ret-${seg.leg}-${seg.flightNumber}-${idx}`}
+              className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/60 bg-card px-2.5 py-1"
+            >
+              <span className="font-semibold text-foreground tabular-nums">
+                Leg {seg.leg}:{" "}
+                <span className="font-mono">{seg.flightNumber}</span> ·{" "}
+                <span className="font-mono">
+                  {seg.originCode} → {seg.destinationCode}
+                </span>
+              </span>
+              <span className="font-mono text-muted-foreground tabular-nums">
+                {formatVoucherSegmentSchedule(seg)}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 }
 
 export default async function ApplicationVoucherPage({
@@ -83,6 +186,7 @@ export default async function ApplicationVoucherPage({
           },
         },
         groupTicket: true,
+        supplier: true,
       },
     }),
     db.select().from(schema.agencySettings).limit(1),
@@ -115,6 +219,19 @@ export default async function ApplicationVoucherPage({
 
   const company = getCompanyInfo(settingsRows[0] ?? null)
   const verifiedLedgerSum = summarizeLedgerEntries(paymentRows).netVerifiedPaidPkr
+  // Server-only parse strictly for prepaid issuance gate & Land-Only metadata;
+  // raw vendor refs, supplier identity, and wholesale costs are NEVER rendered on the voucher.
+  const rawSnapshotForGate = parseInquirySnapshotJsonb(app.inquirySnapshotJson)
+  const gateSeatFulfillmentMode =
+    rawSnapshotForGate?.vendor?.fulfillmentPolicy?.seatFulfillmentMode ??
+    app.supplier?.seatFulfillmentMode ??
+    null
+  const gateBankSettlementReady =
+    rawSnapshotForGate?.vendor?.fulfillmentPolicy?.bankSettlementReady ??
+    app.supplier?.bankSettlementReady ??
+    true
+  const gateVoucherEarlyUnlocked =
+    rawSnapshotForGate?.voucherOverride?.earlyUnlocked === true
 
   const gate = evaluateAdminVoucherGate({
     applicationStatus: app.status,
@@ -123,15 +240,20 @@ export default async function ApplicationVoucherPage({
     amountPaidPkr: app.amountPaidPkr,
     paymentStatus: app.paymentStatus,
     verifiedPaymentsSumPkr: verifiedLedgerSum,
+    seatFulfillmentMode: gateSeatFulfillmentMode,
+    bankSettlementReady: gateBankSettlementReady,
+    supplierPnr: app.supplierPnr,
+    voucherEarlyUnlocked: gateVoucherEarlyUnlocked,
   })
 
   if (!gate.allowed) {
+    const isPrepaidIssuanceHold = gate.reason === "awaiting_supplier_issuance"
     return (
       <div className="mx-auto max-w-2xl px-4 py-10">
         <div className="mb-5">
           <Link
             href={`/admin/applications/${app.id}`}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+            className="inline-flex items-center gap-1.5 rounded text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-80"
           >
             <ArrowLeft className="size-3.5" aria-hidden="true" />
             <span>Back to Booking Dossier &amp; Payments</span>
@@ -145,7 +267,9 @@ export default async function ApplicationVoucherPage({
             </div>
             <div>
               <h1 className="font-display text-lg font-bold text-foreground">
-                Voucher Issuance Locked
+                {isPrepaidIssuanceHold
+                  ? PREPAID_ISSUANCE_HOLD_HEADING
+                  : "Voucher Issuance Locked"}
               </h1>
               <p className="text-xs text-status-warning tabular-nums">
                 Reference:{" "}
@@ -160,16 +284,28 @@ export default async function ApplicationVoucherPage({
           </p>
 
           <p className="text-xs text-muted-foreground">
-            Per Al Ramlah Travels governance (`OD-04`), official travel vouchers
-            are unlocked strictly when the application status is{" "}
-            <strong>Approved</strong> and verified deposit or full payment is
-            recorded in the ledger.
+            {isPrepaidIssuanceHold ? (
+              <>
+                This booking requires a saved <strong>Supplier PNR</strong>{" "}
+                before printing or sharing the verified QR voucher (prepaid
+                unheld / settlement-pending inventory). Save the Supplier PNR in
+                the Booking Dossier — or record an audited Super Admin
+                Early-Release Override — to release this voucher immediately.
+              </>
+            ) : (
+              <>
+                Per Al Ramlah Travels governance (`OD-04`), official travel
+                vouchers are released strictly when the application status is{" "}
+                <strong>Approved</strong> and verified deposit or full payment
+                is recorded in the ledger.
+              </>
+            )}
           </p>
 
           <div>
             <Link
               href={`/admin/applications/${app.id}`}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-80"
             >
               <ArrowLeft className="size-3.5" aria-hidden="true" />
               <span>Return to Booking Dossier</span>
@@ -180,17 +316,19 @@ export default async function ApplicationVoucherPage({
     )
   }
 
-  const isSuperAdmin = session.user.role === "super_admin"
+  // FLOW-11 (`CONST-SEO-03`): Printable vouchers are pilgrim-facing documents —
+  // ALWAYS mask raw vendor/supplier codes to `ART-...` and sanitize snapshots
+  // as `"public"`, even when printed by a `super_admin`.
   const formatVoucherCode = (code: string | null | undefined): string => {
     const trimmed = (code ?? "").trim()
     if (!trimmed) return ""
-    return isSuperAdmin ? trimmed : maskPublicVendorCode(trimmed)
+    return maskPublicVendorCode(trimmed)
   }
 
   const resolvedItinerary = await resolveGroupBookingItineraryWithSync({
     inquirySnapshotJson: sanitizeInquirySnapshotForRole(
       app.inquirySnapshotJson,
-      isSuperAdmin ? "super_admin" : "staff"
+      "public"
     ),
     groupPackage: app.groupPackage,
     selectedHotelOptionCode: app.selectedHotelOptionCode,
@@ -215,8 +353,49 @@ export default async function ApplicationVoucherPage({
       ? resolvedFlight?.ticketCode
       : (resolvedFlight?.ticketCode ?? app.groupTicket?.ticketCode)
   )
-  const travelDatesLabel =
-    isSnapshot && resolvedFlight?.departureDate
+  const isLandOnlyBooking =
+    app.source !== "group_ticket" &&
+    (resolvedItinerary.packageMode === "land_only" ||
+      !app.includeFlights ||
+      app.groupPackage?.packageMode === "land_only")
+  const isTicketBooking =
+    app.source === "group_ticket" ||
+    resolvedFlight?.kind === "group_ticket" ||
+    Boolean(app.groupTicket)
+  const effectiveCitySequence =
+    resolvedItinerary.citySequence ?? app.citySequence ?? null
+  const isMadinahFirstSequence =
+    effectiveCitySequence === "madinah_makkah" ||
+    effectiveCitySequence === "madinah_makkah_madinah"
+  const landOnlyPreferredArrival =
+    resolvedItinerary.landOnly?.preferredArrivalDate ??
+    rawSnapshotForGate?.landOnly?.preferredArrivalDate ??
+    app.ksaArrivalDate ??
+    null
+  const landOnlyCalculatedDeparture =
+    resolvedItinerary.landOnly?.calculatedDepartureDate ??
+    rawSnapshotForGate?.landOnly?.calculatedDepartureDate ??
+    app.ksaDepartureDate ??
+    null
+  const landOnlyOwnFlightDetails =
+    resolvedItinerary.landOnly?.ownFlightDetails ??
+    rawSnapshotForGate?.landOnly?.ownFlightDetails ??
+    null
+  const childrenWithoutBed = Math.max(
+    0,
+    Math.min(app.children, app.childrenWithoutBed ?? 0)
+  )
+  const childrenWithBed = Math.max(0, app.children - childrenWithoutBed)
+  const hotelBedsCount = isTicketBooking ? 0 : app.adults + childrenWithBed
+  const seatedCount = app.adults + app.children
+
+  const travelDatesLabel = isLandOnlyBooking
+    ? landOnlyPreferredArrival && landOnlyCalculatedDeparture
+      ? `${landOnlyPreferredArrival} → ${landOnlyCalculatedDeparture}`
+      : landOnlyPreferredArrival
+        ? `Preferred Arrival: ${landOnlyPreferredArrival}`
+        : "Land-Only · Flexible Arrival"
+    : isSnapshot && resolvedFlight?.departureDate
       ? `${resolvedFlight.departureDate}${
           resolvedFlight.returnDate ? ` → ${resolvedFlight.returnDate}` : ""
         }`
@@ -235,8 +414,7 @@ export default async function ApplicationVoucherPage({
                     : ""
                 }`
               : "Confirmed per Flight Ticket"
-  const isTicketFlight =
-    resolvedFlight?.kind === "group_ticket" || Boolean(app.groupTicket)
+  const isTicketFlight = isTicketBooking
   const useSnapshotTicketFlight =
     isSnapshot && resolvedFlight?.kind === "group_ticket"
   const ticketAirlineLabel = useSnapshotTicketFlight
@@ -277,9 +455,51 @@ export default async function ApplicationVoucherPage({
     : (resolvedFlight?.baggageAllowance ??
       app.groupTicket?.baggageAllowance ??
       null)
-  const ticketMealIncluded = useSnapshotTicketFlight
-    ? Boolean(resolvedFlight.mealIncluded)
-    : Boolean(resolvedFlight?.mealIncluded ?? app.groupTicket?.mealIncluded)
+  const ticketMealIncluded: boolean | null = useSnapshotTicketFlight
+    ? typeof resolvedFlight.mealIncluded === "boolean"
+      ? resolvedFlight.mealIncluded
+      : null
+    : typeof resolvedFlight?.mealIncluded === "boolean"
+      ? resolvedFlight.mealIncluded
+      : typeof app.groupTicket?.mealIncluded === "boolean"
+        ? app.groupTicket.mealIncluded
+        : null
+  const ticketMealLabel =
+    ticketMealIncluded === true
+      ? "Meal Included"
+      : ticketMealIncluded === false
+        ? "No Meal"
+        : "Meal Per Carrier Policy"
+  const ticketConnectingBadge = formatVoucherConnectingBadge({
+    isDirect: resolvedFlight?.isDirect ?? app.groupTicket?.isDirect ?? null,
+    stopsCount:
+      resolvedFlight?.stopsCount ?? app.groupTicket?.stopsCount ?? null,
+    viaAirportCode:
+      resolvedFlight?.viaAirportCode ?? app.groupTicket?.viaAirportCode ?? null,
+  })
+  const ticketSegments: FlightSegmentsJson | null =
+    resolvedFlight?.segments ??
+    parseFlightSegmentsJsonb(app.groupTicket?.segmentsJson ?? null)
+  const packageConnectingBadge = formatVoucherConnectingBadge({
+    isDirect: resolvedFlight?.isDirect ?? app.groupDeparture?.isDirect ?? null,
+    stopsCount:
+      resolvedFlight?.stopsCount ?? app.groupDeparture?.stopsCount ?? null,
+    viaAirportCode:
+      resolvedFlight?.viaAirportCode ??
+      app.groupDeparture?.viaAirportCode ??
+      null,
+  })
+  const packageSegments: FlightSegmentsJson | null =
+    resolvedFlight?.segments ??
+    parseFlightSegmentsJsonb(app.groupDeparture?.segmentsJson ?? null)
+  const effectiveEntryAirport =
+    resolvedFlight?.arrivalAirportCode ??
+    app.groupDeparture?.arrivalAirportCode ??
+    app.entryAirport ??
+    (isMadinahFirstSequence ? "MED" : "JED")
+  const effectiveExitAirport =
+    app.exitAirport ??
+    (effectiveCitySequence === "madinah_makkah_madinah" ? "MED" : "JED")
 
   const baseAppUrl = (
     process.env.NEXT_PUBLIC_APP_URL?.trim() || "https://alramlahtravels.com"
@@ -303,7 +523,7 @@ export default async function ApplicationVoucherPage({
       <div className="mb-6 flex items-center justify-between print:hidden">
         <Link
           href={`/admin/applications/${app.id}`}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+          className="inline-flex items-center gap-1.5 rounded text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-80"
         >
           <ArrowLeft className="size-3.5" aria-hidden="true" />
           <span>Back to Dossier &amp; Payments</span>
@@ -408,74 +628,177 @@ export default async function ApplicationVoucherPage({
                 {app.totalPassportCount} Total Passports
               </p>
               <p className="text-xs text-muted-foreground tabular-nums">
-                {app.adults} Adults, {app.children} Children, {app.infants}{" "}
-                Infants ({app.bedAndSeatCount} Beds/Seats)
+                {isTicketBooking ? (
+                  <>
+                    {app.adults} Adults, {app.children} Children, {app.infants}{" "}
+                    Infants ({seatedCount} Flight Seats)
+                  </>
+                ) : (
+                  <>
+                    {app.adults} Adults, {childrenWithBed} Child w/ Bed
+                    {childrenWithoutBed > 0
+                      ? `, ${childrenWithoutBed} Child w/o Bed`
+                      : ""}
+                    , {app.infants} Infants ({hotelBedsCount} Hotel Beds
+                    {!isLandOnlyBooking
+                      ? ` · ${seatedCount} Flight/Coach Seats`
+                      : app.includeTransport
+                        ? ` · ${seatedCount} Coach Seats`
+                        : ""}
+                    )
+                  </>
+                )}
               </p>
             </div>
           </div>
 
-          {/* 2. Flight Details */}
-          {app.includeFlights && (
+          {/* 2. Flight Details (or Honest Land-Only Arrangement) */}
+          {isLandOnlyBooking ? (
             <div className="flex flex-col gap-2">
               <h3 className="flex items-center gap-2 border-b border-border pb-1.5 font-display text-sm font-bold text-primary">
                 <Plane className="size-4 text-gold" aria-hidden="true" />
-                <span>Flight &amp; Airport Routing</span>
+                <span>Land-Only Arrangement (Own Flights)</span>
               </h3>
-              {isTicketFlight ? (
-                <div className="grid grid-cols-1 gap-4 pt-1 text-xs sm:grid-cols-4">
-                  <div>
-                    <span className="block text-muted-foreground">Carrier &amp; Sector</span>
-                    <span className="font-semibold">
-                      {ticketAirlineLabel} · {ticketSectorLabel}
-                    </span>
-                    <span className="mt-0.5 block text-muted-foreground">
-                      Ticket:{" "}
-                      <span className="font-mono tabular-nums">
-                        {displayTicketCode || "Confirmed"}
+              <div className="grid grid-cols-1 gap-4 pt-1 text-xs sm:grid-cols-3">
+                <div>
+                  <span className="block text-muted-foreground">
+                    Flight Inclusion
+                  </span>
+                  <span className="font-semibold text-foreground">
+                    Flights Not Included (Pilgrim-Arranged)
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-muted-foreground">
+                    Preferred KSA Arrival
+                  </span>
+                  <span className="font-mono font-semibold text-foreground tabular-nums">
+                    {landOnlyPreferredArrival || "Flexible / Confirmed via Desk"}
+                  </span>
+                  {landOnlyCalculatedDeparture && (
+                    <span className="mt-0.5 block text-muted-foreground tabular-nums">
+                      Est. Departure:{" "}
+                      <span className="font-mono">
+                        {landOnlyCalculatedDeparture}
                       </span>
                     </span>
-                  </div>
-                  <div>
-                    <span className="block text-muted-foreground">Outbound Flight</span>
-                    <span className="font-mono font-semibold tabular-nums">
-                      {ticketOutboundFlightNo}
-                      {ticketOutboundDate ? ` · ${ticketOutboundDate}` : ""}
-                      {ticketOutboundTime ? ` (${ticketOutboundTime})` : ""}
+                  )}
+                </div>
+                <div>
+                  <span className="block text-muted-foreground">
+                    Ground &amp; KSA Duration
+                  </span>
+                  <span className="font-semibold text-foreground tabular-nums">
+                    {app.totalKsaDays ? `${app.totalKsaDays} Days` : "Per Package"}
+                    {app.includeTransport ? " · KSA Transfers Included" : ""}
+                  </span>
+                  {effectiveCitySequence && (
+                    <span className="mt-0.5 block text-muted-foreground">
+                      {formatCitySequence(effectiveCitySequence)}
                     </span>
+                  )}
+                </div>
+              </div>
+              {landOnlyOwnFlightDetails && (
+                <div className="rounded-lg border border-border bg-background px-3 py-2 text-xs">
+                  <span className="font-semibold text-primary">
+                    Own Flight Details (Pilgrim-Provided):{" "}
+                  </span>
+                  <span className="text-foreground" dir="auto">
+                    {landOnlyOwnFlightDetails}
+                  </span>
+                </div>
+              )}
+            </div>
+          ) : app.includeFlights && (
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-1.5">
+                <h3 className="flex items-center gap-2 font-display text-sm font-bold text-primary">
+                  <Plane className="size-4 text-gold" aria-hidden="true" />
+                  <span>Flight &amp; Airport Routing</span>
+                </h3>
+                {(isTicketFlight
+                  ? ticketConnectingBadge
+                  : packageConnectingBadge) && (
+                  <span className="rounded-full border border-status-warning-border bg-status-warning-bg px-2.5 py-0.5 text-xs font-semibold text-status-warning">
+                    {isTicketFlight
+                      ? ticketConnectingBadge
+                      : packageConnectingBadge}
+                  </span>
+                )}
+              </div>
+              {isTicketFlight ? (
+                <div className="flex flex-col gap-2 pt-1 text-xs">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+                    <div>
+                      <span className="block text-muted-foreground">
+                        Carrier &amp; Sector
+                      </span>
+                      <span className="font-semibold">
+                        {ticketAirlineLabel} · {ticketSectorLabel}
+                      </span>
+                      <span className="mt-0.5 block text-muted-foreground">
+                        Ticket:{" "}
+                        <span className="font-mono tabular-nums">
+                          {displayTicketCode || "Confirmed"}
+                        </span>
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-muted-foreground">
+                        Outbound Flight
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums">
+                        {ticketOutboundFlightNo}
+                        {ticketOutboundDate ? ` · ${ticketOutboundDate}` : ""}
+                        {ticketOutboundTime ? ` (${ticketOutboundTime})` : ""}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-muted-foreground">
+                        {ticketReturnDate ? "Return Flight" : "Sector Type"}
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums">
+                        {ticketReturnDate
+                          ? `${ticketReturnFlightNo ?? "Confirmed"} · ${ticketReturnDate}${
+                              ticketReturnTime ? ` (${ticketReturnTime})` : ""
+                            }`
+                          : ticketIsRoundTrip
+                            ? "Round Trip"
+                            : "One-Way Sector"}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-muted-foreground">
+                        Baggage, Route &amp; Meal
+                      </span>
+                      <span className="font-semibold">
+                        {ticketBaggageAllowance ?? "Airline Standard"} ·{" "}
+                        {ticketConnectingBadge ?? "Direct"} · {ticketMealLabel}
+                      </span>
+                    </div>
                   </div>
-                  <div>
-                    <span className="block text-muted-foreground">
-                      {ticketReturnDate ? "Return Flight" : "Sector Type"}
-                    </span>
-                    <span className="font-mono font-semibold tabular-nums">
-                      {ticketReturnDate
-                        ? `${ticketReturnFlightNo ?? "Confirmed"} · ${ticketReturnDate}${
-                            ticketReturnTime ? ` (${ticketReturnTime})` : ""
-                          }`
-                        : ticketIsRoundTrip
-                          ? "Round Trip"
-                          : "One-Way Sector"}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="block text-muted-foreground">Baggage &amp; Meal</span>
-                    <span className="font-semibold">
-                      {ticketBaggageAllowance ?? "Airline Standard"}
-                      {ticketMealIncluded ? " · Meal Included" : ""}
-                    </span>
-                  </div>
+                  <VoucherConnectingSegments segments={ticketSegments} />
                 </div>
               ) : resolvedFlight?.kind === "group_package" ? (
                 <div className="flex flex-col gap-2.5 pt-1 text-xs">
                   <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
                     <div>
                       <span className="block text-muted-foreground">
-                        Departure Origin
+                        Departure Origin &amp; KSA Entry
                       </span>
                       <span className="font-semibold">
                         {resolvedFlight.departureCityLabel ??
                           "Confirmed Gateway"}
+                        {effectiveEntryAirport
+                          ? ` → ${effectiveEntryAirport}`
+                          : ""}
                       </span>
+                      {effectiveCitySequence && (
+                        <span className="mt-0.5 block text-muted-foreground">
+                          {formatCitySequence(effectiveCitySequence)}
+                        </span>
+                      )}
                     </div>
                     <div>
                       <span className="block text-muted-foreground">
@@ -484,6 +807,9 @@ export default async function ApplicationVoucherPage({
                       <span className="font-semibold">
                         {resolvedFlight.airlineLabel ?? "Confirmed Carrier"}
                         {displayBatchCode ? ` · ${displayBatchCode}` : ""}
+                      </span>
+                      <span className="mt-0.5 block text-muted-foreground">
+                        {packageConnectingBadge ?? "Direct"}
                       </span>
                     </div>
                     <div>
@@ -540,11 +866,14 @@ export default async function ApplicationVoucherPage({
                       )}
                     </div>
                   )}
+                  <VoucherConnectingSegments segments={packageSegments} />
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-4 pt-1 text-xs sm:grid-cols-4">
                   <div>
-                    <span className="block text-muted-foreground">Departure Origin</span>
+                    <span className="block text-muted-foreground">
+                      Departure Origin
+                    </span>
                     <span className="font-semibold">
                       {app.departureCity
                         ? `${app.departureCity.cityName} (${app.departureCity.airportCode})`
@@ -552,17 +881,28 @@ export default async function ApplicationVoucherPage({
                     </span>
                   </div>
                   <div>
-                    <span className="block text-muted-foreground">Entry / Exit KSA</span>
-                    <span className="font-semibold">
-                      In: {app.entryAirport || "JED"} / Out:{" "}
-                      {app.exitAirport || "JED"}
+                    <span className="block text-muted-foreground">
+                      Entry / Exit KSA
                     </span>
+                    <span className="font-semibold">
+                      In: {effectiveEntryAirport} / Out: {effectiveExitAirport}
+                    </span>
+                    {effectiveCitySequence && (
+                      <span className="mt-0.5 block text-muted-foreground">
+                        {formatCitySequence(effectiveCitySequence)}
+                      </span>
+                    )}
                   </div>
                   <div>
-                    <span className="block text-muted-foreground">Route &amp; Cabin</span>
+                    <span className="block text-muted-foreground">
+                      Route &amp; Cabin
+                    </span>
                     <span className="font-semibold capitalize">
-                      {app.flightRouteType || "Direct"} •{" "}
-                      {app.cabinClass || "Economy"}
+                      {packageConnectingBadge ??
+                        (app.flightRouteType === "connecting"
+                          ? "Connecting"
+                          : "Direct")}{" "}
+                      • {app.cabinClass || "Economy"}
                     </span>
                   </div>
                   <div>

@@ -9,6 +9,7 @@ export type CitySequence =
   | "makkah_madinah"
   | "madinah_makkah"
   | "makkah_madinah_makkah"
+  | "madinah_makkah_madinah"
   | "makkah_madinah_jeddah"
   | "makkah_only"
   | "madinah_only"
@@ -17,6 +18,7 @@ export const CITY_SEQUENCES: readonly CitySequence[] = [
   "makkah_madinah",
   "madinah_makkah",
   "makkah_madinah_makkah",
+  "madinah_makkah_madinah",
   "makkah_madinah_jeddah",
   "makkah_only",
   "madinah_only",
@@ -108,6 +110,8 @@ export function formatCitySequence(seq?: string | null): string {
       return "Madinah → Makkah"
     case "makkah_madinah_makkah":
       return "Makkah → Madinah → Makkah"
+    case "madinah_makkah_madinah":
+      return "Madinah → Makkah → Madinah"
     case "makkah_madinah_jeddah":
       return "Makkah → Madinah → Jeddah"
     case "makkah_only":
@@ -139,6 +143,7 @@ export function getExpectedAirportsForSequence(sequence: CitySequence): {
   switch (sequence) {
     case "makkah_madinah":
     case "madinah_only":
+    case "madinah_makkah_madinah":
       exitAirport = "MED"
       break
     case "madinah_makkah":
@@ -150,6 +155,53 @@ export function getExpectedAirportsForSequence(sequence: CitySequence): {
   }
 
   return { entryAirport, exitAirport }
+}
+
+/**
+ * Deterministically derives a canonical `CitySequence` from ordered stay legs
+ * and optional KSA arrival airport code (`FLOW-20`).
+ */
+export function inferCitySequenceFromStays(
+  stays: ReadonlyArray<{ city: "makkah" | "madinah"; nights?: number }> | null | undefined,
+  arrivalAirportCode?: string | null
+): CitySequence | null {
+  const orderedCities: Array<"makkah" | "madinah"> = []
+  for (const s of stays ?? []) {
+    if (s.city !== "makkah" && s.city !== "madinah") continue
+    if (orderedCities[orderedCities.length - 1] !== s.city) {
+      orderedCities.push(s.city)
+    }
+  }
+  if (orderedCities.length === 1) {
+    return orderedCities[0] === "madinah" ? "madinah_only" : "makkah_only"
+  }
+  if (orderedCities.length === 2) {
+    return orderedCities[0] === "madinah" ? "madinah_makkah" : "makkah_madinah"
+  }
+  if (orderedCities.length >= 3) {
+    if (
+      orderedCities[0] === "madinah" &&
+      orderedCities[1] === "makkah" &&
+      orderedCities[2] === "madinah"
+    ) {
+      return "madinah_makkah_madinah"
+    }
+    if (
+      orderedCities[0] === "makkah" &&
+      orderedCities[1] === "madinah" &&
+      orderedCities[2] === "makkah"
+    ) {
+      return "makkah_madinah_makkah"
+    }
+  }
+  const cleanArrival = arrivalAirportCode?.trim().toUpperCase() ?? ""
+  if (cleanArrival === "MED") {
+    return "madinah_makkah"
+  }
+  if (cleanArrival === "JED") {
+    return "makkah_madinah"
+  }
+  return null
 }
 
 export interface DateChainingResult {

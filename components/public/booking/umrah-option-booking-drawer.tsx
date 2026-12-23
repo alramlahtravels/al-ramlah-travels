@@ -31,9 +31,17 @@ import { trackPublicEvent } from "@/lib/observability/analytics-events"
 import { AirlineLogo } from "@/components/public/airline-logo"
 import {
   formatPkr,
+  getTodayPktIso,
   normalizePublicPhone,
   toWaMeUrl,
 } from "@/components/public/public-utils"
+import {
+  formatFlightStopSummary,
+  formatHotelMealPlanLabel,
+  resolveInitialUmrahRoomAndAdults,
+  resolveOrderedHaramainStayDisplay,
+  snapAdultsForUmrahRoomTier,
+} from "@/components/seo/umrah-pricing-helpers"
 import {
   KaabaIcon,
   MadinahDomeIcon,
@@ -71,6 +79,7 @@ import { readStoredAttribution } from "@/lib/seo/utm"
 import type {
   PublicFlightGroupCardDto,
   PublicFlightHotelOptionDto,
+  PublicTierWinnerAttributionDto,
   UmrahRoomOccupancyKey,
 } from "@/lib/umrah/flight-matrix-engine"
 import {
@@ -82,7 +91,6 @@ import {
 import {
   resolveWholeRoomMultipleValidation,
   type PublicFlightHotelStayLegDto,
-  type PublicTierWinnerAttributionDto,
 } from "@/lib/umrah/vendor-winner-comparator"
 import { cn } from "@/lib/utils"
 
@@ -95,6 +103,7 @@ export interface UmrahOptionBookingDrawerProps {
   initialPassengers?: {
     adults?: number
     children?: number
+    childrenWithoutBed?: number
     infants?: number
   }
   agencyWhatsapp?: string
@@ -311,6 +320,16 @@ const umrahOptionBookingFormSchema = z
     children: z.number().int().min(0).max(20),
     childrenWithoutBed: z.number().int().min(0).max(20),
     infants: z.number().int().min(0).max(10),
+    preferredArrivalDate: z
+      .string()
+      .trim()
+      .refine(
+        (v) => v.length === 0 || /^\d{4}-\d{2}-\d{2}$/.test(v),
+        "Select a valid arrival date (YYYY-MM-DD)."
+      ),
+    ownFlightDetails: z
+      .string()
+      .max(300, "Own-flight details must be 300 characters or fewer."),
     customerName: z
       .string()
       .trim()
@@ -419,7 +438,7 @@ export function UmrahOptionBookingDrawer({
   const [specialRequests, setSpecialRequests] = useState("")
   const [honeypot, setHoneypot] = useState("")
 
-  const formResetKey = `${open ? "1" : "0"}:${option?.sourcePackageId ?? flight?.packageId ?? ""}:${option?.sourceDepartureId ?? flight?.departureId ?? ""}:${option?.optionCode ?? ""}:${initialRoomType ?? ""}:${initialPassengers?.adults ?? ""}:${initialPassengers?.children ?? ""}:${initialPassengers?.infants ?? ""}`
+  const formResetKey = `${open ? "1" : "0"}:${option?.sourcePackageId ?? flight?.packageId ?? ""}:${option?.sourceDepartureId ?? flight?.departureId ?? ""}:${option?.optionCode ?? ""}:${initialRoomType ?? ""}:${initialPassengers?.adults ?? ""}:${initialPassengers?.children ?? ""}:${initialPassengers?.childrenWithoutBed ?? ""}:${initialPassengers?.infants ?? ""}`
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -471,6 +490,7 @@ interface UmrahOptionBookingFormProps {
   initialPassengers?: {
     adults?: number
     children?: number
+    childrenWithoutBed?: number
     infants?: number
   }
   agencyWhatsapp: string
@@ -495,6 +515,7 @@ function UmrahOptionBookingForm({
     initialPassengers &&
     (initialPassengers.adults !== undefined ||
       initialPassengers.children !== undefined ||
+      initialPassengers.childrenWithoutBed !== undefined ||
       initialPassengers.infants !== undefined)
   )
   const rawPreferredAdults =
@@ -502,11 +523,6 @@ function UmrahOptionBookingForm({
     Number.isFinite(initialPassengers.adults)
       ? Math.trunc(initialPassengers.adults)
       : defaultAdults
-  const resolvedRoom = resolveDefaultRoomTier(
-    tiers,
-    initialRoomType,
-    hasInitialPassengers ? rawPreferredAdults : defaultAdults
-  )
   const initialChildren = hasInitialPassengers
     ? Math.max(
         0,
@@ -519,13 +535,46 @@ function UmrahOptionBookingForm({
         )
       )
     : 0
-  const minAdultsForRoom = Math.max(
-    1,
-    MIN_HOTEL_BEDS_BY_ROOM_TYPE[resolvedRoom] - initialChildren
+  const initialChildrenWithoutBed = hasInitialPassengers
+    ? Math.max(
+        0,
+        Math.min(
+          20 - initialChildren,
+          typeof initialPassengers?.childrenWithoutBed === "number" &&
+            Number.isFinite(initialPassengers.childrenWithoutBed)
+            ? Math.trunc(initialPassengers.childrenWithoutBed)
+            : 0
+        )
+      )
+    : 0
+  const preResolvedRoom = resolveDefaultRoomTier(
+    tiers,
+    initialRoomType,
+    hasInitialPassengers ? rawPreferredAdults : defaultAdults
   )
-  const initialAdults = hasInitialPassengers
-    ? Math.min(30, Math.max(minAdultsForRoom, rawPreferredAdults))
-    : defaultAdults
+  const initialRulesForRoom =
+    option.tierWinners?.[preResolvedRoom]?.roomOccupancyRules ??
+    option.roomOccupancyRules
+  const hasExplicitInitialAdults =
+    typeof initialPassengers?.adults === "number" &&
+    Number.isFinite(initialPassengers.adults)
+  const { roomType: resolvedRoom, adults: smartInitialAdults } =
+    resolveInitialUmrahRoomAndAdults({
+      tiers: tiers.map((t) => ({ key: t.key, price: t.pricePkr })),
+      preferredRoomType: preResolvedRoom,
+      preferredAdults: hasExplicitInitialAdults
+        ? rawPreferredAdults
+        : defaultAdults,
+      childrenWithBed: initialChildren,
+      roomOccupancyRules: initialRulesForRoom,
+      maxSeats:
+        flight.packageMode === "with_flight" && initialOptionSeats > 0
+          ? initialOptionSeats
+          : null,
+    })
+  const initialAdults = hasExplicitInitialAdults
+    ? Math.max(1, Math.min(20, rawPreferredAdults))
+    : smartInitialAdults
   const initialInfants = hasInitialPassengers
     ? Math.max(
         0,
@@ -546,8 +595,10 @@ function UmrahOptionBookingForm({
       roomType: resolvedRoom,
       adults: initialAdults,
       children: initialChildren,
-      childrenWithoutBed: 0,
+      childrenWithoutBed: initialChildrenWithoutBed,
       infants: initialInfants,
+      preferredArrivalDate: "",
+      ownFlightDetails: "",
       customerName: contact.customerName,
       customerPhone: contact.customerPhone,
       sameAsPhone: contact.sameAsPhone,
@@ -757,6 +808,13 @@ function UmrahOptionBookingForm({
           childrenWithoutBed:
             childWithoutBedUnitPkr > 0 ? values.childrenWithoutBed : 0,
           infants: values.infants,
+          ...(isLandOnly
+            ? {
+                preferredArrivalDate:
+                  values.preferredArrivalDate.trim() || null,
+                ownFlightDetails: values.ownFlightDetails.trim() || null,
+              }
+            : {}),
           customerName: values.customerName.trim(),
           customerPhone: values.customerPhone.trim(),
           customerWhatsapp: effectiveWa.trim(),
@@ -878,6 +936,21 @@ function UmrahOptionBookingForm({
       : option.mealIncluded !== undefined
         ? option.mealIncluded
         : null
+  const drawerMakkahOrSimilar =
+    activeTierWinner?.makkahOrSimilar !== undefined
+      ? activeTierWinner.makkahOrSimilar
+      : (option.makkahOrSimilar ?? option.orSimilar)
+  const drawerMadinahOrSimilar =
+    activeTierWinner?.madinahOrSimilar !== undefined
+      ? activeTierWinner.madinahOrSimilar
+      : (option.madinahOrSimilar ?? option.orSimilar)
+  const drawerHotelMealPlanRaw =
+    activeTierWinner?.hotelMealPlan !== undefined
+      ? activeTierWinner.hotelMealPlan
+      : (option.hotelMealPlan ?? null)
+  const drawerHotelMealPlanLabel = drawerHotelMealPlanRaw
+    ? formatHotelMealPlanLabel(drawerHotelMealPlanRaw)
+    : null
   const drawerBaggageAllowance =
     activeTierWinner?.baggageAllowance ??
     option.baggageAllowance ??
@@ -886,12 +959,32 @@ function UmrahOptionBookingForm({
     drawerIncludesVisa ? "Saudi E-Visa" : null,
     drawerIncludesTransport ? "Ground Transfers" : null,
     drawerIncludesZiyarat ? "Ziyarat" : null,
-    drawerMealIncluded === true
-      ? "In-Flight Meal"
-      : drawerMealIncluded === false
-        ? "No Meal Included"
-        : null,
+    drawerHotelMealPlanLabel && drawerHotelMealPlanLabel !== "Room Only"
+      ? `Hotel: ${drawerHotelMealPlanLabel}`
+      : null,
+    !isLandOnly
+      ? drawerMealIncluded === true
+        ? "In-Flight Meal"
+        : drawerMealIncluded === false
+          ? "No Meal Included"
+          : null
+      : null,
   ].filter((item): item is string => Boolean(item))
+  const flightStopInfo = formatFlightStopSummary({
+    isDirect: flight.isDirect,
+    stopsCount: flight.stopsCount,
+    viaAirportCode: flight.viaAirportCode,
+    segments: flight.segments,
+  })
+  const orderedStay = resolveOrderedHaramainStayDisplay({
+    arrivalAirportCode: flight.arrivalAirportCode,
+    citySequence: flight.citySequence,
+    stays: option.stays,
+    makkahNights: option.makkahNights,
+    madinahNights: option.madinahNights,
+    packageMode: flight.packageMode,
+  })
+  const todayPktIso = useMemo(() => getTodayPktIso(), [])
   const rawDrawerGifts =
     activeTierWinner?.giftedInclusions !== undefined
       ? activeTierWinner.giftedInclusions
@@ -1209,10 +1302,15 @@ function UmrahOptionBookingForm({
                     </span>
                   ) : null}
                 </div>
-                <div className="flex items-center gap-1.5 font-mono text-xs text-primary tabular-nums">
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-primary tabular-nums">
                   <span>{flight.gatewayCode}</span>
                   <ArrowRight className="size-3" aria-hidden="true" />
-                  <span>{flight.arrivalAirportCode ?? "JED"}</span>
+                  <span>{orderedStay.arrivalAirportCode ?? "JED"}</span>
+                  {!flightStopInfo.isDirect ? (
+                    <span className="rounded border border-gold-border/60 bg-accent/65 px-1.5 py-0.5 text-xs font-semibold text-primary">
+                      {flightStopInfo.badgeLabel}
+                    </span>
+                  ) : null}
                   <span className="text-muted-foreground">
                     ({formatWeekdayShortDate(flight.outboundDate, "Flexible")}
                     {flight.returnDate
@@ -1222,36 +1320,70 @@ function UmrahOptionBookingForm({
                   </span>
                 </div>
               </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
+                <span className="font-semibold text-primary">
+                  Land-Only Ground Package (Flexible Arrival)
+                </span>
+                <span className="rounded-md bg-card px-2 py-0.5 font-mono text-xs font-semibold text-gold-text tabular-nums">
+                  {orderedStay.sequencePill}
+                </span>
+              </div>
+            )}
+
+            {!isLandOnly &&
+            !flightStopInfo.isDirect &&
+            flightStopInfo.outboundLegs.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-background/80 px-2.5 py-1.5 text-xs text-muted-foreground tabular-nums">
+                {flightStopInfo.outboundLegs.map((leg, idx) => (
+                  <span key={`drawer-leg-${idx}`}>
+                    Leg {idx + 1}:{" "}
+                    <span className="font-mono font-semibold text-foreground">
+                      {leg.from} → {leg.to}
+                    </span>
+                    {leg.flightNumber ? (
+                      <>
+                        {" "}
+                        (<span className="font-mono">{leg.flightNumber}</span>)
+                      </>
+                    ) : null}
+                  </span>
+                ))}
+              </div>
             ) : null}
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <DrawerHotelSummary
-                city="makkah"
-                cityLabel="Makkah"
-                hotelName={makkahHotelLabel}
-                nights={option.makkahNights}
-                stars={option.makkahStars}
-                distanceLabel={option.makkahDistanceLabel}
-                hotelSlug={option.makkahHotelSlug}
-                hotelImageUrl={option.makkahHotelImageUrl}
-                googleMapsUrl={option.makkahGoogleMapsUrl}
-                orSimilar={option.makkahOrSimilar ?? option.orSimilar}
-              />
-
-              {option.madinahHotelName ? (
-                <DrawerHotelSummary
-                  city="madinah"
-                  cityLabel="Madinah"
-                  hotelName={madinahHotelLabel}
-                  nights={option.madinahNights}
-                  stars={option.madinahStars}
-                  distanceLabel={option.madinahDistanceLabel}
-                  hotelSlug={option.madinahHotelSlug}
-                  hotelImageUrl={option.madinahHotelImageUrl}
-                  googleMapsUrl={option.madinahGoogleMapsUrl}
-                  orSimilar={option.madinahOrSimilar ?? option.orSimilar}
-                />
-              ) : null}
+              {orderedStay.cityOrder.map((cityKey) =>
+                cityKey === "makkah" ? (
+                  <DrawerHotelSummary
+                    key="makkah"
+                    city="makkah"
+                    cityLabel="Makkah"
+                    hotelName={makkahHotelLabel}
+                    nights={option.makkahNights}
+                    stars={option.makkahStars}
+                    distanceLabel={option.makkahDistanceLabel}
+                    hotelSlug={option.makkahHotelSlug}
+                    hotelImageUrl={option.makkahHotelImageUrl}
+                    googleMapsUrl={option.makkahGoogleMapsUrl}
+                    orSimilar={drawerMakkahOrSimilar}
+                  />
+                ) : option.madinahHotelName ? (
+                  <DrawerHotelSummary
+                    key="madinah"
+                    city="madinah"
+                    cityLabel="Madinah"
+                    hotelName={madinahHotelLabel}
+                    nights={option.madinahNights}
+                    stars={option.madinahStars}
+                    distanceLabel={option.madinahDistanceLabel}
+                    hotelSlug={option.madinahHotelSlug}
+                    hotelImageUrl={option.madinahHotelImageUrl}
+                    googleMapsUrl={option.madinahGoogleMapsUrl}
+                    orSimilar={drawerMadinahOrSimilar}
+                  />
+                ) : null
+              )}
             </div>
 
             {splitStayLegs && splitStaySummary ? (
@@ -1336,6 +1468,33 @@ function UmrahOptionBookingForm({
                       const matched = tiers.find((t) => t.key === next)
                       if (matched && matched.pricePkr > 0) {
                         field.onChange(next)
+                        const nextWinner = option.tierWinners?.[next] ?? null
+                        const nextRules =
+                          nextWinner?.roomOccupancyRules ??
+                          option.roomOccupancyRules
+                        const nextSeats =
+                          !isLandOnly
+                            ? (nextWinner?.seatsRemaining ??
+                              option.seatsRemaining ??
+                              flight.seatsRemaining)
+                            : null
+                        const snappedAdults = snapAdultsForUmrahRoomTier({
+                          roomType: next,
+                          desiredAdults: adults,
+                          childrenWithBed: children,
+                          roomOccupancyRules: nextRules,
+                          maxSeats: nextSeats,
+                        })
+                        if (snappedAdults !== adults) {
+                          form.setValue("adults", snappedAdults, {
+                            shouldValidate: true,
+                          })
+                          if (infants > snappedAdults) {
+                            form.setValue("infants", snappedAdults, {
+                              shouldValidate: true,
+                            })
+                          }
+                        }
                         setSubmissionId(createSubmissionId())
                       }
                     }
@@ -1405,7 +1564,7 @@ function UmrahOptionBookingForm({
                     <span className="font-mono font-semibold text-foreground tabular-nums">
                       {bedAndSeatCount}
                     </span>{" "}
-                    seats)
+                    {isLandOnly ? "guests" : "seats"})
                   </>
                 ) : null}
                 {!isLandOnly ? (
@@ -1418,7 +1577,7 @@ function UmrahOptionBookingForm({
                     seats
                   </>
                 ) : (
-                  ""
+                  " · Ground stay only"
                 )}
               </span>
             </div>
@@ -1539,7 +1698,7 @@ function UmrahOptionBookingForm({
                       {formatPkr(childWithoutBedUnitPkr)}
                     </span>
                     <span className="block text-xs text-muted-foreground">
-                      0 beds, 1 seat
+                      {isLandOnly ? "0 beds, ground package" : "0 beds, 1 seat"}
                     </span>
                   </div>
                   <ButtonGroup
@@ -1590,7 +1749,7 @@ function UmrahOptionBookingForm({
                       : "On Request"}
                   </span>
                   <span className="block text-xs text-muted-foreground">
-                    0 beds, 0 seats
+                    {isLandOnly ? "0 beds, lap infant" : "0 beds, 0 seats"}
                   </span>
                 </div>
                 <ButtonGroup
@@ -1808,6 +1967,61 @@ function UmrahOptionBookingForm({
           {/* Customer Form */}
           {hasBookableTier && !isSoldOut ? (
             <FieldGroup className="gap-3.5">
+              {isLandOnly ? (
+                <div className="flex flex-col gap-3 rounded-xl border border-gold-border/60 bg-secondary/55 p-3.5">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-xs font-bold text-primary">
+                      Land-Only Arrival &amp; Own-Flight Schedule
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      Flights are arranged separately. Share your planned KSA
+                      arrival date so we lock hotel check-in and transfers.
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Controller
+                      name="preferredArrivalDate"
+                      control={form.control}
+                      render={({ field, fieldState }) => (
+                        <Field data-invalid={fieldState.invalid}>
+                          <FieldLabel htmlFor="uopt-arrival-date">
+                            Preferred Arrival Date
+                          </FieldLabel>
+                          <Input
+                            {...field}
+                            id="uopt-arrival-date"
+                            type="date"
+                            min={todayPktIso}
+                            aria-invalid={fieldState.invalid}
+                            className="min-h-10 bg-card font-mono tabular-nums"
+                          />
+                          <FieldError errors={[fieldState.error]} />
+                        </Field>
+                      )}
+                    />
+                    <Controller
+                      name="ownFlightDetails"
+                      control={form.control}
+                      render={({ field, fieldState }) => (
+                        <Field data-invalid={fieldState.invalid}>
+                          <FieldLabel htmlFor="uopt-own-flight">
+                            Own-Flight Details (Optional)
+                          </FieldLabel>
+                          <Input
+                            {...field}
+                            id="uopt-own-flight"
+                            placeholder="e.g. SV-735 arriving JED 08:15"
+                            aria-invalid={fieldState.invalid}
+                            className="min-h-10 bg-card"
+                          />
+                          <FieldError errors={[fieldState.error]} />
+                        </Field>
+                      )}
+                    />
+                  </div>
+                </div>
+              ) : null}
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Controller
                   name="customerName"
