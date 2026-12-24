@@ -152,7 +152,7 @@ if [[ "${SKIP_PACKAGES}" == "false" ]]; then
     x11vnc \
     iproute2
 
-  # Node.js 22 LTS (required by web + all 7 MCP coordinators)
+  # Node.js 22 LTS (required by web + all 8 MCP coordinators)
   NEED_NODE="true"
   if command -v node >/dev/null 2>&1; then
     NODE_MAJOR="$(node -p 'Number(process.versions.node.split(".")[0])')"
@@ -198,7 +198,7 @@ if [[ "${SKIP_PACKAGES}" == "false" ]]; then
   systemctl enable --now fail2ban
   systemctl enable --now unattended-upgrades
 
-  # UFW firewall: default deny incoming, allow OpenSSH ONLY (all 7 MCPs + 2 CDPs stay loopback 127.0.0.1)
+  # UFW firewall: default deny incoming, allow OpenSSH ONLY (all 8 MCPs + 2 CDPs stay loopback 127.0.0.1)
   log "Configuring UFW firewall (default deny incoming, SSH only)..."
   ufw default deny incoming
   ufw default allow outgoing
@@ -226,7 +226,7 @@ install -d -m 0700 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" \
   "${DATA_ROOT}/chromium/upsky" \
   "${DATA_ROOT}/chromium/tfctours"
 
-for vendor in upsky saer tfctours jinnah rahimia kpttravels skypass; do
+for vendor in upsky saer tfctours jinnah rahimia kpttravels skypass travelnetwork; do
   install -d -m 0700 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" \
     "${DATA_ROOT}/mcp/${vendor}" \
     "${DATA_ROOT}/exports/${vendor}"
@@ -242,6 +242,7 @@ ensure_symlink "${SERVICE_HOME}/.jinnah-travels-mcp" "${DATA_ROOT}/mcp/jinnah"
 ensure_symlink "${SERVICE_HOME}/.rahimia-mcp" "${DATA_ROOT}/mcp/rahimia"
 ensure_symlink "${SERVICE_HOME}/.kpttravels-mcp" "${DATA_ROOT}/mcp/kpttravels"
 ensure_symlink "${SERVICE_HOME}/.skypass-mcp" "${DATA_ROOT}/mcp/skypass"
+ensure_symlink "${SERVICE_HOME}/.travelnetwork-mcp" "${DATA_ROOT}/mcp/travelnetwork"
 
 # Share persistent Chromium profiles between alramlah-cdp-{upsky,tfctours}.service and MCP home dirs
 ensure_symlink "${DATA_ROOT}/mcp/upsky/chrome-profile" "${DATA_ROOT}/chromium/upsky"
@@ -263,7 +264,7 @@ for template in "${ENV_SOURCE_DIR}"/*.env.example; do
   fi
 done
 
-# 6. Install all 14 managed systemd user unit files (do NOT auto-enable vendor-sync.timer!)
+# 6. Install all 15 managed systemd user unit files (do NOT auto-enable vendor-sync.timer!)
 USER_SYSTEMD_DIR="${SERVICE_HOME}/.config/systemd/user"
 install -d -m 0755 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${SERVICE_HOME}/.config"
 install -d -m 0755 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${SERVICE_HOME}/.config/systemd"
@@ -322,9 +323,9 @@ Next operator steps (run as user '${SERVICE_USER}'):
 
 1. Clone & build repositories under ${CODE_ROOT}:
    - ${CODE_ROOT}/al-ramlah-travels/web  (npm ci)
-   - ${CODE_ROOT}/{upsky,saer,tfctours,jinnah-travels,rahimia,kpttravels,skypass}-mcp (npm ci && npm run build)
+   - ${CODE_ROOT}/{upsky,saer,tfctours,jinnah-travels,rahimia,kpttravels,skypass,travelnetwork}-mcp (npm ci && npm run build)
 2. Populate secrets in ${ENV_ROOT}/*.env (verify chmod 600; leave ALRAMLAH_SYNC_CONFIRMED_HOST blank until dry-run passes).
-3. Start the 7 MCP coordinators + 2 CDP browsers:
+3. Start the 8 MCP coordinators + 2 CDP browsers:
      systemctl --user daemon-reload
      systemctl --user enable --now alramlah-mcp-coordinators.target
      systemctl --user enable --now alramlah-sync-backup.timer

@@ -656,6 +656,7 @@ export const supplierSchema = z.object({
       "rahimia_mcp",
       "skypass_mcp",
       "kpt_mcp",
+      "travelnetwork_mcp",
     ])
     .default("manual"),
   seatFulfillmentMode: z
@@ -672,6 +673,18 @@ export const supplierSchema = z.object({
   ticketMarkupValue: z.number().int().min(0).max(50_000_000).default(4_000),
   commissionDeductionPkr: z.number().int().min(0).max(500_000).optional(),
   upskyCommissionDeductionPkr: z.number().int().min(0).max(500_000).optional(),
+  ticketUmrahCommissionDeductionPkr: z
+    .number()
+    .int()
+    .min(0)
+    .max(500_000)
+    .optional(),
+  ticketOtherCommissionDeductionPkr: z
+    .number()
+    .int()
+    .min(0)
+    .max(500_000)
+    .optional(),
   autoUpdatePublishedOnSync: z.boolean().default(true),
   contactPerson: z.string().trim().max(120).optional().nullable(),
   whatsappNumber: z

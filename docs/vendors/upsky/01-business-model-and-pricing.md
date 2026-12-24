@@ -92,8 +92,14 @@ Because `package2/confirm-package-old.php` serializes every pricing component (b
 
 1. **No Frontend Commission Figure**: Despite `comTab1` proclaiming *"Commission Packages — Earn commission on every booking"*, **zero numeric commission rates, percentages, or deduction fields exist anywhere in the DOM, JS, or checkout summary of `package2/index.php` or `confirm-package-old.php`**.
 2. **Embedded Inside Gross Hotel Markups**: Comparing `UPV736` (`comtype=0`, gross margin `PKR 14,102`) against `UPV725` (`comtype=1`, gross margin `PKR 67,612.5`) proves that `comtype=1` packages bake a substantial commission pool (~PKR 53k wider spread) directly into the per-leg hotel `selling_price[]` values.
-3. **Off-Screen Settlement**: When an agency books a `comtype=1` package, the checkout form posts the **gross** `final_price` (`375,800 × pax`), and UpSky settles the agency's negotiated B2B commission (e.g., Al Ramlah's `PKR 22,000/pax` slab) via back-office ledger credit/adjustment or discounted invoice settlement in Journey Online's accounting system.
+3. **Off-Screen Settlement**: When an agency books a `comtype=1` package, the checkout form posts the **gross** `final_price` (`375,800 × pax`), and UpSky settles the agency's negotiated B2B commission (Al Ramlah's confirmed `PKR 22,000/pax` slab) via back-office ledger credit/adjustment or discounted invoice settlement in Journey Online's accounting system.
 4. **Agent Retail Markup Tool (Client-Side Only)**: Both `package2/index.php` and `package/index-v2.php` provide a client-side markup widget (`markupType`: `percent` | `fixed`, `markupInput`) that dynamically updates displayed prices (`markedUpPrice(base)`), bakes markup into screenshot copies (`copyCardImage`) and printable posters (`poster.php?id=...&mt=...&mv=...`), and — problematically — passes the marked-up price into `?price=${total}` when clicking `Book Now`!
+
+> [!IMPORTANT]
+> **Owner-Verified Offline Commercial Commission Policy (`2026-12-24` — Dual-Mode Alignment Confirmed)**:
+> Confirming alignment between UpSky's portal `data-comtype` tabs (which expose `0` numeric commission figures in the DOM/JS) and Al Ramlah's real commercial settlement:
+> - **`comtype=1` Commission Packages (`upstream_source = "commission"`, Saudia)**: **`22,000 PKR` fixed commission deducted** (`commissionDeductionPkr = 22000`, `priceBasis: "gross_commissionable"`, `trueNet = portalPrice - 22,000`), reconciling directly with the `+PKR 41,750–67,612.5` gross margin pool embedded in `comtype=1` hotel markups.
+> - **`comtype=0` Non-Commission Packages (`upstream_source = "non_commission"`, Air Sial)** & **Group Airline Tickets**: **`0` commission deduction** (`commissionDeductionPkr = 0`, `priceBasis: "b2b_net"`), reconciling directly with `comtype=0`'s thin `+PKR 7,070–14,102` net margin and ticket-only spreads.
 
 ---
 

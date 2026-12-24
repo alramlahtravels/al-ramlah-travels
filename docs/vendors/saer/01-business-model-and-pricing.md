@@ -71,8 +71,8 @@ A primary audit objective was resolving how SAER's active notice (*"Umrah packag
 4. **Agency Display Markup (`GET/PUT /api/agencies/me/markup`)**: Returns `{ "group_tickets": 0, "umrah": 0 }`. Confirmed in `index-1MepNEm2.js@437831` and `10-agency-guides-my.json` to be **100% client-side display-only** (*"When you book, you pay our real price"*).
 
 > [!IMPORTANT]
-> **Mandatory Pricing Rule for Al Ramlah Sync**:
-> Authenticated SAER API prices (`flight-board`, `?flight=`, `public-packages/search`, `flights/agency`) are **100% FINAL NET B2B PAYABLE** (`priceBasis: "b2b_net"`, `commission_deduction_pkr = 0`). **NEVER subtract `16,000 PKR` a second time!** Doing so would under-price Al Ramlah's retail packages by `PKR 16,000/pax`!
+> **Owner-Verified Commercial Commission Confirmation (`2026-12-24`) & Mandatory Al Ramlah Sync Rule**:
+> The agency owner explicitly confirmed that SAER carries **`0` further offline commission deduction** (`commissionDeductionPkr = 0`, `priceBasis: "b2b_net"`) across both Umrah packages and Group Tickets because SAER's **`PKR 16,000` `NEW AGENCIES DISCOUNT`** (`discount_group_id: "6b26e22d5fda651e281e9a1f"`) is **already pre-subtracted server-side** in authenticated API responses (`flight-board`, `?flight=`, `public-packages/search`, `flights/agency`), with `commission_group_id = null` and `ticket_discount = 0`. Authenticated SAER API prices are **100% FINAL NET B2B PAYABLE** — **NEVER subtract `16,000 PKR` a second time!** Doing so would under-price Al Ramlah's retail packages by `PKR 16,000/pax`!
 
 ---
 

@@ -75,12 +75,12 @@ Despite `totalDiscount = 0` in the portal API, statistical inspection of all 305
 | **InfantPrice** | 0 / 305 | — | — | — | `0` across all 305 rows |
 
 > [!IMPORTANT]
-> **Pricing Basis Classification & Al Ramlah Safety Rule**:
-> Because Rahimia's prices use `*999` consumer-style charm endings while `GetTotalDiscount` returns `0` and `PackageDiscount` is forced to `0` for local groups, there are only two commercial realities:
-> 1. **Net-at-Charm B2B Pricing**: Rahimia quotes its net payable agent rate ending in `*999`, and Al Ramlah adds its retail margin on top; **or**
-> 2. **Offline Ledger Commission**: Rahimia posts `*999` flyer rates into the portal and credits a negotiated B2B sub-agent commission offline when issuing the final Head Office invoice/JV.
->
-> **Mandatory Rule for Al Ramlah Sync**: Configure `suppliers.commission_deduction_pkr = 0` (`priceBasis: "b2b_net"`) by default. **Never fabricate or guess a commission deduction** until the agency owner confirms the exact net invoice payable on a real Rahimia Head Office settlement!
+> **Owner-Verified Offline Commercial Commission Policy (`2026-12-24`)**:
+> Forensic inspection proved that Rahimia's portal API returns **`GetTotalDiscount = 0`** (`saleMargin = 0`, `apiMargin = 0`, `totalDiscount = 0`), forces `PackageDiscount = 0` for local groups, and shows `Margin = null` (`0`) across all `305` rows — while displaying unmistakable `*999` public-flyer retail charm pricing. The agency owner has explicitly confirmed that **offline ledger settlement** governs Rahimia's commercial pricing (commission is **INCLUDED** in the portal's displayed gross `*999` package price and **DEDUCTED** offline via Head Office invoice/JV to arrive at Al Ramlah's true B2B net payable cost):
+> - **Complete Umrah Packages (`/UMR/UmrahGroups`, `/api/UmrGroupView`)**: **`25,000 PKR` fixed commission deducted** (`commissionDeductionPkr = 25000`, `priceBasis: "gross_commissionable"`, `trueNet = portalPrice - 25,000`).
+> - **Group Tickets (`/TIK/TicketGroups`, `/api/TikGroupView`)**: **Variable commission confirmed at purchase** → **`0` fixed automated deduction** (`commissionDeductionPkr = 0`, `priceBasis: "b2b_net"` / manual confirmation at purchase).
+> - **Reconciliation with Forensic Findings**: Both observations hold simultaneously — the portal API exposes **`0` automated discount (`GetTotalDiscount = 0`)** because Rahimia publishes public `*999` flyer rates directly in eTravel CRM and settles the **`PKR 25,000`** B2B sub-agent commission offline on Head Office invoicing.
+> - **Al Ramlah Ingestion Rule**: Configure **`commissionDeductionPkr = 25000`** (`trueNet = portalPrice - 25,000`) for Rahimia complete Umrah packages and **`commissionDeductionPkr = 0`** for Rahimia group tickets.
 
 ---
 

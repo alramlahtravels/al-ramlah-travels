@@ -90,6 +90,16 @@ const VENDOR_MANIFEST_MAP = [
     envPrefix: "SKYPASS_MCP",
     credFileVar: "SKYPASS_MCP_ENV_FILE",
   },
+  {
+    key: "travelnetwork",
+    runnerKey: "travelnetwork",
+    port: 8795,
+    cdpPort: null,
+    xvfbDisplay: null,
+    usesCdp: false,
+    envPrefix: "TRAVELNETWORK_MCP",
+    credFileVar: "TRAVELNETWORK_MCP_ENV_FILE",
+  },
 ] as const
 
 function walkFiles(dirPath: string): string[] {
@@ -202,7 +212,7 @@ describe("Spec 0073: Linux Cloud Sync VM Manifests, Systemd Units & Hygiene", ()
     expect(timerUnit).toContain("WantedBy=timers.target")
   })
 
-  it("matches all 7 VENDOR_REGISTRY ports (:8788-:8794), loopback 127.0.0.1 binding, and non-symlinked entrypoints", () => {
+  it("matches all 8 VENDOR_REGISTRY ports (:8788-:8795), loopback 127.0.0.1 binding, and non-symlinked entrypoints", () => {
     const resolvedConfigs = resolveVendorMcpConfigs({
       homeDir: "/home/alramlah",
       platform: "linux",

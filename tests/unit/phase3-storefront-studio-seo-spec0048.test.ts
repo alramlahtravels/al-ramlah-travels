@@ -2519,9 +2519,14 @@ describe("Spec 0048 Phase 3 Storefront UX, Hotel Maps/Galleries, Cross-Vendor De
     expect(inboxHtml).toContain("Auto-Publish New Items")
     expect(inboxHtml).toContain("Overwrite custom package markups")
     expect(inboxHtml).toContain("Staged Review Queue")
-    // Spec 0068 (AC-1, AC-2): only commission-supporting vendors (UpSky) render the commission deduction input; Jinnah is public_retail (supportsCommissionDeduction=false)
-    expect(inboxHtml).toContain("UpSky Commission Deduction (PKR)")
-    expect(inboxHtml).not.toContain("Jinnah Travels Commission Deduction (PKR)")
+    // Spec 0074 Q1: UpSky (`comtype=1 only`) and Jinnah Travels (complete packages) both render Package Commission Deduction; neither renders Ticket Commission inputs
+    expect(inboxHtml).toContain(
+      "UpSky Package Commission Deduction (PKR · comtype=1 only)"
+    )
+    expect(inboxHtml).toContain(
+      "Jinnah Travels Package Commission Deduction (PKR)"
+    )
+    expect(inboxHtml).not.toContain("Umrah Ticket Commission (PKR)")
   })
 
   // ---------------------------------------------------------------------------

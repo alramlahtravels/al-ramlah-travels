@@ -872,6 +872,7 @@ interface RawReturnFlightShape {
 interface RawSyncPackagePayloadShape {
   vendorExternalRef?: unknown
   upstreamSource?: unknown
+  packageMode?: unknown
   gatewayCode?: unknown
   arrivalAirportCode?: unknown
   returnAirportCode?: unknown
@@ -2031,8 +2032,10 @@ function buildHydratedPublicOptionDto(params: {
 
 /**
  * Computes the dynamic net-bed commission adjustment delta (`liveSupplierCommission - storedPayloadCommission`)
- * for commission-supporting vendor adapters (`upsky_mcp`, `jinnah_mcp`) so Studio & Catalog commission edits
- * immediately propagate across all `#1..#512` matrix options identically to ingestion and `recalculateVendorPricing` (E-010).
+ * for all commission-supporting vendor adapters (`upsky_mcp` commission-tab only;
+ * `travelnetwork_mcp`, `rahimia_mcp`, `kpt_mcp`, `jinnah_mcp`, `tfc_mcp` complete packages)
+ * so Studio & Catalog commission edits immediately propagate across all `#1..#512` matrix options
+ * identically to ingestion and `recalculateVendorPricing` (`E-010`, `Spec 0074`).
  */
 export function computeMatrixOptionCommissionDeltaPkr(
   supplier:
@@ -2044,7 +2047,8 @@ export function computeMatrixOptionCommissionDeltaPkr(
       }
     | null
     | undefined,
-  syncPayload: RawSyncPackagePayloadShape | undefined
+  syncPayload: RawSyncPackagePayloadShape | undefined,
+  packageMode?: "with_flight" | "land_only" | string | null
 ): number {
   if (!supplier) return 0
   if (supplier.supportsCommissionDeduction === false) return 0
@@ -2068,7 +2072,18 @@ export function computeMatrixOptionCommissionDeltaPkr(
     typeof syncPayload?.upstreamSource === "string"
       ? syncPayload.upstreamSource
       : null
-  if (!isCommissionableUpstreamPackage(rawUpstreamSource)) {
+  const resolvedPackageMode =
+    packageMode ??
+    (typeof syncPayload?.packageMode === "string"
+      ? syncPayload.packageMode
+      : null)
+  if (
+    !isCommissionableUpstreamPackage(
+      rawUpstreamSource,
+      adapterOrSlug,
+      resolvedPackageMode
+    )
+  ) {
     return 0
   }
 
@@ -2740,7 +2755,8 @@ function buildPackageFlightEntries(params: {
   const markupValue = pkg.markupValue ?? supplier?.umrahMarkupValue ?? 0
   const commissionDeltaPkr = computeMatrixOptionCommissionDeltaPkr(
     supplier,
-    syncPayload
+    syncPayload,
+    pkg.packageMode
   )
   const supplierTier = normalizeSupplierTierRank(supplier?.supplierTier)
   const priorityRank = normalizeSupplierPriorityRank(supplier?.priorityRank)
@@ -4224,7 +4240,8 @@ function buildBoardPackageFlightEntries(params: {
   const markupValue = pkg.markupValue ?? supplier?.umrahMarkupValue ?? 0
   const commissionDeltaPkr = computeMatrixOptionCommissionDeltaPkr(
     supplier,
-    syncPayload
+    syncPayload,
+    pkg.packageMode
   )
   const supplierTier = normalizeSupplierTierRank(supplier?.supplierTier)
   const priorityRank = normalizeSupplierPriorityRank(supplier?.priorityRank)

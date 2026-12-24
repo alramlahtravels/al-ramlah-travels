@@ -41,7 +41,11 @@ import {
 } from "@/lib/domain/hotel-canonical"
 import { bumpInventoryRevisionTx } from "@/lib/domain/inventory-revision"
 import { extractPgErrorCode } from "@/lib/domain/pg-error-diagnostics"
-import { supportsSupplierCommission } from "@/lib/domain/vendor-registry"
+import {
+  VENDOR_BY_ADAPTER,
+  supportsSupplierCommission,
+  supportsSupplierTicketCommission,
+} from "@/lib/domain/vendor-registry"
 import {
   recalculateSupplierInventoryTx,
   slugifyVendorSegment,
@@ -3295,6 +3299,23 @@ export async function upsertSupplier(rawInput: unknown) {
   }
 
   const validated = parsed.data
+  const rawRecord =
+    rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)
+      ? (rawInput as Record<string, unknown>)
+      : {}
+  const hasExplicitPackageCommission =
+    rawRecord.commissionDeductionPkr !== undefined ||
+    rawRecord.upskyCommissionDeductionPkr !== undefined
+  const registryEntry =
+    validated.vendorAdapter !== "manual"
+      ? VENDOR_BY_ADAPTER[validated.vendorAdapter]
+      : undefined
+  const adapterSupportsCommission = supportsSupplierCommission(
+    validated.vendorAdapter
+  )
+  const adapterSupportsTicketCommission = supportsSupplierTicketCommission(
+    validated.vendorAdapter
+  )
   const normalizedWhatsapp = validated.whatsappNumber?.trim()
     ? parsePhoneE164(validated.whatsappNumber).e164 || null
     : null
@@ -3305,7 +3326,7 @@ export async function upsertSupplier(rawInput: unknown) {
   const now = new Date()
 
   try {
-    const payload = {
+    const basePayload = {
       name: validated.name,
       slug: validated.slug,
       codePrefix: validated.codePrefix,
@@ -3314,7 +3335,6 @@ export async function upsertSupplier(rawInput: unknown) {
       umrahMarkupValue: validated.umrahMarkupValue,
       ticketMarkupMode: validated.ticketMarkupMode,
       ticketMarkupValue: validated.ticketMarkupValue,
-      commissionDeductionPkr: validated.commissionDeductionPkr,
       autoUpdatePublishedOnSync: validated.autoUpdatePublishedOnSync,
       contactPerson: validated.contactPerson?.trim() || null,
       whatsappNumber: normalizedWhatsapp,
@@ -3336,9 +3356,41 @@ export async function upsertSupplier(rawInput: unknown) {
           return { notFound: true as const }
         }
 
+        const adapterChanged =
+          beforeSupplier.vendorAdapter !== validated.vendorAdapter
+        const supportsCommission = adapterChanged
+          ? adapterSupportsCommission
+          : beforeSupplier.supportsCommissionDeduction === true ||
+            adapterSupportsCommission
+        const resolvedPackageCommission = supportsCommission
+          ? hasExplicitPackageCommission
+            ? validated.commissionDeductionPkr
+            : (beforeSupplier.commissionDeductionPkr ??
+              registryEntry?.defaultCommissionDeductionPkr ??
+              0)
+          : 0
+        const resolvedTicketUmrahCommission = adapterSupportsTicketCommission
+          ? (validated.ticketUmrahCommissionDeductionPkr ??
+            beforeSupplier.ticketUmrahCommissionDeductionPkr ??
+            registryEntry?.defaultTicketUmrahCommissionDeductionPkr ??
+            0)
+          : 0
+        const resolvedTicketOtherCommission = adapterSupportsTicketCommission
+          ? (validated.ticketOtherCommissionDeductionPkr ??
+            beforeSupplier.ticketOtherCommissionDeductionPkr ??
+            registryEntry?.defaultTicketOtherCommissionDeductionPkr ??
+            0)
+          : 0
+
         const [updated] = await tx
           .update(suppliers)
-          .set(payload)
+          .set({
+            ...basePayload,
+            supportsCommissionDeduction: supportsCommission,
+            commissionDeductionPkr: resolvedPackageCommission,
+            ticketUmrahCommissionDeductionPkr: resolvedTicketUmrahCommission,
+            ticketOtherCommissionDeductionPkr: resolvedTicketOtherCommission,
+          })
           .where(eq(suppliers.id, validated.id))
           .returning()
 
@@ -3352,28 +3404,53 @@ export async function upsertSupplier(rawInput: unknown) {
         const ticketRuleChanged =
           beforeSupplier.ticketMarkupMode !== updated.ticketMarkupMode ||
           beforeSupplier.ticketMarkupValue !== updated.ticketMarkupValue
-        const supportsCommission =
-          updated.supportsCommissionDeduction === true ||
-          supportsSupplierCommission(updated.vendorAdapter)
         const prevCommission = beforeSupplier.commissionDeductionPkr ?? 0
         const nextCommission = updated.commissionDeductionPkr ?? 0
         const commissionDelta = supportsCommission
           ? nextCommission - prevCommission
           : 0
         const commissionChanged = prevCommission !== nextCommission
+        const prevTicketUmrahCommission =
+          beforeSupplier.ticketUmrahCommissionDeductionPkr ?? 0
+        const nextTicketUmrahCommission =
+          updated.ticketUmrahCommissionDeductionPkr ?? 0
+        const prevTicketOtherCommission =
+          beforeSupplier.ticketOtherCommissionDeductionPkr ?? 0
+        const nextTicketOtherCommission =
+          updated.ticketOtherCommissionDeductionPkr ?? 0
+        const ticketUmrahCommissionDelta = adapterSupportsTicketCommission
+          ? nextTicketUmrahCommission - prevTicketUmrahCommission
+          : 0
+        const ticketOtherCommissionDelta = adapterSupportsTicketCommission
+          ? nextTicketOtherCommission - prevTicketOtherCommission
+          : 0
+        const ticketCommissionChanged =
+          prevTicketUmrahCommission !== nextTicketUmrahCommission ||
+          prevTicketOtherCommission !== nextTicketOtherCommission
 
         const recalcStats =
-          umrahRuleChanged || ticketRuleChanged || commissionChanged
+          umrahRuleChanged ||
+          ticketRuleChanged ||
+          commissionChanged ||
+          ticketCommissionChanged
             ? await recalculateSupplierInventoryTx(tx, {
                 supplierId: updated.id,
+                vendorAdapter: updated.vendorAdapter,
                 umrahMarkupMode: updated.umrahMarkupMode,
                 umrahMarkupValue: updated.umrahMarkupValue,
                 ticketMarkupMode: updated.ticketMarkupMode,
                 ticketMarkupValue: updated.ticketMarkupValue,
                 commissionDelta,
+                ticketUmrahCommissionDelta,
+                ticketOtherCommissionDelta,
                 supportsCommissionDeduction: supportsCommission,
+                supportsTicketCommissionDeduction:
+                  adapterSupportsTicketCommission,
                 recalcPackages: umrahRuleChanged || commissionDelta !== 0,
-                recalcTickets: ticketRuleChanged,
+                recalcTickets:
+                  ticketRuleChanged ||
+                  ticketUmrahCommissionDelta !== 0 ||
+                  ticketOtherCommissionDelta !== 0,
                 overwriteCustomMarkups: false,
                 now,
               })
@@ -3405,6 +3482,8 @@ export async function upsertSupplier(rawInput: unknown) {
               ticketMarkupMode: beforeSupplier.ticketMarkupMode,
               ticketMarkupValue: beforeSupplier.ticketMarkupValue,
               commissionDeductionPkr: prevCommission,
+              ticketUmrahCommissionDeductionPkr: prevTicketUmrahCommission,
+              ticketOtherCommissionDeductionPkr: prevTicketOtherCommission,
               isActive: beforeSupplier.isActive,
             },
             after: {
@@ -3416,6 +3495,8 @@ export async function upsertSupplier(rawInput: unknown) {
               ticketMarkupMode: updated.ticketMarkupMode,
               ticketMarkupValue: updated.ticketMarkupValue,
               commissionDeductionPkr: nextCommission,
+              ticketUmrahCommissionDeductionPkr: nextTicketUmrahCommission,
+              ticketOtherCommissionDeductionPkr: nextTicketOtherCommission,
               isActive: updated.isActive,
               ...recalcStats,
             },
@@ -3427,7 +3508,61 @@ export async function upsertSupplier(rawInput: unknown) {
         return { notFound: false as const, saved: updated, isActiveChanged }
       }
 
-      const [inserted] = await tx.insert(suppliers).values(payload).returning()
+      const insertAutoPublishPackages =
+        validated.autoPublishPackages ??
+        registryEntry?.defaultAutoPublishPackages ??
+        true
+      const insertAutoPublishTickets =
+        validated.autoPublishTickets ??
+        registryEntry?.defaultAutoPublishTickets ??
+        true
+      const insertPayload = {
+        ...basePayload,
+        supplierTier: registryEntry?.supplierTier ?? "direct",
+        priorityRank: registryEntry?.priorityRank ?? 100,
+        defaultPriceBasis: registryEntry?.defaultPriceBasis ?? "b2b_net",
+        supportsCommissionDeduction: adapterSupportsCommission,
+        seatFulfillmentMode:
+          validated.seatFulfillmentMode ??
+          registryEntry?.seatFulfillmentMode ??
+          "held_allotment",
+        bankSettlementReady:
+          validated.bankSettlementReady ??
+          registryEntry?.bankSettlementReady ??
+          true,
+        holdPolicySummary:
+          validated.holdPolicySummary !== undefined
+            ? validated.holdPolicySummary?.trim() || null
+            : (registryEntry?.holdPolicySummary ?? null),
+        requiresPortal2fa:
+          validated.requiresPortal2fa ??
+          registryEntry?.requiresPortal2fa ??
+          false,
+        autoPublishPackages: insertAutoPublishPackages,
+        autoPublishTickets: insertAutoPublishTickets,
+        autoPublishNewItems:
+          insertAutoPublishPackages && insertAutoPublishTickets,
+        commissionDeductionPkr: adapterSupportsCommission
+          ? hasExplicitPackageCommission
+            ? validated.commissionDeductionPkr
+            : (registryEntry?.defaultCommissionDeductionPkr ?? 0)
+          : 0,
+        ticketUmrahCommissionDeductionPkr: adapterSupportsTicketCommission
+          ? (validated.ticketUmrahCommissionDeductionPkr ??
+            registryEntry?.defaultTicketUmrahCommissionDeductionPkr ??
+            0)
+          : 0,
+        ticketOtherCommissionDeductionPkr: adapterSupportsTicketCommission
+          ? (validated.ticketOtherCommissionDeductionPkr ??
+            registryEntry?.defaultTicketOtherCommissionDeductionPkr ??
+            0)
+          : 0,
+      }
+
+      const [inserted] = await tx
+        .insert(suppliers)
+        .values(insertPayload)
+        .returning()
       await recordAuditLog(
         {
           actorId: adminSession.user.id,
@@ -3444,6 +3579,10 @@ export async function upsertSupplier(rawInput: unknown) {
             ticketMarkupMode: inserted.ticketMarkupMode,
             ticketMarkupValue: inserted.ticketMarkupValue,
             commissionDeductionPkr: inserted.commissionDeductionPkr,
+            ticketUmrahCommissionDeductionPkr:
+              inserted.ticketUmrahCommissionDeductionPkr,
+            ticketOtherCommissionDeductionPkr:
+              inserted.ticketOtherCommissionDeductionPkr,
             isActive: inserted.isActive,
           },
           ipAddress: clientIp,

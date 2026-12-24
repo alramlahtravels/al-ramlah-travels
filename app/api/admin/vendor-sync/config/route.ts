@@ -160,6 +160,10 @@ export async function GET(request: Request) {
           supportsCommissionDeduction:
             schema.suppliers.supportsCommissionDeduction,
           commissionDeductionPkr: schema.suppliers.commissionDeductionPkr,
+          ticketUmrahCommissionDeductionPkr:
+            schema.suppliers.ticketUmrahCommissionDeductionPkr,
+          ticketOtherCommissionDeductionPkr:
+            schema.suppliers.ticketOtherCommissionDeductionPkr,
           umrahMarkupMode: schema.suppliers.umrahMarkupMode,
           umrahMarkupValue: schema.suppliers.umrahMarkupValue,
           ticketMarkupMode: schema.suppliers.ticketMarkupMode,
@@ -211,6 +215,10 @@ export async function GET(request: Request) {
           defaultPriceBasis: r.defaultPriceBasis,
           supportsCommissionDeduction: r.supportsCommissionDeduction,
           commissionDeductionPkr: r.commissionDeductionPkr,
+          ticketUmrahCommissionDeductionPkr:
+            r.ticketUmrahCommissionDeductionPkr ?? 0,
+          ticketOtherCommissionDeductionPkr:
+            r.ticketOtherCommissionDeductionPkr ?? 0,
           umrahMarkupMode: r.umrahMarkupMode,
           umrahMarkupValue: r.umrahMarkupValue,
           ticketMarkupMode: r.ticketMarkupMode,

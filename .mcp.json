@@ -64,6 +64,12 @@
         "../../kpttravels-mcp/dist/index.js"
       ]
     },
+    "travelnetwork": {
+      "command": "node",
+      "args": [
+        "../../travelnetwork-mcp/dist/index.js"
+      ]
+    },
     "gsc": {
       "command": "uv",
       "args": [

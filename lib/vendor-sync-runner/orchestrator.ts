@@ -81,7 +81,7 @@ import {
 } from "./types"
 
 const DEFAULT_UPSKY_COMMISSION_DEDUCTION_PKR = 22_000
-const DEFAULT_JINNAH_COMMISSION_DEDUCTION_PKR = 0
+const DEFAULT_JINNAH_COMMISSION_DEDUCTION_PKR = 20_000
 export const SCHEDULED_JITTER_MAX_MS = 180_000 // 0..3 minutes
 export const SCHEDULED_SOFT_DEADLINE_MS = 34 * 60 * 1000 // 34m post-jitter work budget inside 42m limit
 const BOOTSTRAP_BREATHER_MIN_MS = 45_000
@@ -245,6 +245,8 @@ export function resolveHttpSyncConfig(options: {
 export interface LiveVendorSyncConfigEntry {
   vendor: RunnerVendorKey
   commissionDeductionPkr: number
+  ticketUmrahCommissionDeductionPkr?: number
+  ticketOtherCommissionDeductionPkr?: number
   isActive: boolean
   autoPublishNewItems?: boolean
   autoPublishPackages?: boolean
@@ -370,6 +372,8 @@ export async function fetchLiveVendorSyncConfigEnvelope(params: {
     vendorAdapter?: string
     slug?: string
     commissionDeductionPkr?: number
+    ticketUmrahCommissionDeductionPkr?: number
+    ticketOtherCommissionDeductionPkr?: number
     isActive?: boolean
     autoPublishNewItems?: boolean
     autoPublishPackages?: boolean
@@ -387,6 +391,18 @@ export async function fetchLiveVendorSyncConfigEnvelope(params: {
       rawEntry.commissionDeductionPkr >= 0
         ? Math.floor(rawEntry.commissionDeductionPkr)
         : 0
+    const ticketUmrahCommission =
+      typeof rawEntry.ticketUmrahCommissionDeductionPkr === "number" &&
+      Number.isFinite(rawEntry.ticketUmrahCommissionDeductionPkr) &&
+      rawEntry.ticketUmrahCommissionDeductionPkr >= 0
+        ? Math.floor(rawEntry.ticketUmrahCommissionDeductionPkr)
+        : undefined
+    const ticketOtherCommission =
+      typeof rawEntry.ticketOtherCommissionDeductionPkr === "number" &&
+      Number.isFinite(rawEntry.ticketOtherCommissionDeductionPkr) &&
+      rawEntry.ticketOtherCommissionDeductionPkr >= 0
+        ? Math.floor(rawEntry.ticketOtherCommissionDeductionPkr)
+        : undefined
     const autoPublishNewItems =
       typeof rawEntry.autoPublishNewItems === "boolean"
         ? rawEntry.autoPublishNewItems
@@ -402,6 +418,12 @@ export async function fetchLiveVendorSyncConfigEnvelope(params: {
     vendors[vendorKey] = {
       vendor: vendorKey,
       commissionDeductionPkr: commission,
+      ...(ticketUmrahCommission !== undefined
+        ? { ticketUmrahCommissionDeductionPkr: ticketUmrahCommission }
+        : {}),
+      ...(ticketOtherCommission !== undefined
+        ? { ticketOtherCommissionDeductionPkr: ticketOtherCommission }
+        : {}),
       isActive: rawEntry.isActive !== false,
       autoPublishNewItems,
       autoPublishPackages,
@@ -1258,6 +1280,9 @@ export interface OrchestratorDeps {
   isPidAlive?: (pid: number) => boolean
   upskyCommissionDeductionPkr?: number
   jinnahCommissionDeductionPkr?: number
+  travelNetworkCommissionDeductionPkr?: number
+  travelNetworkTicketUmrahCommissionDeductionPkr?: number
+  travelNetworkTicketOtherCommissionDeductionPkr?: number
   fetchLiveConfig?: boolean
   reportRunTelemetry?: boolean
   syncUrlOverride?: string
@@ -2140,6 +2165,9 @@ async function runSingleVendorCycle(params: {
   sleepFn: (ms: number) => Promise<void>
   upskyCommissionDeductionPkr: number
   jinnahCommissionDeductionPkr?: number
+  travelNetworkCommissionDeductionPkr?: number
+  travelNetworkTicketUmrahCommissionDeductionPkr?: number
+  travelNetworkTicketOtherCommissionDeductionPkr?: number
   dropBreakerRatio?: number
   dropBreakerConfirmations?: number
   saerPhase2Only?: boolean
@@ -3947,6 +3975,238 @@ async function runSingleVendorCycle(params: {
     }
   }
 
+  if (vendor === "travelnetwork") {
+    let summaryPackages: AlRamlahVendorSyncPackageV2[] = []
+    let summaryTickets: AlRamlahVendorSyncTicketV2[] = []
+    let summaryCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
+    let summaryPortalMeta: AlRamlahVendorSyncPayloadV2["portalMeta"] | undefined
+    let summarySchemaVersion: VendorSyncSchemaVersion =
+      "al-ramlah-vendor-sync/v2.1"
+    let explicitEmptyPackageScope = false
+    let explicitEmptyTicketScope = false
+    let summaryExportedAtIso = nowIso
+    const summaryWarnings: string[] = []
+    let summaryCanaryDrifted = false
+    const tvnEnvelopeMeta = createEmptyEnvelopeV2_1Meta()
+
+    try {
+      if (!transport.fetchTravelNetworkSummary) {
+        throw new Error("Transport does not expose fetchTravelNetworkSummary().")
+      }
+      const p1 = await transport.fetchTravelNetworkSummary(
+        todayPkt,
+        mcpCallOpts,
+        {
+          includeCalculatorCatalog: true,
+          ...(params.travelNetworkCommissionDeductionPkr !== undefined
+            ? {
+                packageCommissionPkr: params.travelNetworkCommissionDeductionPkr,
+              }
+            : {}),
+          ...(params.travelNetworkTicketUmrahCommissionDeductionPkr !==
+          undefined
+            ? {
+                ticketUmrahCommissionPkr:
+                  params.travelNetworkTicketUmrahCommissionDeductionPkr,
+              }
+            : {}),
+          ...(params.travelNetworkTicketOtherCommissionDeductionPkr !==
+          undefined
+            ? {
+                ticketOtherCommissionPkr:
+                  params.travelNetworkTicketOtherCommissionDeductionPkr,
+              }
+            : {}),
+        }
+      )
+      summaryPackages = p1.packages ?? []
+      summaryTickets = p1.tickets ?? []
+      summaryCatalog = p1.calculatorCatalog
+      summaryPortalMeta = p1.portalMeta
+      summarySchemaVersion = p1.schemaVersion ?? "al-ramlah-vendor-sync/v2.1"
+      absorbEnvelopeV2_1Meta(tvnEnvelopeMeta, p1)
+      explicitEmptyPackageScope =
+        p1.reconciliation?.explicitEmptyPackageScope === true
+      explicitEmptyTicketScope =
+        p1.reconciliation?.explicitEmptyTicketScope === true
+      summaryExportedAtIso = p1.exportedAtIso || nowIso
+      const p1Warn = extractPayloadWarnings(p1)
+      summaryWarnings.push(...p1Warn.warnings)
+      if (p1Warn.discountCanaryDrifted) summaryCanaryDrifted = true
+    } catch (err: unknown) {
+      const classified = recordFailureOnState(state, vendor, err, nowMs)
+      persistState(paths, state, args.dryRun)
+      const msg = err instanceof Error ? err.message : String(err)
+      logger.log("error", `${vendor}.phase1_error`, msg, {
+        failureKind: classified.failureKind,
+        cooldownUntilIso: classified.cooldownUntilIso,
+      })
+      return {
+        deepCache,
+        outcome: {
+          vendor,
+          status: "error",
+          reason: msg,
+          failureKind: classified.failureKind,
+          httpStatus: classified.httpStatus,
+        },
+      }
+    }
+
+    const packageScanHealthy =
+      summaryPackages.length > 0 ||
+      explicitEmptyPackageScope ||
+      args.forceReconcile
+    const ticketScanHealthy =
+      summaryTickets.length > 0 ||
+      explicitEmptyTicketScope ||
+      args.forceReconcile
+    if (!packageScanHealthy && !ticketScanHealthy) {
+      logger.log(
+        "warn",
+        `${vendor}.summary_empty`,
+        `${vendor} Phase 1 returned 0 packages and 0 tickets; skipping reconciliation (possible auth expiry or empty feed).`
+      )
+      return {
+        deepCache,
+        outcome: {
+          vendor,
+          status: "skipped_empty",
+          reason: "Phase 1 returned 0 packages and 0 tickets",
+          warnings: summaryWarnings,
+          discountCanaryDrifted: summaryCanaryDrifted,
+        },
+      }
+    }
+
+    const preservedHotelCount =
+      summaryCatalog?.hotels?.length ??
+      state.vendors[vendor].lastSuccessSummaryCounts?.hotels ??
+      0
+    state.vendors[vendor].lastSummaryAtIso = nowIso
+    state.vendors[vendor].lastSuccessSummaryCounts = {
+      packages: summaryPackages.length,
+      tickets: summaryTickets.length,
+      hotels: preservedHotelCount,
+    }
+    persistState(paths, state, args.dryRun)
+
+    let vendorIngestion: VendorDeltaIngestionResult
+    try {
+      vendorIngestion = await ingestVendorDelta({
+        vendor,
+        schemaVersion: summarySchemaVersion,
+        exportedAtIso: summaryExportedAtIso,
+        portalMeta: summaryPortalMeta,
+        ...toIngestEnvelopeFields(tvnEnvelopeMeta),
+        packages: summaryPackages,
+        tickets: summaryTickets,
+        calculatorCatalog: summaryCatalog,
+        prevHashes: state.vendors[vendor].itemHashes,
+        summaryScanHealthy: packageScanHealthy || ticketScanHealthy,
+        packageScanHealthy,
+        ticketScanHealthy,
+        explicitEmptyPackageScope,
+        explicitEmptyTicketScope,
+        packageScopeComplete: packageScanHealthy && summaryPackages.length === 0,
+        ticketScopeComplete: ticketScanHealthy && summaryTickets.length === 0,
+        reconcileWithFlight: packageScanHealthy,
+        reconcileLandOnly:
+          packageScanHealthy &&
+          summaryPackages.some((p) => p.packageMode === "land_only"),
+        reconcileTickets: ticketScanHealthy,
+        forceReconcile: args.forceReconcile,
+        forceRevalidate: state.vendors[vendor].needsRevalidation,
+        dropBreakerRatio: params.dropBreakerRatio,
+        dropBreakerConfirmations: params.dropBreakerConfirmations,
+        stageOnly: args.stageOnly,
+        prevConsecutiveDropConfirmations:
+          state.vendors[vendor].consecutiveDropConfirmations,
+        deadlineAtMs: params.deadlineAtMs,
+        nowFn: params.nowFn,
+        onHeartbeat: params.onHeartbeat,
+        activePackageRefs: packageScanHealthy
+          ? summaryPackages.map((p) => p.vendorExternalRef)
+          : undefined,
+        activeTicketRefs: ticketScanHealthy
+          ? summaryTickets.map((t) => t.vendorExternalRef)
+          : undefined,
+        syncUrl,
+        syncToken,
+        chunkDelayMs: config.chunkDelayMs,
+        autoPublishPackages,
+        autoPublishTickets,
+        dryRun: args.dryRun,
+        fetchImpl: params.fetchImpl,
+        sleepFn: params.sleepFn,
+        onChunkCommitted: (nextHashes) => {
+          state.vendors[vendor].itemHashes = nextHashes
+          persistState(paths, state, args.dryRun)
+        },
+      })
+    } catch (err: unknown) {
+      if (err instanceof DeltaIngestionError) {
+        if (err.needsRevalidation) {
+          state.vendors[vendor].needsRevalidation = true
+        }
+        state.vendors[vendor].lastFailureKind = "partial_chunk_failure"
+        persistState(paths, state, args.dryRun)
+        const msg = err.message
+        logger.log("error", `${vendor}.ingest_error`, msg, {
+          postsSent: err.postsSent,
+          httpStatus: err.httpStatus,
+        })
+        return {
+          deepCache,
+          outcome: {
+            vendor,
+            status: "error",
+            reason: msg,
+            failureKind: "partial_chunk_failure",
+            httpStatus: err.httpStatus,
+            partialIngestion: buildPartialIngestionFromError(err),
+            warnings: Array.from(new Set(summaryWarnings)),
+            discountCanaryDrifted: summaryCanaryDrifted,
+          },
+        }
+      }
+      const msg = err instanceof Error ? err.message : String(err)
+      logger.log("error", `${vendor}.ingest_error`, msg)
+      return {
+        deepCache,
+        outcome: {
+          vendor,
+          status: "error",
+          reason: msg,
+          warnings: Array.from(new Set(summaryWarnings)),
+          discountCanaryDrifted: summaryCanaryDrifted,
+        },
+      }
+    }
+
+    state.vendors[vendor].itemHashes = vendorIngestion.nextHashes
+    state.vendors[vendor].consecutiveDropConfirmations =
+      vendorIngestion.nextConsecutiveDropConfirmations
+    state.vendors[vendor].needsRevalidation = vendorIngestion.needsRevalidation
+    persistState(paths, state, args.dryRun)
+
+    return {
+      deepCache,
+      outcome: {
+        vendor,
+        status: "synced",
+        warnings: Array.from(new Set(summaryWarnings)),
+        discountCanaryDrifted: summaryCanaryDrifted,
+        summaryCounts: {
+          packages: summaryPackages.length,
+          tickets: summaryTickets.length,
+          hotels: preservedHotelCount,
+        },
+        ingestion: vendorIngestion,
+      },
+    }
+  }
+
   if (vendor === "rahimia") {
     let summaryPackages: AlRamlahVendorSyncPackageV2[] = []
     let summaryTickets: AlRamlahVendorSyncTicketV2[] = []
@@ -4878,10 +5138,12 @@ export async function executeVendorSyncCommand(
       const unsupportedByMockTransport =
         !args.vendor &&
         !hasLiveConfig &&
-        ((candidate === "skypass" &&
-          !transport.fetchSkypassTickets &&
-          !transport.fetchSkypassUmrahCatalog &&
-          !transport.fetchSkypassSummary) ||
+        ((candidate === "travelnetwork" &&
+          !transport.fetchTravelNetworkSummary) ||
+          (candidate === "skypass" &&
+            !transport.fetchSkypassTickets &&
+            !transport.fetchSkypassUmrahCatalog &&
+            !transport.fetchSkypassSummary) ||
           (candidate === "kpt" &&
             !transport.fetchKptSummary &&
             !transport.fetchKptCatalogRates))
@@ -4957,6 +5219,15 @@ export async function executeVendorSyncCommand(
       deps.jinnahCommissionDeductionPkr ??
       liveVendorConfigs.jinnah?.commissionDeductionPkr ??
       DEFAULT_JINNAH_COMMISSION_DEDUCTION_PKR
+    const travelNetworkCommissionPkr =
+      deps.travelNetworkCommissionDeductionPkr ??
+      liveVendorConfigs.travelnetwork?.commissionDeductionPkr
+    const travelNetworkTicketUmrahCommissionPkr =
+      deps.travelNetworkTicketUmrahCommissionDeductionPkr ??
+      liveVendorConfigs.travelnetwork?.ticketUmrahCommissionDeductionPkr
+    const travelNetworkTicketOtherCommissionPkr =
+      deps.travelNetworkTicketOtherCommissionDeductionPkr ??
+      liveVendorConfigs.travelnetwork?.ticketOtherCommissionDeductionPkr
     const startedAtIso = new Date(startNowMs).toISOString()
     const outcomes: Partial<Record<RunnerVendorKey, VendorCycleOutcome>> = {}
     let cyclesExecuted = 0
@@ -5066,6 +5337,11 @@ export async function executeVendorSyncCommand(
         sleepFn,
         upskyCommissionDeductionPkr: commissionPkr,
         jinnahCommissionDeductionPkr: jinnahCommissionPkr,
+        travelNetworkCommissionDeductionPkr: travelNetworkCommissionPkr,
+        travelNetworkTicketUmrahCommissionDeductionPkr:
+          travelNetworkTicketUmrahCommissionPkr,
+        travelNetworkTicketOtherCommissionDeductionPkr:
+          travelNetworkTicketOtherCommissionPkr,
         dropBreakerRatio,
         dropBreakerConfirmations,
         saerPhase2Only: false,

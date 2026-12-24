@@ -101,6 +101,8 @@ function makeSupplierRow(
     ticketMarkupMode: "fixed_pkr",
     ticketMarkupValue: 4_000,
     commissionDeductionPkr: 0,
+    ticketUmrahCommissionDeductionPkr: 0,
+    ticketOtherCommissionDeductionPkr: 0,
     autoUpdatePublishedOnSync: true,
     contactPerson: null,
     whatsappNumber: null,
@@ -297,9 +299,10 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
   // covers: AC-2
   describe("AC-2: VENDOR_REGISTRY, Masking, hotel-canonical.ts & E-111 Cutover/Failover", () => {
     it("exposes all 5 canonical vendors, commission gates, adapter labels, and resale mappings from VENDOR_REGISTRY", () => {
-      expect(VENDOR_REGISTRY).toHaveLength(7)
+      expect(VENDOR_REGISTRY).toHaveLength(8)
       expect(CANONICAL_VENDOR_KEYS).toEqual([
         "upsky",
+        "travelnetwork",
         "rahimia",
         "skypass",
         "kpttravels",
@@ -309,6 +312,7 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
       ])
       expect(CANONICAL_RUNNER_VENDOR_KEYS).toEqual([
         "upsky",
+        "travelnetwork",
         "rahimia",
         "skypass",
         "kpt",
@@ -317,11 +321,13 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
         "tfc",
       ])
       expect(adapterToVendorKey("rahimia_mcp")).toBe("rahimia")
-      expect(supportsSupplierCommission("rahimia_mcp")).toBe(false)
+      expect(supportsSupplierCommission("rahimia_mcp")).toBe(true)
       expect(supportsSupplierCommission("upsky_mcp")).toBe(true)
       expect(getVendorAdapterLabel("rahimia_mcp")).toContain(":8792")
       expect(RESOLD_UPSTREAM_DIRECT_ADAPTER_MAP).toMatchObject({
         upsky: "upsky_mcp",
+        travelnetwork: "travelnetwork_mcp",
+        portal_6a64a79de34569f29b78f454: "travelnetwork_mcp",
         ecrm: "rahimia_mcp",
         rahimia: "rahimia_mcp",
         skypass: "skypass_mcp",
@@ -1241,7 +1247,7 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
   describe("AC-3: 5-Vendor Drip Runner, Legacy State Upgrade, Zero Fallthrough & Secret Redaction", () => {
     it("registers rahimia in RUNNER_VENDOR_KEYS, normalizes aliases, migrates 4-vendor state.json, and resolves :8792 endpoint config", () => {
       expect(RUNNER_VENDOR_KEYS).toContain("rahimia")
-      expect(RUNNER_VENDOR_KEYS).toHaveLength(7)
+      expect(RUNNER_VENDOR_KEYS).toHaveLength(8)
       expect(normalizeRunnerVendorKey("rhm")).toBe("rahimia")
       expect(normalizeRunnerVendorKey("rahimia_mcp")).toBe("rahimia")
       expect(normalizeRunnerVendorKey("rahimia-mcp")).toBe("rahimia")

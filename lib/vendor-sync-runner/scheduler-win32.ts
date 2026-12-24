@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import path from "node:path"
 
 export const WIN32_SYNC_TASK_NAME = "AlRamlah-VendorDripSync"
-export const WIN32_SYNC_INTERVAL_MINUTES = 45
+export const WIN32_SYNC_INTERVAL_MINUTES = 60
 
 export interface Win32ScheduleStatus {
   supported: boolean
@@ -176,7 +176,7 @@ export function buildInstallScheduledTaskScript(
     `$Action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ${psSingleQuote(psArgs)} -WorkingDirectory $WebDir`,
     `$Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes ${WIN32_SYNC_INTERVAL_MINUTES}) -RepetitionDuration (New-TimeSpan -Days 3650)`,
     "$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 42)",
-    "Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Description 'Al Ramlah Travels canonical anti-burst two-phase drip vendor sync (every 45m, PKT 09:00-23:00).' -Force | Out-Null",
+    "Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Description 'Al Ramlah Travels canonical anti-burst two-phase drip vendor sync (every 60m, PKT 09:00-23:00).' -Force | Out-Null",
   ].join("; ")
 }
 

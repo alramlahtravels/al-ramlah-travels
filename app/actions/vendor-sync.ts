@@ -10,7 +10,10 @@ import type { MultiHotelOption } from "@/db/schema/jsonb-parsers"
 import { recordAuditLog } from "@/lib/audit-log"
 import { requireAdmin, requireSuperAdmin } from "@/lib/auth-guard"
 import { bumpInventoryRevisionTx } from "@/lib/domain/inventory-revision"
-import { supportsSupplierCommission } from "@/lib/domain/vendor-registry"
+import {
+  supportsSupplierCommission,
+  supportsSupplierTicketCommission,
+} from "@/lib/domain/vendor-registry"
 import {
   addDaysToIsoDate,
   buildNeutralPackageBatchCode,
@@ -841,6 +844,18 @@ const updateSupplierMarkupSchema = z.object({
     .min(0)
     .max(500_000)
     .optional(),
+  ticketUmrahCommissionDeductionPkr: z
+    .number()
+    .int()
+    .min(0)
+    .max(500_000)
+    .optional(),
+  ticketOtherCommissionDeductionPkr: z
+    .number()
+    .int()
+    .min(0)
+    .max(500_000)
+    .optional(),
   overwriteCustomMarkups: z.boolean().optional().default(false),
 })
 
@@ -881,15 +896,37 @@ export async function updateSupplierMarkupAndRecalculateAction(
       const prevCommission = existingSupplier.commissionDeductionPkr ?? 0
       const resolvedNextCommission =
         input.commissionDeductionPkr ?? input.upskyCommissionDeductionPkr
-      const nextCommission =
-        resolvedNextCommission !== undefined
-          ? resolvedNextCommission
-          : prevCommission
       const supportsCommissionDeduction =
         existingSupplier.supportsCommissionDeduction === true ||
         supportsSupplierCommission(existingSupplier.vendorAdapter)
+      const supportsTicketCommissionDeduction =
+        supportsSupplierTicketCommission(existingSupplier.vendorAdapter)
+      const nextCommission =
+        supportsCommissionDeduction && resolvedNextCommission !== undefined
+          ? resolvedNextCommission
+          : prevCommission
       const commissionDelta = supportsCommissionDeduction
         ? nextCommission - prevCommission
+        : 0
+      const prevTicketUmrahCommission =
+        existingSupplier.ticketUmrahCommissionDeductionPkr ?? 0
+      const nextTicketUmrahCommission =
+        supportsTicketCommissionDeduction &&
+        input.ticketUmrahCommissionDeductionPkr !== undefined
+          ? input.ticketUmrahCommissionDeductionPkr
+          : prevTicketUmrahCommission
+      const prevTicketOtherCommission =
+        existingSupplier.ticketOtherCommissionDeductionPkr ?? 0
+      const nextTicketOtherCommission =
+        supportsTicketCommissionDeduction &&
+        input.ticketOtherCommissionDeductionPkr !== undefined
+          ? input.ticketOtherCommissionDeductionPkr
+          : prevTicketOtherCommission
+      const ticketUmrahCommissionDelta = supportsTicketCommissionDeduction
+        ? nextTicketUmrahCommission - prevTicketUmrahCommission
+        : 0
+      const ticketOtherCommissionDelta = supportsTicketCommissionDeduction
+        ? nextTicketOtherCommission - prevTicketOtherCommission
         : 0
 
       const nextInfantMarkupMode =
@@ -917,9 +954,23 @@ export async function updateSupplierMarkupAndRecalculateAction(
           ...(input.cwbMarkupValue !== undefined
             ? { cwbMarkupValue: input.cwbMarkupValue }
             : {}),
-          ...(resolvedNextCommission !== undefined
+          ...(supportsCommissionDeduction && resolvedNextCommission !== undefined
             ? {
                 commissionDeductionPkr: resolvedNextCommission,
+              }
+            : {}),
+          ...(supportsTicketCommissionDeduction &&
+          input.ticketUmrahCommissionDeductionPkr !== undefined
+            ? {
+                ticketUmrahCommissionDeductionPkr:
+                  input.ticketUmrahCommissionDeductionPkr,
+              }
+            : {}),
+          ...(supportsTicketCommissionDeduction &&
+          input.ticketOtherCommissionDeductionPkr !== undefined
+            ? {
+                ticketOtherCommissionDeductionPkr:
+                  input.ticketOtherCommissionDeductionPkr,
               }
             : {}),
           updatedAt: now,
@@ -928,6 +979,7 @@ export async function updateSupplierMarkupAndRecalculateAction(
 
       const recalcStats = await recalculateSupplierInventoryTx(tx, {
         supplierId: input.supplierId,
+        vendorAdapter: existingSupplier.vendorAdapter,
         umrahMarkupMode: input.umrahMarkupMode,
         umrahMarkupValue: input.umrahMarkupValue,
         ticketMarkupMode: input.ticketMarkupMode,
@@ -936,7 +988,10 @@ export async function updateSupplierMarkupAndRecalculateAction(
         infantMarkupValue: nextInfantMarkupValue,
         cwbMarkupValue: nextCwbMarkupValue,
         commissionDelta,
+        ticketUmrahCommissionDelta,
+        ticketOtherCommissionDelta,
         supportsCommissionDeduction,
+        supportsTicketCommissionDeduction,
         recalcPackages: true,
         recalcTickets: true,
         overwriteCustomMarkups: input.overwriteCustomMarkups,
@@ -959,6 +1014,8 @@ export async function updateSupplierMarkupAndRecalculateAction(
             infantMarkupValue: existingSupplier.infantMarkupValue,
             cwbMarkupValue: existingSupplier.cwbMarkupValue,
             commissionDeductionPkr: prevCommission,
+            ticketUmrahCommissionDeductionPkr: prevTicketUmrahCommission,
+            ticketOtherCommissionDeductionPkr: prevTicketOtherCommission,
           },
           after: {
             umrahMarkupMode: input.umrahMarkupMode,
@@ -970,6 +1027,10 @@ export async function updateSupplierMarkupAndRecalculateAction(
             cwbMarkupValue: nextCwbMarkupValue,
             commissionDeductionPkr: nextCommission,
             commissionDelta,
+            ticketUmrahCommissionDeductionPkr: nextTicketUmrahCommission,
+            ticketOtherCommissionDeductionPkr: nextTicketOtherCommission,
+            ticketUmrahCommissionDelta,
+            ticketOtherCommissionDelta,
             overwriteCustomMarkups: input.overwriteCustomMarkups,
             ...recalcStats,
           },
@@ -1375,7 +1436,8 @@ export async function curateAndPublishStagedFlightGroupAction(
         supplier,
         primaryRow.payloadJson && typeof primaryRow.payloadJson === "object"
           ? (primaryRow.payloadJson as Record<string, unknown>)
-          : undefined
+          : undefined,
+        primaryPkg.packageMode
       )
 
       const sharingNet = adjustMatrixBedNetPkr(
@@ -1515,7 +1577,8 @@ export async function curateAndPublishStagedFlightGroupAction(
             entry.row.supplier,
             entry.row.payloadJson && typeof entry.row.payloadJson === "object"
               ? (entry.row.payloadJson as Record<string, unknown>)
-              : undefined
+              : undefined,
+            optPkg.packageMode
           )
           const optSharingNet = adjustMatrixBedNetPkr(
             toOptionalPositiveInt(optPkg.trueNetPkr.sharing),
@@ -1824,7 +1887,8 @@ export async function curateAndPublishStagedFlightGroupAction(
         upstreamSource: primaryPkg.upstreamSource ?? null,
         priceBasis: deriveVendorPriceBasis(
           supplier.vendorAdapter,
-          primaryPkg.upstreamSource
+          primaryPkg.upstreamSource,
+          primaryPkg.packageMode
         ),
         netSharingPkr: sharingNet,
         netQuintPkr: quintNet,

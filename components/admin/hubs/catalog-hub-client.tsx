@@ -119,8 +119,10 @@ import { toggleSupplierSyncFlagsAction } from "@/app/actions/vendor-sync"
 import {
   VENDOR_BY_ADAPTER,
   VENDOR_REGISTRY,
+  getSupplierCommissionScope,
   getVendorAdapterLabel,
   supportsSupplierCommission,
+  supportsSupplierTicketCommission,
 } from "@/lib/domain/vendor-registry"
 import { toWaMeUrl } from "@/lib/phone"
 import { cn } from "@/lib/utils"
@@ -144,6 +146,8 @@ export interface SupplierRecord {
   ticketMarkupValue: number
   commissionDeductionPkr: number
   upskyCommissionDeductionPkr?: number
+  ticketUmrahCommissionDeductionPkr?: number
+  ticketOtherCommissionDeductionPkr?: number
   autoUpdatePublishedOnSync: boolean
   contactPerson: string | null
   whatsappNumber: string | null
@@ -723,7 +727,18 @@ function SupplierFormBody({
           (supplier.vendorAdapter === "upsky_mcp" ? 22000 : 0))
       : 0
   )
+  const [
+    ticketUmrahCommissionDeductionPkr,
+    setTicketUmrahCommissionDeductionPkr,
+  ] = React.useState(supplier?.ticketUmrahCommissionDeductionPkr ?? 0)
+  const [
+    ticketOtherCommissionDeductionPkr,
+    setTicketOtherCommissionDeductionPkr,
+  ] = React.useState(supplier?.ticketOtherCommissionDeductionPkr ?? 0)
   const supportsCommissionInput = supportsSupplierCommission(vendorAdapter)
+  const commissionScope = getSupplierCommissionScope(vendorAdapter)
+  const supportsTicketCommissionInput =
+    supportsSupplierTicketCommission(vendorAdapter)
   const [autoUpdatePublishedOnSync, setAutoUpdatePublishedOnSync] =
     React.useState(supplier?.autoUpdatePublishedOnSync ?? true)
   const [autoPublishPackages, setAutoPublishPackages] = React.useState(
@@ -793,6 +808,12 @@ function SupplierFormBody({
         ticketMarkupValue: Math.max(0, ticketMarkupValue),
         commissionDeductionPkr: supportsCommissionInput
           ? Math.max(0, commissionDeductionPkr)
+          : 0,
+        ticketUmrahCommissionDeductionPkr: supportsTicketCommissionInput
+          ? Math.max(0, ticketUmrahCommissionDeductionPkr)
+          : 0,
+        ticketOtherCommissionDeductionPkr: supportsTicketCommissionInput
+          ? Math.max(0, ticketOtherCommissionDeductionPkr)
           : 0,
         autoUpdatePublishedOnSync,
         autoPublishPackages,
@@ -941,6 +962,24 @@ function SupplierFormBody({
               } else {
                 setCommissionDeductionPkr(0)
               }
+              if (
+                registryEntry &&
+                supportsSupplierTicketCommission(nextAdapter)
+              ) {
+                setTicketUmrahCommissionDeductionPkr((prev) =>
+                  prev > 0
+                    ? prev
+                    : registryEntry.defaultTicketUmrahCommissionDeductionPkr
+                )
+                setTicketOtherCommissionDeductionPkr((prev) =>
+                  prev > 0
+                    ? prev
+                    : registryEntry.defaultTicketOtherCommissionDeductionPkr
+                )
+              } else {
+                setTicketUmrahCommissionDeductionPkr(0)
+                setTicketOtherCommissionDeductionPkr(0)
+              }
             }}
             className="mt-1 w-full [&_select]:h-8 [&_select]:bg-background [&_select]:text-xs"
           >
@@ -1032,12 +1071,15 @@ function SupplierFormBody({
         {supportsCommissionInput && (
           <div className="sm:col-span-2">
             <Label htmlFor="sup-commission-ded" className="text-xs font-semibold">
-              {`${getCommissionVendorName(vendorAdapter)} Commission Deduction (PKR)`}
+              {commissionScope === "upsky_commission_tab_only"
+                ? `${getCommissionVendorName(vendorAdapter)} Package Commission Deduction (PKR · comtype=1 only)`
+                : `${getCommissionVendorName(vendorAdapter)} Package Commission Deduction (PKR)`}
             </Label>
             <Input
               id="sup-commission-ded"
               type="number"
               min={0}
+              max={500000}
               value={commissionDeductionPkr}
               onChange={(e) =>
                 setCommissionDeductionPkr(
@@ -1046,7 +1088,65 @@ function SupplierFormBody({
               }
               className="mt-1 h-8 font-mono text-xs tabular-nums"
             />
+            <span className="mt-1 block text-[11px] text-muted-foreground">
+              {commissionScope === "upsky_commission_tab_only"
+                ? "Applied strictly to UpSky comtype=1 (Commission tab) bed tiers; comtype=0, CWB & infant stay 0."
+                : "Applied to complete-package bed tiers (0 on land-only, CWB & infant)."}
+            </span>
           </div>
+        )}
+
+        {supportsTicketCommissionInput && (
+          <>
+            <div>
+              <Label
+                htmlFor="sup-tkt-umrah-comm"
+                className="text-xs font-semibold"
+              >
+                Umrah Ticket Commission (PKR)
+              </Label>
+              <Input
+                id="sup-tkt-umrah-comm"
+                type="number"
+                min={0}
+                max={500000}
+                value={ticketUmrahCommissionDeductionPkr}
+                onChange={(e) =>
+                  setTicketUmrahCommissionDeductionPkr(
+                    Math.max(0, Number(e.target.value) || 0)
+                  )
+                }
+                className="mt-1 h-8 font-mono text-xs tabular-nums"
+              />
+            </div>
+
+            <div>
+              <Label
+                htmlFor="sup-tkt-other-comm"
+                className="text-xs font-semibold"
+              >
+                Other Ticket Commission (PKR)
+              </Label>
+              <Input
+                id="sup-tkt-other-comm"
+                type="number"
+                min={0}
+                max={500000}
+                value={ticketOtherCommissionDeductionPkr}
+                onChange={(e) =>
+                  setTicketOtherCommissionDeductionPkr(
+                    Math.max(0, Number(e.target.value) || 0)
+                  )
+                }
+                className="mt-1 h-8 font-mono text-xs tabular-nums"
+              />
+            </div>
+
+            <span className="-mt-1 text-[11px] text-muted-foreground sm:col-span-2">
+              Deducted from group ticket adult/child net fares by category
+              (Umrah vs KSA/UAE/Gulf/UK; 0 on infant).
+            </span>
+          </>
         )}
 
         <div>
@@ -1285,6 +1385,16 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
         ticketMarkupValue: s.ticketMarkupValue,
         commissionDeductionPkr: supportsSupplierCommission(s.vendorAdapter)
           ? (s.commissionDeductionPkr ?? s.upskyCommissionDeductionPkr ?? 0)
+          : 0,
+        ticketUmrahCommissionDeductionPkr: supportsSupplierTicketCommission(
+          s.vendorAdapter
+        )
+          ? (s.ticketUmrahCommissionDeductionPkr ?? 0)
+          : 0,
+        ticketOtherCommissionDeductionPkr: supportsSupplierTicketCommission(
+          s.vendorAdapter
+        )
+          ? (s.ticketOtherCommissionDeductionPkr ?? 0)
           : 0,
         autoUpdatePublishedOnSync: s.autoUpdatePublishedOnSync,
         contactPerson: s.contactPerson,
@@ -1604,7 +1714,10 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
                   {supportsSupplierCommission(s.vendorAdapter) && (
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-muted-foreground">
-                        {`${getCommissionVendorName(s.vendorAdapter)} Deduction:`}
+                        {getSupplierCommissionScope(s.vendorAdapter) ===
+                        "upsky_commission_tab_only"
+                          ? "Pkg Commission (comtype=1):"
+                          : "Pkg Commission:"}
                       </span>
                       <span className="text-[11px] font-semibold text-muted-foreground">
                         PKR{" "}
@@ -1613,6 +1726,28 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
                             s.commissionDeductionPkr ??
                             s.upskyCommissionDeductionPkr ??
                             0
+                          ).toLocaleString("en-PK")}
+                        </span>
+                      </span>
+                    </div>
+                  )}
+
+                  {supportsSupplierTicketCommission(s.vendorAdapter) && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground">
+                        Ticket Commission:
+                      </span>
+                      <span className="text-right text-[11px] font-semibold text-muted-foreground">
+                        Umrah{" "}
+                        <span className="font-mono tabular-nums">
+                          {(
+                            s.ticketUmrahCommissionDeductionPkr ?? 0
+                          ).toLocaleString("en-PK")}
+                        </span>{" "}
+                        · Other{" "}
+                        <span className="font-mono tabular-nums">
+                          {(
+                            s.ticketOtherCommissionDeductionPkr ?? 0
                           ).toLocaleString("en-PK")}
                         </span>
                       </span>

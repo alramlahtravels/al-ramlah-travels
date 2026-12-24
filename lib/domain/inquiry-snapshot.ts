@@ -33,6 +33,12 @@ import {
   type ExpandedHotelOption,
 } from "@/lib/domain/vendor-sync-compact"
 import {
+  getSupplierCommissionScope,
+  isCommissionableUpstreamPackage,
+  resolveTicketCommissionDeductionPkr,
+  supportsSupplierTicketCommission,
+} from "@/lib/domain/vendor-sync"
+import {
   buildHonestFlightSector,
   maskPublicVendorCode,
 } from "@/lib/umrah/display-formatters"
@@ -328,14 +334,19 @@ export function extractUpstreamRefs(
 }
 
 /**
- * Computes UpSky `comtype=1` gross-payable vs off-screen commission credit cashflow
- * breakdown for `super_admin` Dossier visibility (`FLOW-15`). Strictly redacted from
- * `staff` and `public` payloads (`T-061`).
+ * Computes gross-payable vs off-screen commission credit cashflow breakdown for
+ * `super_admin` Dossier visibility (`FLOW-15`, `Spec 0074`), respecting supplier
+ * `commissionScope` on Umrah packages (`upsky_commission_tab_only` vs `all_complete_packages`,
+ * excluding `land_only`) and per-category ticket commissions (`umrah` vs other).
+ * Strictly redacted from `staff` and `public` payloads (`T-061`).
  */
 export function buildSnapshotPricingBreakdown(input: {
   priceBasis: "b2b_net" | "commission_gross" | "public_retail" | null
   supportsCommissionDeduction?: boolean
   commissionDeductionPkr?: number | null
+  vendorAdapter?: string | null
+  packageMode?: "with_flight" | "land_only" | null
+  bookingKind?: "group_package" | "group_ticket"
   upstreamSource?: string | null
   unitNetPkr: number | null
   totalNetPkr: number | null
@@ -355,13 +366,32 @@ export function buildSnapshotPricingBreakdown(input: {
       ? Math.round(input.commissionDeductionPkr)
       : 0
 
-  const isCommissionGross =
-    input.priceBasis === "commission_gross" &&
+  const normalizedSource = input.upstreamSource?.trim().toLowerCase() ?? ""
+  const isTicket = input.bookingKind === "group_ticket"
+  const isCommissionApplicable =
     perPaxCommission > 0 &&
-    (input.supportsCommissionDeduction !== false ||
-      input.upstreamSource === "commission")
+    (isTicket
+      ? input.supportsCommissionDeduction !== false &&
+        (!input.vendorAdapter ||
+          supportsSupplierTicketCommission(input.vendorAdapter))
+      : input.vendorAdapter
+        ? input.supportsCommissionDeduction !== false &&
+          (isCommissionableUpstreamPackage(
+            input.upstreamSource,
+            input.vendorAdapter,
+            input.packageMode
+          ) ||
+            (input.priceBasis === "commission_gross" &&
+              normalizedSource !== "non_commission" &&
+              input.packageMode !== "land_only" &&
+              getSupplierCommissionScope(input.vendorAdapter) !== "none"))
+        : input.priceBasis === "commission_gross" &&
+          normalizedSource !== "non_commission" &&
+          input.packageMode !== "land_only" &&
+          (input.supportsCommissionDeduction !== false ||
+            normalizedSource === "commission"))
 
-  if (isCommissionGross && input.bedPaxCount > 0) {
+  if (isCommissionApplicable && input.bedPaxCount > 0) {
     const commissionTotal = perPaxCommission * Math.max(1, input.bedPaxCount)
     const grossPerPax =
       typeof input.unitNetPkr === "number" && input.unitNetPkr > 0
@@ -370,7 +400,7 @@ export function buildSnapshotPricingBreakdown(input: {
     const grossTotal =
       totalNet !== null ? totalNet + commissionTotal : null
     return {
-      priceBasis: "commission_gross",
+      priceBasis: input.priceBasis,
       grossPayablePerPaxPkr: grossPerPax,
       grossPayableTotalPkr: grossTotal,
       commissionDeductionPerPaxPkr: perPaxCommission,
@@ -1673,6 +1703,9 @@ export async function captureGroupPackageSnapshotTx(
 
   const pricingBreakdown = buildSnapshotPricingBreakdown({
     priceBasis: resolvedPriceBasis,
+    bookingKind: "group_package",
+    vendorAdapter: supplierRow?.vendorAdapter ?? null,
+    packageMode: isLandOnly ? "land_only" : "with_flight",
     supportsCommissionDeduction:
       supplierRow?.supportsCommissionDeduction ?? false,
     commissionDeductionPkr: supplierRow?.commissionDeductionPkr ?? 0,
@@ -1834,6 +1867,10 @@ export async function captureGroupTicketSnapshotTx(
             supportsCommissionDeduction:
               schema.suppliers.supportsCommissionDeduction,
             commissionDeductionPkr: schema.suppliers.commissionDeductionPkr,
+            ticketUmrahCommissionDeductionPkr:
+              schema.suppliers.ticketUmrahCommissionDeductionPkr,
+            ticketOtherCommissionDeductionPkr:
+              schema.suppliers.ticketOtherCommissionDeductionPkr,
             ticketMarkupMode: schema.suppliers.ticketMarkupMode,
             ticketMarkupValue: schema.suppliers.ticketMarkupValue,
             seatFulfillmentMode: schema.suppliers.seatFulfillmentMode,
@@ -1973,6 +2010,10 @@ export async function captureGroupTicketSnapshotTx(
         }
       : null
 
+  const resolvedTicketCommissionPkr = supplierRow
+    ? resolveTicketCommissionDeductionPkr(supplierRow, ticket.category)
+    : 0
+
   const vendor: InquirySnapshotVendor | null =
     supplierRow ||
     vendorExternalRefSnapshot ||
@@ -1987,10 +2028,9 @@ export async function captureGroupTicketSnapshotTx(
           optionCode: safeSlice(ticket.ticketCode, 160),
           upstreamSource: upstreamSourceSnapshot,
           priceBasis: supplierRow?.defaultPriceBasis ?? null,
-          commissionDeductionPkr:
-            typeof supplierRow?.commissionDeductionPkr === "number"
-              ? supplierRow.commissionDeductionPkr
-              : null,
+          commissionDeductionPkr: supplierRow
+            ? resolvedTicketCommissionPkr
+            : null,
           markupMode:
             ticket.markupMode ?? supplierRow?.ticketMarkupMode ?? null,
           markupValue:
@@ -2127,8 +2167,10 @@ export async function captureGroupTicketSnapshotTx(
       totalNetPkr: normalizedTicketTotalNet,
       pricingBreakdown: buildSnapshotPricingBreakdown({
         priceBasis: supplierRow?.defaultPriceBasis ?? null,
-        supportsCommissionDeduction: false,
-        commissionDeductionPkr: 0,
+        bookingKind: "group_ticket",
+        vendorAdapter: supplierRow?.vendorAdapter ?? null,
+        supportsCommissionDeduction: resolvedTicketCommissionPkr > 0,
+        commissionDeductionPkr: resolvedTicketCommissionPkr,
         upstreamSource: upstreamSourceSnapshot,
         unitNetPkr: input.pricing.unitNetPkr,
         totalNetPkr: normalizedTicketTotalNet,

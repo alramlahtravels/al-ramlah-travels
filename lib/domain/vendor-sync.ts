@@ -17,13 +17,16 @@ import { bumpInventoryRevisionTx } from "@/lib/domain/inventory-revision"
 import {
   adapterToVendorKey as registryAdapterToVendorKey,
   findVendorRegistryEntry,
+  getSupplierCommissionScope as registryGetSupplierCommissionScope,
   getVendorPrefixRegex,
   getVendorSuffixRegex,
   hasResoldStagingScope,
   RESOLD_UPSTREAM_DIRECT_ADAPTER_MAP,
   supportsSupplierCommission as registrySupportsSupplierCommission,
+  supportsSupplierTicketCommission as registrySupportsSupplierTicketCommission,
   VENDOR_REGISTRY,
   type SyncVendorAdapter,
+  type VendorCommissionScope,
 } from "@/lib/domain/vendor-registry"
 import {
   buildCanonicalTicketFlightKey,
@@ -63,7 +66,10 @@ import {
   evaluatePackageQuarantineReason,
   evaluateTicketQuarantineReason,
   getTodayPktDateString,
+  isCorruptChildWithoutBedPkr,
+  MAX_VALID_CWB_PKR,
   QA_PLACEHOLDER_HOTEL_REGEX,
+  sanitizePackageCorruptCwb,
   sanitizeQuarantineReason,
   scrubSensitiveFreeText,
 } from "@/lib/validations/vendor-sync"
@@ -76,8 +82,11 @@ export {
   evaluatePackageQuarantineReason,
   evaluateTicketQuarantineReason,
   getTodayPktDateString,
+  isCorruptChildWithoutBedPkr,
+  MAX_VALID_CWB_PKR,
   QA_PLACEHOLDER_HOTEL_REGEX,
   RESOLD_UPSTREAM_DIRECT_ADAPTER_MAP,
+  sanitizePackageCorruptCwb,
   sanitizeQuarantineReason,
 }
 
@@ -103,9 +112,12 @@ export interface VendorAdapterMetadata {
   slug: string
   name: string
   codePrefix: string
+  commissionScope: VendorCommissionScope
   defaultUmrahMarkupPkr: number
   defaultTicketMarkupPkr: number
   defaultUpskyDeductionPkr: number
+  defaultTicketUmrahCommissionDeductionPkr: number
+  defaultTicketOtherCommissionDeductionPkr: number
 }
 
 export interface VendorSyncIngestionSummary {
@@ -129,6 +141,7 @@ export interface VendorSyncIngestionSummary {
   quarantinedCount: number
   quarantinedRefs: string[]
   quarantinedSamples?: QuarantinedSample[]
+  warnings?: string[]
   autoPublishPackages?: boolean
   autoPublishTickets?: boolean
 }
@@ -159,9 +172,14 @@ const VENDOR_METADATA_MAP: Record<VendorSlugKey, VendorAdapterMetadata> =
         slug: entry.slug,
         name: entry.name,
         codePrefix: entry.codePrefix,
+        commissionScope: entry.commissionScope,
         defaultUmrahMarkupPkr: entry.defaultUmrahMarkupPkr,
         defaultTicketMarkupPkr: entry.defaultTicketMarkupPkr,
         defaultUpskyDeductionPkr: entry.defaultCommissionDeductionPkr,
+        defaultTicketUmrahCommissionDeductionPkr:
+          entry.defaultTicketUmrahCommissionDeductionPkr,
+        defaultTicketOtherCommissionDeductionPkr:
+          entry.defaultTicketOtherCommissionDeductionPkr,
       } satisfies VendorAdapterMetadata,
     ])
   ) as Record<VendorSlugKey, VendorAdapterMetadata>
@@ -460,24 +478,147 @@ export function supportsSupplierCommission(
   return registrySupportsSupplierCommission(adapterOrSlug)
 }
 
+export function getSupplierCommissionScope(
+  adapterOrSlug: string | null | undefined
+): VendorCommissionScope {
+  return registryGetSupplierCommissionScope(adapterOrSlug)
+}
+
+export function supportsSupplierTicketCommission(
+  adapterOrSlug: string | null | undefined
+): boolean {
+  return registrySupportsSupplierTicketCommission(adapterOrSlug)
+}
+
 export function deriveVendorPriceBasis(
   vendorAdapter: VendorAdapter,
-  upstreamSource: string | null | undefined
+  upstreamSource: string | null | undefined,
+  packageMode?: "with_flight" | "land_only" | string | null
 ): VendorPriceBasis {
   const normalizedSource = upstreamSource?.trim().toLowerCase() ?? ""
   if (normalizedSource === "commission") {
     return "commission_gross"
   }
+  if (vendorAdapter === "upsky_mcp") {
+    return "b2b_net"
+  }
   if (vendorAdapter === "jinnah_mcp") {
     return "public_retail"
   }
-  return "b2b_net"
+  if (packageMode?.trim().toLowerCase() === "land_only") {
+    return "b2b_net"
+  }
+  return findVendorRegistryEntry(vendorAdapter)?.defaultPriceBasis ?? "b2b_net"
 }
 
 export function isCommissionableUpstreamPackage(
-  upstreamSource: string | null | undefined
+  upstreamSource: string | null | undefined,
+  vendorAdapter?: string | null,
+  packageMode?: string | null
 ): boolean {
-  return upstreamSource?.trim().toLowerCase() === "commission"
+  const normalizedSource = upstreamSource?.trim().toLowerCase() ?? ""
+  if (!vendorAdapter || !vendorAdapter.trim()) {
+    return normalizedSource === "commission"
+  }
+  const scope = registryGetSupplierCommissionScope(vendorAdapter)
+  if (scope === "none") {
+    return false
+  }
+  if (scope === "upsky_commission_tab_only") {
+    return normalizedSource === "commission"
+  }
+  if (normalizedSource === "non_commission") {
+    return false
+  }
+  return packageMode?.trim().toLowerCase() !== "land_only"
+}
+
+export function resolveTicketCommissionDeductionPkr(
+  supplier?: {
+    vendorAdapter?: string | null
+    supportsCommissionDeduction?: boolean | null
+    ticketUmrahCommissionDeductionPkr?: number | null
+    ticketOtherCommissionDeductionPkr?: number | null
+  } | null,
+  category?: GroupTicketCategory | string | null,
+  vendor?: VendorSlugKey
+): number {
+  if (supplier?.supportsCommissionDeduction === false) {
+    return 0
+  }
+  const adapterOrVendor = supplier?.vendorAdapter?.trim() || vendor?.trim()
+  if (adapterOrVendor && !supportsSupplierTicketCommission(adapterOrVendor)) {
+    return 0
+  }
+  const isUmrah = category?.trim().toLowerCase() === "umrah"
+  const explicit = isUmrah
+    ? supplier?.ticketUmrahCommissionDeductionPkr
+    : supplier?.ticketOtherCommissionDeductionPkr
+  if (explicit !== null && explicit !== undefined && Number.isFinite(explicit)) {
+    return Math.max(0, Math.floor(explicit))
+  }
+  const entry =
+    findVendorRegistryEntry(supplier?.vendorAdapter) ??
+    (vendor ? findVendorRegistryEntry(vendor) : null)
+  if (!entry) return 0
+  return isUmrah
+    ? entry.defaultTicketUmrahCommissionDeductionPkr
+    : entry.defaultTicketOtherCommissionDeductionPkr
+}
+
+export function resolveAppliedPortalTicketCommissionPkr(
+  ticket: Pick<AlRamlahVendorSyncTicketV2, "category" | "commissionAppliedPkr">,
+  payload: Pick<
+    AlRamlahVendorSyncPayloadV2,
+    "packages" | "pricingModel" | "portalMeta"
+  >,
+  configuredPackageCommissionPkr = 0
+): number {
+  if (
+    typeof ticket.commissionAppliedPkr === "number" &&
+    Number.isFinite(ticket.commissionAppliedPkr)
+  ) {
+    return Math.max(0, Math.round(ticket.commissionAppliedPkr))
+  }
+  const isUmrah = ticket.category === "umrah"
+  const categorySpecific = isUmrah
+    ? (payload.pricingModel?.ticketUmrahCommissionAppliedPkr ??
+       payload.portalMeta?.ticketUmrahCommissionAppliedPkr)
+    : (payload.pricingModel?.ticketOtherCommissionAppliedPkr ??
+       payload.portalMeta?.ticketOtherCommissionAppliedPkr)
+  if (
+    typeof categorySpecific === "number" &&
+    Number.isFinite(categorySpecific)
+  ) {
+    return Math.max(0, Math.round(categorySpecific))
+  }
+  if (
+    typeof payload.portalMeta?.ticketCommissionAppliedPkr === "number" &&
+    Number.isFinite(payload.portalMeta.ticketCommissionAppliedPkr)
+  ) {
+    return Math.max(0, Math.round(payload.portalMeta.ticketCommissionAppliedPkr))
+  }
+  const hasPackagesInPayload =
+    Array.isArray(payload.packages) && payload.packages.length > 0
+  if (!hasPackagesInPayload) {
+    const rawTopLevel =
+      payload.pricingModel?.commissionAppliedPkr ??
+      payload.portalMeta?.commissionAppliedPkr
+    if (
+      typeof rawTopLevel === "number" &&
+      Number.isFinite(rawTopLevel) &&
+      rawTopLevel > 0
+    ) {
+      const rounded = Math.round(rawTopLevel)
+      const looksLikePackageCommission =
+        configuredPackageCommissionPkr >= 10_000 &&
+        rounded === configuredPackageCommissionPkr
+      if (!looksLikePackageCommission) {
+        return rounded
+      }
+    }
+  }
+  return 0
 }
 
 export function getVendorAdapterMetadata(
@@ -969,6 +1110,7 @@ function resolveInventoryMarkupRule(
 
 export interface RecalculateSupplierInventoryInput {
   supplierId: string
+  vendorAdapter?: VendorAdapter | null
   umrahMarkupMode: MarkupMode
   umrahMarkupValue: number
   ticketMarkupMode: MarkupMode
@@ -977,7 +1119,10 @@ export interface RecalculateSupplierInventoryInput {
   infantMarkupValue?: number | null
   cwbMarkupValue?: number | null
   commissionDelta: number
+  ticketUmrahCommissionDelta?: number
+  ticketOtherCommissionDelta?: number
   supportsCommissionDeduction?: boolean
+  supportsTicketCommissionDeduction?: boolean
   recalcPackages: boolean
   recalcTickets: boolean
   overwriteCustomMarkups?: boolean
@@ -1026,6 +1171,7 @@ export async function recalculateSupplierInventoryTx(
 ): Promise<RecalculateSupplierInventoryResult> {
   const {
     supplierId,
+    vendorAdapter,
     umrahMarkupMode,
     umrahMarkupValue,
     ticketMarkupMode,
@@ -1034,7 +1180,10 @@ export async function recalculateSupplierInventoryTx(
     infantMarkupValue,
     cwbMarkupValue,
     commissionDelta,
+    ticketUmrahCommissionDelta = 0,
+    ticketOtherCommissionDelta = 0,
     supportsCommissionDeduction = true,
+    supportsTicketCommissionDeduction = true,
     recalcPackages,
     recalcTickets,
     overwriteCustomMarkups = false,
@@ -1047,6 +1196,12 @@ export async function recalculateSupplierInventoryTx(
   const nowIso = now.toISOString()
   const effectiveCommissionDelta = supportsCommissionDeduction
     ? commissionDelta
+    : 0
+  const effectiveTicketUmrahDelta = supportsTicketCommissionDeduction
+    ? ticketUmrahCommissionDelta
+    : 0
+  const effectiveTicketOtherDelta = supportsTicketCommissionDeduction
+    ? ticketOtherCommissionDelta
     : 0
 
   let updatedPackagesCount = 0
@@ -1086,10 +1241,16 @@ export async function recalculateSupplierInventoryTx(
         continue
       }
 
-      // G-01 / ADM-02: Apply commissionDelta strictly to upstreamSource === "commission".
+      // G-01 / ADM-02 / Spec 0074: Apply commissionDelta strictly to commissionable packages
+      // per supplier commissionScope (`upsky_commission_tab_only` vs `all_complete_packages`, excluding `land_only`)
+      // and strictly on bed tiers (`sharing/quint/quad/triple/double`), leaving CWB & infant untouched.
       const pkgCommissionDelta =
         effectiveCommissionDelta !== 0 &&
-        isCommissionableUpstreamPackage(pkg.upstreamSource)
+        isCommissionableUpstreamPackage(
+          pkg.upstreamSource,
+          vendorAdapter,
+          pkg.packageMode
+        )
           ? effectiveCommissionDelta
           : 0
 
@@ -1328,6 +1489,8 @@ export async function recalculateSupplierInventoryTx(
 
     const ticketUpdates: Array<{
       id: string
+      netAdultPkr: number
+      netChildPkr: number | null
       adultPricePkr: number
       childPricePkr: number
       infantPricePkr: number
@@ -1344,18 +1507,35 @@ export async function recalculateSupplierInventoryTx(
       if ((t.netAdultPkr ?? 0) <= 0) {
         continue
       }
+      const ticketCommissionDelta =
+        t.category === "umrah"
+          ? effectiveTicketUmrahDelta
+          : effectiveTicketOtherDelta
+      const nextNetAdultPkr =
+        ticketCommissionDelta !== 0
+          ? Math.max(1, Math.round(t.netAdultPkr! - ticketCommissionDelta))
+          : t.netAdultPkr!
+      const nextNetChildPkr =
+        ticketCommissionDelta !== 0 &&
+        typeof t.netChildPkr === "number" &&
+        Number.isFinite(t.netChildPkr) &&
+        t.netChildPkr > 0
+          ? Math.max(1, Math.round(t.netChildPkr - ticketCommissionDelta))
+          : t.netChildPkr
       ticketUpdates.push({
         id: t.id,
+        netAdultPkr: nextNetAdultPkr,
+        netChildPkr: nextNetChildPkr,
         adultPricePkr: Math.max(
           1,
           computeVendorRetailPricePkr(
-            t.netAdultPkr,
+            nextNetAdultPkr,
             ticketMarkupMode,
             ticketMarkupValue
           )
         ),
         childPricePkr: computeVendorRetailPricePkr(
-          t.netChildPkr,
+          nextNetChildPkr,
           ticketMarkupMode,
           ticketMarkupValue
         ),
@@ -1378,6 +1558,8 @@ export async function recalculateSupplierInventoryTx(
         chunk.map(
           (t) => sql`(
             ${t.id}::uuid,
+            ${t.netAdultPkr}::bigint,
+            ${t.netChildPkr}::bigint,
             ${t.adultPricePkr}::bigint,
             ${t.childPricePkr}::bigint,
             ${t.infantPricePkr}::bigint,
@@ -1390,6 +1572,8 @@ export async function recalculateSupplierInventoryTx(
       await tx.execute(sql`
         UPDATE group_tickets AS gt
         SET
+          net_adult_pkr = v.net_adult_pkr,
+          net_child_pkr = v.net_child_pkr,
           adult_price_pkr = v.adult_price_pkr,
           child_price_pkr = v.child_price_pkr,
           infant_price_pkr = v.infant_price_pkr,
@@ -1398,7 +1582,7 @@ export async function recalculateSupplierInventoryTx(
           has_custom_markup = false,
           updated_at = ${nowIso}::timestamptz
         FROM (VALUES ${valuesSql}) AS v(
-          id, adult_price_pkr, child_price_pkr, infant_price_pkr, markup_mode, markup_value
+          id, net_adult_pkr, net_child_pkr, adult_price_pkr, child_price_pkr, infant_price_pkr, markup_mode, markup_value
         )
         WHERE gt.id = v.id
       `)
@@ -1811,6 +1995,12 @@ async function ensureSupplierForVendorTx(
     commissionDeductionPkr:
       registryEntry?.defaultCommissionDeductionPkr ??
       meta.defaultUpskyDeductionPkr,
+    ticketUmrahCommissionDeductionPkr:
+      registryEntry?.defaultTicketUmrahCommissionDeductionPkr ??
+      meta.defaultTicketUmrahCommissionDeductionPkr,
+    ticketOtherCommissionDeductionPkr:
+      registryEntry?.defaultTicketOtherCommissionDeductionPkr ??
+      meta.defaultTicketOtherCommissionDeductionPkr,
     autoUpdatePublishedOnSync: true,
     isActive: true,
   })
@@ -4190,11 +4380,16 @@ function applyCommissionDeltaToTrueNet(
 
 function normalizePackageCommissionForSupplier(
   pkg: AlRamlahVendorSyncPackageV2,
-  deltaDeduction: number
+  deltaDeduction: number,
+  vendorAdapter: VendorAdapter
 ): AlRamlahVendorSyncPackageV2 {
   if (
     deltaDeduction === 0 ||
-    !isCommissionableUpstreamPackage(pkg.upstreamSource)
+    !isCommissionableUpstreamPackage(
+      pkg.upstreamSource,
+      vendorAdapter,
+      pkg.packageMode
+    )
   ) {
     return pkg
   }
@@ -4219,16 +4414,87 @@ function normalizePackageCommissionForSupplier(
   }
 }
 
+function normalizeTicketCommissionForSupplier(
+  ticket: AlRamlahVendorSyncTicketV2,
+  deltaDeduction: number
+): AlRamlahVendorSyncTicketV2 {
+  if (deltaDeduction === 0) {
+    return ticket
+  }
+  const rawRecord = ticket as unknown as Record<string, unknown>
+  if (typeof rawRecord.ticketCommissionNormalizedPkr === "number") {
+    return ticket
+  }
+  const nextAdult = Math.max(
+    1,
+    Math.round(ticket.trueNetPkr.adult - deltaDeduction)
+  )
+  const nextChild =
+    typeof ticket.trueNetPkr.child === "number" &&
+    Number.isFinite(ticket.trueNetPkr.child) &&
+    ticket.trueNetPkr.child > 0
+      ? Math.max(1, Math.round(ticket.trueNetPkr.child - deltaDeduction))
+      : ticket.trueNetPkr.child
+  return {
+    ...ticket,
+    trueNetPkr: {
+      ...ticket.trueNetPkr,
+      adult: nextAdult,
+      child: nextChild,
+    },
+  }
+}
+
+function buildNormalizedTicketPayloadForStorage(
+  ticket: AlRamlahVendorSyncTicketV2,
+  ticketCommissionNormalizedPkr: number | null,
+  portalMeta?: AlRamlahVendorSyncPayloadV2["portalMeta"],
+  pricingModel?: AlRamlahVendorSyncPayloadV2["pricingModel"]
+): Record<string, unknown> {
+  const base = ticket as unknown as Record<string, unknown>
+  const hasPortalMeta =
+    portalMeta !== undefined &&
+    (portalMeta.priceBasis !== undefined ||
+      portalMeta.ticketCommissionAppliedPkr !== undefined ||
+      portalMeta.ticketUmrahCommissionAppliedPkr !== undefined ||
+      portalMeta.ticketOtherCommissionAppliedPkr !== undefined ||
+      portalMeta.commissionAppliedPkr !== undefined)
+  const hasPricingModel = pricingModel !== undefined
+  if (
+    ticketCommissionNormalizedPkr !== null ||
+    hasPortalMeta ||
+    hasPricingModel
+  ) {
+    return {
+      ...base,
+      ...(ticketCommissionNormalizedPkr !== null
+        ? {
+            ticketCommissionNormalizedPkr,
+            commissionNormalizedPkr: ticketCommissionNormalizedPkr,
+          }
+        : {}),
+      ...(hasPricingModel ? { pricingModel } : {}),
+      ...(hasPortalMeta ? { portalMeta } : {}),
+    }
+  }
+  return base
+}
+
 function buildNormalizedPackagePayloadForStorage(
   pkg: AlRamlahVendorSyncPackageV2,
   commissionNormalizedPkr: number | null,
   portalMeta?: AlRamlahVendorSyncPayloadV2["portalMeta"],
-  pricingModel?: AlRamlahVendorSyncPayloadV2["pricingModel"]
+  pricingModel?: AlRamlahVendorSyncPayloadV2["pricingModel"],
+  vendorAdapter?: VendorAdapter
 ): Record<string, unknown> {
   const compacted = compactVendorPackagePayloadForStorage(pkg)
   const effectiveCommissionNormalizedPkr =
     commissionNormalizedPkr !== null &&
-    !isCommissionableUpstreamPackage(pkg.upstreamSource)
+    !isCommissionableUpstreamPackage(
+      pkg.upstreamSource,
+      vendorAdapter,
+      pkg.packageMode
+    )
       ? 0
       : commissionNormalizedPkr
   const hasPortalMeta =
@@ -4476,6 +4742,7 @@ export async function ingestVendorSyncPayloadTx(
   }
 
   const dedupedPackagesMap = new Map<string, AlRamlahVendorSyncPackageV2>()
+  const ingestionWarnings: string[] = []
   for (const rawPkg of payload.packages as readonly unknown[]) {
     let candidatePkg: AlRamlahVendorSyncPackageV2 | null = null
     if (validateItemsWithZod) {
@@ -4555,16 +4822,35 @@ export async function ingestVendorSyncPayloadTx(
       continue
     }
 
+    // Spec 0074 Q2 / TN2-GAP-02: Coerce corrupt CWB (> 500k or > sharing) to null with structured warning
+    // BEFORE commission math so adult bed tiers remain live without quarantining the flight group.
+    const cwbSanitized = sanitizePackageCorruptCwb(candidatePkg)
+    if (cwbSanitized.warnings.length > 0) {
+      ingestionWarnings.push(...cwbSanitized.warnings)
+    }
+
+    const pkgAppliedCommission =
+      typeof cwbSanitized.pkg.commissionAppliedPkr === "number" &&
+      Number.isFinite(cwbSanitized.pkg.commissionAppliedPkr)
+        ? Math.max(0, Math.round(cwbSanitized.pkg.commissionAppliedPkr))
+        : appliedPortalCommission
+    const pkgCommissionDelta =
+      supplierSupportsCommission || pkgAppliedCommission > 0
+        ? configuredCommissionDeduction - pkgAppliedCommission
+        : commissionDeltaDeduction
+
     dedupedPackagesMap.set(
-      candidatePkg.vendorExternalRef,
+      cwbSanitized.pkg.vendorExternalRef,
       normalizePackageCommissionForSupplier(
-        candidatePkg,
-        commissionDeltaDeduction
+        cwbSanitized.pkg,
+        pkgCommissionDelta,
+        supplier.vendorAdapter
       )
     )
   }
 
   const dedupedTicketsMap = new Map<string, AlRamlahVendorSyncTicketV2>()
+  const ticketCommissionNormalizedByRef = new Map<string, number>()
   for (const rawTicket of payload.tickets as readonly unknown[]) {
     let candidateTicket: AlRamlahVendorSyncTicketV2 | null = null
     if (validateItemsWithZod) {
@@ -4646,7 +4932,35 @@ export async function ingestVendorSyncPayloadTx(
       continue
     }
 
-    dedupedTicketsMap.set(candidateTicket.vendorExternalRef, candidateTicket)
+    const configuredTicketCommission = resolveTicketCommissionDeductionPkr(
+      supplier,
+      candidateTicket.category,
+      payload.vendor
+    )
+    const appliedTicketCommission = resolveAppliedPortalTicketCommissionPkr(
+      candidateTicket,
+      payload,
+      configuredCommissionDeduction
+    )
+    const shouldTrackTicketCommission =
+      configuredTicketCommission > 0 || appliedTicketCommission > 0
+    const ticketCommissionDelta = shouldTrackTicketCommission
+      ? configuredTicketCommission - appliedTicketCommission
+      : 0
+    if (shouldTrackTicketCommission) {
+      ticketCommissionNormalizedByRef.set(
+        candidateTicket.vendorExternalRef,
+        configuredTicketCommission
+      )
+    }
+
+    dedupedTicketsMap.set(
+      candidateTicket.vendorExternalRef,
+      normalizeTicketCommissionForSupplier(
+        candidateTicket,
+        ticketCommissionDelta
+      )
+    )
   }
 
   const quarantinedItemsToPersist = Array.from(quarantinedItemsMap.values())
@@ -5267,7 +5581,8 @@ export async function ingestVendorSyncPayloadTx(
       pkg,
       storedCommissionNormalizedPkr,
       payload.portalMeta,
-      payload.pricingModel
+      payload.pricingModel,
+      supplier.vendorAdapter
     )
     const persistedStayLegs = buildPersistedStayLegs(pkg.stays)
     const persistedInFlightMeal =
@@ -5769,7 +6084,8 @@ export async function ingestVendorSyncPayloadTx(
               upstreamSource: pkg.upstreamSource ?? null,
               priceBasis: deriveVendorPriceBasis(
                 supplier.vendorAdapter,
-                pkg.upstreamSource
+                pkg.upstreamSource,
+                pkg.packageMode
               ),
               inFlightMealIncluded: persistedInFlightMeal,
               roomOccupancyRulesJson: persistedRoomOccupancyRules,
@@ -6115,7 +6431,8 @@ export async function ingestVendorSyncPayloadTx(
           upstreamSource: pkg.upstreamSource ?? null,
           priceBasis: deriveVendorPriceBasis(
             supplier.vendorAdapter,
-            pkg.upstreamSource
+            pkg.upstreamSource,
+            pkg.packageMode
           ),
           ...(hasExplicitGiftedInclusions
             ? { giftedInclusions: cleanGiftedInclusions }
@@ -6170,7 +6487,8 @@ export async function ingestVendorSyncPayloadTx(
         upstreamSource: pkg.upstreamSource ?? null,
         priceBasis: deriveVendorPriceBasis(
           supplier.vendorAdapter,
-          pkg.upstreamSource
+          pkg.upstreamSource,
+          pkg.packageMode
         ),
         netSharingPkr: sharingNet,
         netQuintPkr: quintNet,
@@ -6449,6 +6767,12 @@ export async function ingestVendorSyncPayloadTx(
     const ticketVisibilityMode = normalizePackageVisibilityMode(
       isResoldStandbyTkt
     )
+    const normalizedTicketPayload = buildNormalizedTicketPayloadForStorage(
+      ticket,
+      ticketCommissionNormalizedByRef.get(ticket.vendorExternalRef) ?? null,
+      payload.portalMeta,
+      payload.pricingModel
+    )
 
     if (existingSync?.status === "dismissed") {
       syncRowsToUpsert.push({
@@ -6457,7 +6781,7 @@ export async function ingestVendorSyncPayloadTx(
         vendorExternalRef: ticket.vendorExternalRef,
         flightGroupKey: null,
         upstreamSource: ticket.upstreamSource ?? null,
-        payloadJson: ticket as unknown as Record<string, unknown>,
+        payloadJson: normalizedTicketPayload,
         status: "dismissed",
         publishedPackageId: existingSync.publishedPackageId,
         publishedDepartureId: existingSync.publishedDepartureId,
@@ -6478,7 +6802,7 @@ export async function ingestVendorSyncPayloadTx(
         vendorExternalRef: ticket.vendorExternalRef,
         flightGroupKey: null,
         upstreamSource: ticket.upstreamSource ?? null,
-        payloadJson: ticket as unknown as Record<string, unknown>,
+        payloadJson: normalizedTicketPayload,
         status: keepPublishedTicketStatus ? "published" : "staged",
         publishedPackageId: existingSync?.publishedPackageId ?? null,
         publishedDepartureId: existingSync?.publishedDepartureId ?? null,
@@ -6721,7 +7045,7 @@ export async function ingestVendorSyncPayloadTx(
         vendorExternalRef: ticket.vendorExternalRef,
         flightGroupKey: null,
         upstreamSource: ticket.upstreamSource ?? null,
-        payloadJson: ticket as unknown as Record<string, unknown>,
+        payloadJson: normalizedTicketPayload,
         status: "published",
         publishedPackageId: existingSync?.publishedPackageId ?? null,
         publishedDepartureId: existingSync?.publishedDepartureId ?? null,
@@ -6820,7 +7144,7 @@ export async function ingestVendorSyncPayloadTx(
       vendorExternalRef: ticket.vendorExternalRef,
       flightGroupKey: null,
       upstreamSource: ticket.upstreamSource ?? null,
-      payloadJson: ticket as unknown as Record<string, unknown>,
+      payloadJson: normalizedTicketPayload,
       status: "published",
       publishedPackageId: null,
       publishedDepartureId: null,
@@ -7448,6 +7772,7 @@ export async function ingestVendorSyncPayloadTx(
     autoPublishPackages: effectiveAutoPublishPackages,
     autoPublishTickets: effectiveAutoPublishTickets,
     ...(quarantinedSamples.length > 0 ? { quarantinedSamples } : {}),
+    ...(ingestionWarnings.length > 0 ? { warnings: ingestionWarnings } : {}),
   }
 }
 
@@ -8344,7 +8669,8 @@ export async function autoPublishStagedSyncItemsTx(
         upstreamSource: pkg.upstreamSource ?? null,
         priceBasis: deriveVendorPriceBasis(
           supplier.vendorAdapter,
-          pkg.upstreamSource
+          pkg.upstreamSource,
+          pkg.packageMode
         ),
         netSharingPkr: sharingNet,
         netQuintPkr: quintNet,

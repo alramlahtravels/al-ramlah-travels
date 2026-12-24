@@ -5,7 +5,7 @@ set -euo pipefail
 # Al Ramlah Travels — Read-Only Linux Sync VM Health & Security Diagnostics
 # Spec 0073 | CONST-SYNC-01..03 | RB-14
 #
-# STRICTLY READ-ONLY: checks 7 loopback MCP health endpoints, 2 CDP endpoints
+# STRICTLY READ-ONLY: checks 8 loopback MCP health endpoints, 2 CDP endpoints
 # (upsky + tfctours ONLY), loopback socket binding, systemd --user unit states,
 # chrony NTP skew (< 5s for KPT TOTP), secret file permissions, disk/memory,
 # and canonical `npm run vendor:sync -- status` / `schedule:status`.
@@ -24,7 +24,7 @@ pass() { printf '  [PASS] %s\n' "$1"; }
 warn() { printf '  [WARN] %s\n' "$1"; WARNINGS=$((WARNINGS + 1)); }
 fail() { printf '  [FAIL] %s\n' "$1"; FAILURES=$((FAILURES + 1)); }
 
-echo "=== 1. Loopback MCP Coordinator Health Endpoints (127.0.0.1:8788-8794) ==="
+echo "=== 1. Loopback MCP Coordinator Health Endpoints (127.0.0.1:8788-8795) ==="
 # Format: vendor_dir|port|expected_health_name
 MCP_CHECKS=(
   "upsky|8788|upsky-mcp"
@@ -34,6 +34,7 @@ MCP_CHECKS=(
   "rahimia|8792|rahimia-mcp"
   "kpttravels|8793|kpttravels-mcp"
   "skypass|8794|skypass-mcp"
+  "travelnetwork|8795|travelnetwork-mcp"
 )
 
 for entry in "${MCP_CHECKS[@]}"; do
@@ -89,9 +90,9 @@ done
 echo ""
 echo "=== 3. Loopback-Only Socket Binding Verification (zero 0.0.0.0 / [::] exposure) ==="
 if command -v ss >/dev/null 2>&1; then
-  EXPOSED_PORTS="$(ss -ltnH | awk '$4 ~ /:(8788|8789|8790|8791|8792|8793|8794|9334|9336)$/ && $4 !~ /^(127\.0\.0\.1|\[::1\]):/ { print $4 }')"
+  EXPOSED_PORTS="$(ss -ltnH | awk '$4 ~ /:(8788|8789|8790|8791|8792|8793|8794|8795|9334|9336)$/ && $4 !~ /^(127\.0\.0\.1|\[::1\]):/ { print $4 }')"
   if [[ -z "${EXPOSED_PORTS}" ]]; then
-    pass "All listening MCP (:8788-:8794) and CDP (:9334, :9336) sockets are bound strictly to loopback"
+    pass "All listening MCP (:8788-:8795) and CDP (:9334, :9336) sockets are bound strictly to loopback"
   else
     fail "Non-loopback socket exposure detected: ${EXPOSED_PORTS}"
   fi
@@ -113,6 +114,7 @@ if command -v systemctl >/dev/null 2>&1; then
     "alramlah-mcp-rahimia.service"
     "alramlah-mcp-kpttravels.service"
     "alramlah-mcp-skypass.service"
+    "alramlah-mcp-travelnetwork.service"
     "alramlah-vendor-sync.timer"
     "alramlah-sync-backup.timer"
   )

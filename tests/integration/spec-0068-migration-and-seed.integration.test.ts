@@ -273,7 +273,7 @@ describe("Spec 0068 AC-1 Integration: Migration 0016 Introspection, 2x Idempoten
       )
       expect(fairmontRes.rows[0]?.distance_meters).toBe(0)
 
-      // All 7 MCP suppliers hydrated accurately
+      // All 8 MCP suppliers hydrated accurately (incl. Spec 0074 travelnetwork_mcp)
       const suppliersRes = await client!.query<{
         vendor_adapter: string
         supplier_tier: string
@@ -283,16 +283,29 @@ describe("Spec 0068 AC-1 Integration: Migration 0016 Introspection, 2x Idempoten
         requires_portal_2fa: boolean
         auto_publish_packages: boolean
         auto_publish_tickets: boolean
+        commission_deduction_pkr: number
+        ticket_umrah_commission_deduction_pkr: number
+        ticket_other_commission_deduction_pkr: number
       }>(
         `SELECT vendor_adapter, supplier_tier, priority_rank, seat_fulfillment_mode,
-                is_active, requires_portal_2fa, auto_publish_packages, auto_publish_tickets
+                is_active, requires_portal_2fa, auto_publish_packages, auto_publish_tickets,
+                commission_deduction_pkr, ticket_umrah_commission_deduction_pkr,
+                ticket_other_commission_deduction_pkr
            FROM suppliers
           WHERE vendor_adapter <> 'manual'`
       )
       const byAdapter = new Map(
         suppliersRes.rows.map((r) => [r.vendor_adapter, r])
       )
-      expect(byAdapter.size).toBe(7)
+      expect(byAdapter.size).toBe(8)
+      expect(byAdapter.get("travelnetwork_mcp")).toMatchObject({
+        supplier_tier: "direct",
+        priority_rank: 12,
+        is_active: false,
+        commission_deduction_pkr: 30_000,
+        ticket_umrah_commission_deduction_pkr: 3_000,
+        ticket_other_commission_deduction_pkr: 2_000,
+      })
       expect(byAdapter.get("saer_mcp")).toMatchObject({
         supplier_tier: "consolidator",
         priority_rank: 35,

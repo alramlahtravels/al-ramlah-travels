@@ -185,6 +185,10 @@ export default async function AdminStudioPage({
             ticketMarkupMode: schema.suppliers.ticketMarkupMode,
             ticketMarkupValue: schema.suppliers.ticketMarkupValue,
             commissionDeductionPkr: schema.suppliers.commissionDeductionPkr,
+            ticketUmrahCommissionDeductionPkr:
+              schema.suppliers.ticketUmrahCommissionDeductionPkr,
+            ticketOtherCommissionDeductionPkr:
+              schema.suppliers.ticketOtherCommissionDeductionPkr,
             autoUpdatePublishedOnSync:
               schema.suppliers.autoUpdatePublishedOnSync,
             autoPublishNewItems: schema.suppliers.autoPublishNewItems,
@@ -402,6 +406,10 @@ export default async function AdminStudioPage({
         ticketMarkupMode: sup.ticketMarkupMode,
         ticketMarkupValue: sup.ticketMarkupValue,
         commissionDeductionPkr: sup.commissionDeductionPkr,
+        ticketUmrahCommissionDeductionPkr:
+          sup.ticketUmrahCommissionDeductionPkr,
+        ticketOtherCommissionDeductionPkr:
+          sup.ticketOtherCommissionDeductionPkr,
         autoUpdatePublishedOnSync: sup.autoUpdatePublishedOnSync,
         autoPublishNewItems: sup.autoPublishNewItems,
         autoPublishPackages: sup.autoPublishPackages,

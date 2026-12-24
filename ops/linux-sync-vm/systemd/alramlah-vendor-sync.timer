@@ -3,7 +3,7 @@ Description=Al Ramlah Travels vendor drip sync timer (PKT 09:00-23:00 enforced i
 
 [Timer]
 OnBootSec=2min
-OnUnitActiveSec=45min
+OnUnitActiveSec=60min
 Persistent=true
 Unit=alramlah-vendor-sync.service
 

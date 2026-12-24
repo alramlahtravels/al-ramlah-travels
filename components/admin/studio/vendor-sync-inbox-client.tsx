@@ -105,7 +105,9 @@ import type {
 import {
   VENDOR_BY_ADAPTER,
   VENDOR_REGISTRY,
+  getSupplierCommissionScope,
   supportsSupplierCommission,
+  supportsSupplierTicketCommission,
 } from "@/lib/domain/vendor-registry"
 import type { AlRamlahVendorSyncHotelOptionV2 } from "@/lib/validations/vendor-sync"
 import { cn } from "@/lib/utils"
@@ -149,6 +151,8 @@ export interface SupplierStudioSummary {
   ticketMarkupValue: number
   commissionDeductionPkr?: number
   upskyCommissionDeductionPkr?: number
+  ticketUmrahCommissionDeductionPkr?: number
+  ticketOtherCommissionDeductionPkr?: number
   autoUpdatePublishedOnSync: boolean
   autoPublishNewItems?: boolean
   autoPublishPackages?: boolean
@@ -186,6 +190,8 @@ interface SupplierDraftState {
   ticketMarkupMode: MarkupModeValue
   ticketMarkupValue: number
   commissionDeductionPkr: number
+  ticketUmrahCommissionDeductionPkr: number
+  ticketOtherCommissionDeductionPkr: number
   overwriteCustomMarkups: boolean
 }
 
@@ -1621,6 +1627,7 @@ const ADAPTER_BADGE_LABELS: Record<
   rahimia_mcp: VENDOR_BY_ADAPTER.rahimia_mcp.shortLabel,
   skypass_mcp: VENDOR_BY_ADAPTER.skypass_mcp.shortLabel,
   kpt_mcp: VENDOR_BY_ADAPTER.kpt_mcp.shortLabel,
+  travelnetwork_mcp: VENDOR_BY_ADAPTER.travelnetwork_mcp.shortLabel,
   manual: "Manual Feed",
 }
 
@@ -1674,6 +1681,12 @@ function formatUpstreamSourceBadge(
   }
   if (/^kpt$|kpttravels/i.test(clean) && vendorAdapter !== "kpt_mcp") {
     return "Resold via KPT Travels"
+  }
+  if (
+    /travel[-_\s]?network|portal_6a64a79de34569f29b78f454/i.test(clean) &&
+    vendorAdapter !== "travelnetwork_mcp"
+  ) {
+    return "Resold via Travel Network"
   }
   return `Source: ${clean}`
 }
@@ -1858,8 +1871,20 @@ function SupplierMarkupCard({
     supplier.commissionDeductionPkr ??
     supplier.upskyCommissionDeductionPkr ??
     0
+  const resolvedInitialTicketUmrahCommission =
+    supplier.ticketUmrahCommissionDeductionPkr ?? 0
+  const resolvedInitialTicketOtherCommission =
+    supplier.ticketOtherCommissionDeductionPkr ?? 0
   const [commissionDeductionPkr, setCommissionDeductionPkr] =
     React.useState<number>(resolvedInitialCommission)
+  const [
+    ticketUmrahCommissionDeductionPkr,
+    setTicketUmrahCommissionDeductionPkr,
+  ] = React.useState<number>(resolvedInitialTicketUmrahCommission)
+  const [
+    ticketOtherCommissionDeductionPkr,
+    setTicketOtherCommissionDeductionPkr,
+  ] = React.useState<number>(resolvedInitialTicketOtherCommission)
   const [overwriteCustomMarkups, setOverwriteCustomMarkups] =
     React.useState(false)
   const [isActive, setIsActive] = React.useState(supplier.isActive !== false)
@@ -1895,6 +1920,8 @@ function SupplierMarkupCard({
     setTicketMarkupMode(supplier.ticketMarkupMode)
     setTicketMarkupValue(supplier.ticketMarkupValue)
     setCommissionDeductionPkr(resolvedInitialCommission)
+    setTicketUmrahCommissionDeductionPkr(resolvedInitialTicketUmrahCommission)
+    setTicketOtherCommissionDeductionPkr(resolvedInitialTicketOtherCommission)
     setIsActive(supplier.isActive !== false)
     setAutoUpdatePublishedOnSync(supplier.autoUpdatePublishedOnSync !== false)
     setAutoPublishPackages(initialAutoPublishPackages)
@@ -2019,6 +2046,10 @@ function SupplierMarkupCard({
   const supportsCommissionDeduction = supportsSupplierCommission(
     supplier.vendorAdapter
   )
+  const commissionScope = getSupplierCommissionScope(supplier.vendorAdapter)
+  const supportsTicketCommission = supportsSupplierTicketCommission(
+    supplier.vendorAdapter
+  )
   const registryEntry =
     supplier.vendorAdapter !== "manual"
       ? VENDOR_BY_ADAPTER[supplier.vendorAdapter]
@@ -2074,6 +2105,8 @@ function SupplierMarkupCard({
       ticketMarkupMode,
       ticketMarkupValue,
       commissionDeductionPkr,
+      ticketUmrahCommissionDeductionPkr,
+      ticketOtherCommissionDeductionPkr,
       overwriteCustomMarkups,
     })
   }
@@ -2428,19 +2461,22 @@ function SupplierMarkupCard({
           </div>
         </div>
 
-        {/* Commission Deduction (registry-gated adapters) */}
+        {/* Package Commission Deduction (all 6 commission-capable adapters) */}
         {supportsCommissionDeduction && (
           <div className="flex flex-col gap-1 rounded-lg border border-gold-border/70 bg-accent/25 p-3">
             <Label
               htmlFor={`commission-ded-${supplier.id}`}
               className="text-xs font-semibold text-gold-text"
             >
-              {`${commissionAdapterLabel} Commission Deduction (PKR)`}
+              {commissionScope === "upsky_commission_tab_only"
+                ? `${commissionAdapterLabel} Package Commission Deduction (PKR · comtype=1 only)`
+                : `${commissionAdapterLabel} Package Commission Deduction (PKR)`}
             </Label>
             <Input
               id={`commission-ded-${supplier.id}`}
               type="number"
               min={0}
+              max={500000}
               value={commissionDeductionPkr}
               onChange={(e) =>
                 setCommissionDeductionPkr(
@@ -2451,7 +2487,63 @@ function SupplierMarkupCard({
               required
             />
             <span className="text-[11px] text-muted-foreground">
-              {`Stripped from ${commissionAdapterLabel} portal rate to isolate wholesale net cost.`}
+              {commissionScope === "upsky_commission_tab_only"
+                ? `Deducted strictly from ${commissionAdapterLabel} comtype=1 (Commission tab) bed tiers; comtype=0, CWB & infant stay 0.`
+                : `Deducted from ${commissionAdapterLabel} complete-package bed tiers to isolate net cost (0 on land-only, CWB & infant).`}
+            </span>
+          </div>
+        )}
+
+        {/* Per-Category Ticket Commission Deduction (registry-gated ticket-commission adapters) */}
+        {supportsTicketCommission && (
+          <div className="grid grid-cols-2 gap-2.5 rounded-lg border border-gold-border/70 bg-accent/25 p-3">
+            <div className="flex flex-col gap-1">
+              <Label
+                htmlFor={`tkt-umrah-comm-${supplier.id}`}
+                className="text-xs font-semibold text-gold-text"
+              >
+                Umrah Ticket Commission (PKR)
+              </Label>
+              <Input
+                id={`tkt-umrah-comm-${supplier.id}`}
+                type="number"
+                min={0}
+                max={500000}
+                value={ticketUmrahCommissionDeductionPkr}
+                onChange={(e) =>
+                  setTicketUmrahCommissionDeductionPkr(
+                    Math.max(0, Number.parseInt(e.target.value, 10) || 0)
+                  )
+                }
+                className="h-9 bg-card font-mono text-xs font-bold tabular-nums"
+                required
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label
+                htmlFor={`tkt-other-comm-${supplier.id}`}
+                className="text-xs font-semibold text-gold-text"
+              >
+                Other Ticket Commission (PKR)
+              </Label>
+              <Input
+                id={`tkt-other-comm-${supplier.id}`}
+                type="number"
+                min={0}
+                max={500000}
+                value={ticketOtherCommissionDeductionPkr}
+                onChange={(e) =>
+                  setTicketOtherCommissionDeductionPkr(
+                    Math.max(0, Number.parseInt(e.target.value, 10) || 0)
+                  )
+                }
+                className="h-9 bg-card font-mono text-xs font-bold tabular-nums"
+                required
+              />
+            </div>
+            <span className="col-span-2 text-[11px] text-muted-foreground">
+              Deducted from group ticket adult/child net fares by category
+              (Umrah vs KSA/UAE/Gulf/UK; 0 on infant).
             </span>
           </div>
         )}
@@ -3134,6 +3226,9 @@ export function VendorSyncInboxClient({
       const supportsCommissionDeduction = supportsSupplierCommission(
         supplier.vendorAdapter
       )
+      const supportsTicketCommission = supportsSupplierTicketCommission(
+        supplier.vendorAdapter
+      )
 
       const res = await updateSupplierMarkupAndRecalculateAction({
         supplierId: supplier.id,
@@ -3144,6 +3239,14 @@ export function VendorSyncInboxClient({
         overwriteCustomMarkups: draft.overwriteCustomMarkups,
         ...(supportsCommissionDeduction
           ? { commissionDeductionPkr: draft.commissionDeductionPkr }
+          : {}),
+        ...(supportsTicketCommission
+          ? {
+              ticketUmrahCommissionDeductionPkr:
+                draft.ticketUmrahCommissionDeductionPkr,
+              ticketOtherCommissionDeductionPkr:
+                draft.ticketOtherCommissionDeductionPkr,
+            }
           : {}),
       })
 
@@ -3309,7 +3412,7 @@ export function VendorSyncInboxClient({
         />
       )}
 
-      {/* Supplier Cards Grid (balanced 7-vendor layout, active & paused) */}
+      {/* Supplier Cards Grid (registry-driven 8-vendor layout, active & paused) */}
       {localSuppliers.length === 0 ? (
         <Empty className="border border-dashed border-border bg-card p-10">
           <EmptyHeader>

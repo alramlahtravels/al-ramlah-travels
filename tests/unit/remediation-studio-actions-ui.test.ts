@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { PgDialect } from "drizzle-orm/pg-core"
 import type { SQL } from "drizzle-orm"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { getVendorSqlPrefixPattern } from "@/lib/domain/vendor-registry"
 import type {
   AlRamlahVendorSyncPackageV2,
   AlRamlahVendorSyncTicketV2,
@@ -1465,9 +1466,8 @@ describe("Remediation Suite — Studio Actions, Queries & UI (E-013, E-021, E-02
           entry.table === "group_tickets" &&
           entry.sql.includes("REGEXP_REPLACE")
       )
-      expect(staffSearchSql?.sql).toContain(
-        "^(sar|upk|tfc|jnh|saer|upsky|jinnah|rhm|rahimia|fup|up|ug|upv|sky|skypass|kpt|kpttravels)-"
-      )
+      expect(staffSearchSql?.sql).toContain(getVendorSqlPrefixPattern())
+      expect(staffSearchSql?.sql).toContain("|tvn|travelnetwork|tn")
 
       mockState.authMode = "super_admin"
       const adminRes = await loadStudioTicketsPage({

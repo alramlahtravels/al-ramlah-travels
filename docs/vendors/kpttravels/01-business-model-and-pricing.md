@@ -144,11 +144,18 @@ let infantPrice      = parseFloat(inf_visa_selling) + parseFloat(gr_selling); //
 
 ---
 
-## 4. Commission, Markup & Pricing Basis (`commissionDeductionPkr = 0`)
+## 4. Commission, Markup & Pricing Basis (Portal API vs Owner-Verified Offline Settlement)
 
-- **No Commission Tab Split**: Unlike UpSky (`comtype=0` Net vs `comtype=1` Gross Commission tabs), KPT's `/package2/index.php` has **no `comtype` split**, **no hidden commission slab**, and **no `agency_commission` field**.
-- **No Client-Side Markup Editor**: Unlike UpSky's `poster.php` and SAER's `/api/agencies/me/markup`, KPT's `/package2/index.php` `html2canvas` poster generator renders the portal's displayed prices verbatim with **zero markup controls**.
-- **Al Ramlah Ingestion Rule**: Treat all KPT Ticket-Only, Ticket+Visa, and Full Package prices as **`priceBasis: "b2b_net"`** with **`commissionDeductionPkr = 0`**. (For bundled Full Packages, be aware that KPT's internal `s_price` already carries `+PKR 30k–35k` above airline buy, making KPT far more competitive on **Ticket-Only** and **direct `MUX-MED-MUX` PIA / infant packages** than on standard high-markup `MUX-JED` full packages.)
+- **No Commission Tab Split (Portal API Truth)**: Unlike UpSky (`comtype=0` Net vs `comtype=1` Gross Commission tabs), KPT's `/package2/index.php` has **no `comtype` split**, **no hidden commission slab**, and **no `agency_commission` field** in the portal HTML/DOM.
+- **No Client-Side Markup Editor (Portal API Truth)**: Unlike UpSky's `poster.php` and SAER's `/api/agencies/me/markup`, KPT's `/package2/index.php` `html2canvas` poster generator renders the portal's displayed prices verbatim with **zero markup controls**.
+
+> [!IMPORTANT]
+> **Owner-Verified Offline Commercial Commission Policy (`2026-12-24`)**:
+> While KPT's portal API/DOM exposes **`0` commission fields** (no `comtype` split, no `agency_commission` field), the agency owner has explicitly verified KPT's offline commercial settlement structure (commission is **INCLUDED** in KPT's displayed package gross price and **DEDUCTED** to compute Al Ramlah's true B2B net payable cost):
+> - **Complete Umrah Packages (`/package2/index.php` Full Packages)**: **`25,000 PKR` fixed commission deducted** (`commissionDeductionPkr = 25000`, `priceBasis: "gross_commissionable"`, `trueNet = portalPrice - 25,000`).
+> - **Group Tickets / Ticket-Only (`confirm-ticket-only.php`, `/all-departure.php`)**: **Variable commission confirmed at purchase** → **`0` fixed automated deduction** (`commissionDeductionPkr = 0`, `priceBasis: "b2b_net"` / manual confirmation at purchase).
+> - **Mathematical Reconciliation with Section 2.2 Forensic Proof**: This commercial policy directly explains the Dual-Margin Split proven in Section 2.2! KPT's bundled `s_price` embeds **`+PKR 30,000–35,000`** above wholesale airline buy specifically to fund this **`PKR 25,000`** offline sub-agent commission (leaving KPT `+PKR 5,000–10,000` retained airfare margin plus visa/hotel spread, or `+PKR 6,500–13,000` net across the full package — matching UpSky `comtype=0`'s `+PKR 7,070–14,102` net spread). By contrast, Ticket-Only carries only **`+PKR 3,000–7,000`** over wholesale buy and therefore cannot carry a flat `25,000 PKR` deduction.
+> - **Al Ramlah Ingestion Rule**: Apply **`commissionDeductionPkr = 25000`** (`trueNet = portalPrice - 25,000`) to all KPT complete Umrah packages and **`commissionDeductionPkr = 0`** to KPT Ticket-Only / group tickets.
 
 ---
 

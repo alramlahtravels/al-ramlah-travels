@@ -33,6 +33,124 @@ export {
   type VendorSyncRunWarningsJson,
 }
 export const MAX_QUARANTINE_REASON_LEN = 300
+export const MAX_VALID_CWB_PKR = 500_000
+
+export function isCorruptChildWithoutBedPkr(
+  childWithoutBed: number | null | undefined,
+  sharingPkr?: number | null
+): boolean {
+  if (
+    typeof childWithoutBed !== "number" ||
+    !Number.isFinite(childWithoutBed) ||
+    childWithoutBed <= 0
+  ) {
+    return false
+  }
+  if (childWithoutBed > MAX_VALID_CWB_PKR) {
+    return true
+  }
+  if (
+    typeof sharingPkr === "number" &&
+    Number.isFinite(sharingPkr) &&
+    sharingPkr > 0 &&
+    childWithoutBed > sharingPkr
+  ) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Corrupt CWB Anomaly Guard (`Spec 0074`, `Q2` / `TN2-GAP-02`):
+ * Coerces impossible `childWithoutBed` rates (`> 500,000 PKR` or `> sharing`) to `null`
+ * across top-level `trueNetPkr` and every `hotelOptions[]` entry while emitting
+ * structured warnings — preserving valid adult bed tiers instead of quarantining
+ * the entire flight group.
+ */
+export function sanitizePackageCorruptCwb(
+  pkg: AlRamlahVendorSyncPackageV2
+): {
+  pkg: AlRamlahVendorSyncPackageV2
+  warnings: string[]
+  coercedCount: number
+} {
+  const warnings: string[] = []
+  let coercedCount = 0
+
+  let nextTrueNet = pkg.trueNetPkr
+  if (
+    isCorruptChildWithoutBedPkr(
+      pkg.trueNetPkr.childWithoutBed,
+      pkg.trueNetPkr.sharing
+    )
+  ) {
+    const rawCwb = Math.round(pkg.trueNetPkr.childWithoutBed!)
+    const sharingCtx =
+      typeof pkg.trueNetPkr.sharing === "number" && pkg.trueNetPkr.sharing > 0
+        ? ` (sharing=${Math.round(pkg.trueNetPkr.sharing)} PKR)`
+        : ""
+    warnings.push(
+      `Corrupt childWithoutBed (${rawCwb} PKR${sharingCtx}) coerced to null on ${pkg.vendorExternalRef}.`
+    )
+    nextTrueNet = {
+      ...pkg.trueNetPkr,
+      childWithoutBed: null,
+    }
+    coercedCount += 1
+  }
+
+  let nextHotelOptions = pkg.hotelOptions
+  if (Array.isArray(pkg.hotelOptions) && pkg.hotelOptions.length > 0) {
+    let anyOptionCoerced = false
+    const mappedOptions = pkg.hotelOptions.map((opt) => {
+      if (
+        isCorruptChildWithoutBedPkr(
+          opt.trueNetPkr.childWithoutBed,
+          opt.trueNetPkr.sharing
+        )
+      ) {
+        anyOptionCoerced = true
+        coercedCount += 1
+        const rawCwb = Math.round(opt.trueNetPkr.childWithoutBed!)
+        const sharingCtx =
+          typeof opt.trueNetPkr.sharing === "number" &&
+          opt.trueNetPkr.sharing > 0
+            ? ` (sharing=${Math.round(opt.trueNetPkr.sharing)} PKR)`
+            : ""
+        warnings.push(
+          `Corrupt childWithoutBed (${rawCwb} PKR${sharingCtx}) coerced to null on ${pkg.vendorExternalRef} option ${opt.optionRef}.`
+        )
+        return {
+          ...opt,
+          trueNetPkr: {
+            ...opt.trueNetPkr,
+            childWithoutBed: null,
+          },
+        }
+      }
+      return opt
+    })
+    if (anyOptionCoerced) {
+      nextHotelOptions = mappedOptions
+    }
+  }
+
+  if (coercedCount === 0) {
+    return { pkg, warnings, coercedCount: 0 }
+  }
+
+  return {
+    pkg: {
+      ...pkg,
+      trueNetPkr: nextTrueNet,
+      ...(nextHotelOptions !== undefined
+        ? { hotelOptions: nextHotelOptions }
+        : {}),
+    },
+    warnings,
+    coercedCount,
+  }
+}
 
 export const VENDOR_SYNC_SCHEMA_VERSIONS = [
   "al-ramlah-vendor-sync/v2",
@@ -409,6 +527,18 @@ export const alRamlahVendorSyncPricingModelV2_1Schema = z.object({
   priceBasis: z.enum(["b2b_net", "commission_gross", "public_retail"]),
   supportsCommissionDeduction: z.boolean().optional().default(false),
   commissionAppliedPkr: z.number().finite().min(0).max(500_000).optional().default(0),
+  ticketUmrahCommissionAppliedPkr: z
+    .number()
+    .finite()
+    .min(0)
+    .max(500_000)
+    .optional(),
+  ticketOtherCommissionAppliedPkr: z
+    .number()
+    .finite()
+    .min(0)
+    .max(500_000)
+    .optional(),
   portalMarkupDetectedPkr: z.number().finite().nullable().optional().default(null),
   portalMarkupStrippedPkr: z.number().finite().nullable().optional().default(null),
   preDeductedDiscountPkr: z.number().finite().nullable().optional().default(null),
@@ -646,6 +776,7 @@ export const alRamlahVendorSyncPackageV2Schema = z
     includesVisa: z.boolean(),
     includesTransport: z.boolean(),
     includesZiyarat: z.boolean(),
+    commissionAppliedPkr: z.number().finite().min(0).max(500_000).optional(),
     giftedInclusions: z
       .array(z.string().trim().min(1).max(160))
       .max(20)
@@ -732,6 +863,7 @@ export const alRamlahVendorSyncTicketV2Schema = z
     allowsChildren: z.boolean().optional(),
     allowsInfants: z.boolean().optional(),
     infantPolicy: z.enum(["priced", "on_call", "not_allowed"]).optional(),
+    commissionAppliedPkr: z.number().finite().min(0).max(500_000).optional(),
     trueNetPkr: z.object({
       adult: z.number().finite().positive().max(500_000_000),
       child: nullableNonNegativeNetPkrSchema,
@@ -883,6 +1015,25 @@ export const alRamlahVendorSyncPortalMetaV2Schema = z.object({
   portalMarkupDetectedPkr: z.number().finite().optional(),
   commissionAppliedPkr: z.number().finite().min(0).max(500_000).optional(),
   upskyCommissionAppliedPkr: z.number().finite().optional(),
+  ticketCommissionAppliedPkr: z.number().finite().min(0).max(500_000).optional(),
+  ticketUmrahCommissionAppliedPkr: z
+    .number()
+    .finite()
+    .min(0)
+    .max(500_000)
+    .optional(),
+  ticketOtherCommissionAppliedPkr: z
+    .number()
+    .finite()
+    .min(0)
+    .max(500_000)
+    .optional(),
+  ticketCommissionNormalizedPkr: z
+    .number()
+    .finite()
+    .min(0)
+    .max(500_000)
+    .optional(),
   priceBasis: z
     .enum(["b2b_net", "commission_gross", "public_retail"])
     .optional(),

@@ -1,0 +1,33 @@
+[Unit]
+Description=Al Ramlah Travels Travel Network & Tours MCP Coordinator (127.0.0.1:8795, Pure HTTP)
+After=network-online.target
+PartOf=alramlah-mcp-coordinators.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/alramlah/travelnetwork-mcp
+Environment=NODE_ENV=production
+Environment=TRAVELNETWORK_MCP_PORT=8795
+Environment=TRAVELNETWORK_MCP_HOME=/var/lib/alramlah/mcp/travelnetwork
+Environment=TRAVELNETWORK_MCP_ENV_FILE=/etc/alramlah/env/mcp-travelnetwork.env
+EnvironmentFile=/etc/alramlah/env/mcp-travelnetwork.env
+Environment=TRAVELNETWORK_MCP_HOST=127.0.0.1
+# Canonical non-symlinked entrypoint for pure-HTTP 2-GET Laravel session coordinator.
+ExecStart=/usr/bin/node /opt/alramlah/travelnetwork-mcp/dist/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+UMask=0077
+MemoryHigh=192M
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=64
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=alramlah-mcp-travelnetwork
+
+[Install]
+WantedBy=alramlah-mcp-coordinators.target

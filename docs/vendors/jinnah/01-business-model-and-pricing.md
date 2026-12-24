@@ -27,7 +27,7 @@ Forensic inspection of every page, form, and JS bundle confirms that `jinnahtrav
     - `agency.note` (max 120 chars, *"Extra line, e.g. address or licence"*)
     - `hideCodes: boolean` (*"Hide group codes"* — strips `UG-*`/`UP-*` references so sub-agents' end clients cannot search Jinnah directly!)
   - Output modes: Single/combined PNG poster (1–12 departures) OR bulk **Poster Book** (up to 40 departures, one per page, exported as ZIP of PNGs or single PDF).
-  - Commercial implication: Partner agencies market Jinnah's **published retail PKR rates** under their own branding and settle B2B sub-agent commission offline via phone/WhatsApp with Jinnah's Sargodha/Lahore desks.
+  - Commercial implication: Partner agencies market Jinnah's **published retail PKR rates** under their own branding and settle B2B sub-agent commission offline via phone/WhatsApp with Jinnah's Sargodha/Lahore desks — verified by the agency owner (`2026-12-24`) at **`20,000 PKR`** deducted per passenger on all Umrah packages (`trueNet = portalPrice - 20,000`; see Section 2 below).
 
 ---
 
@@ -40,6 +40,13 @@ Forensic inspection of every page, form, and JS bundle confirms that `jinnahtrav
 | **Psychological Rounding Pattern** | **100% of all `13,772` adult room prices (`3,443 × 4` across `sharing`, `quad`, `triple`, `double`) end in `99` PKR** (e.g., `225,099`, `226,099`, `231,499`, `240,599`, `258,699`, `439,899`). By contrast, `childNoBed` and `infant` are clean round thousands (`180,000`, `200,000`, `205,000`, `210,000`, `75,000`, `78,000`). **Pass-2 Upstream Proof**: Comparing `fullumrahpackage.com/api/packages` against `api.jinnahtravel.com/api/v1/packages` proves the `.99` rounding (`round100 - 1`) is applied **upstream inside FUP's Arch Tech eTravel CRM**, and Jinnah passes every tier price through at **`0 PKR` delta**! |
 | **Live Price Span (2026-12-21)** | Minimum adult Sharing: **PKR 225,099** (`UP-120700`, `PA` KHI 20N); Maximum adult Sharing: **PKR 439,899** (per `/api/v1/filters`); Double tiers reach **PKR 466,599+** (`UP-116217` Mather Al Jiwar + Abraj Tabah Silver). |
 | **Promo / Discount Fields** | Every tier object carries `{ price: number | null, was: number | null, discountLabel: string | null }`. UI renders strikethrough `was` price + `offer` badge + `?offers=true` filter. On capture date `2026-12-21`, `offers: 0` and `featured: 0` across all 3,515 packages (`was: null`, `discountLabel: null`). |
+
+> [!IMPORTANT]
+> **Owner-Verified Offline Commercial Commission Policy (`2026-12-24`)**:
+> Forensic inspection proved that `api.jinnahtravel.com` exposes **no B2B login or net-rate API** and publishes **public B2C `.99` retail prices at `0 PKR` delta vs upstream `fullumrahpackage.com`** (`offers: 0`, `was: null`, `discountLabel: null`). The agency owner has explicitly verified the offline B2B settlement commission structure (commission is **INCLUDED** in Jinnah's displayed retail API price and **DEDUCTED** offline to compute Al Ramlah's true B2B net payable cost):
+> - **All Umrah Packages (`/api/v1/packages`, `/api/v1/groups`)**: **`20,000 PKR` fixed commission deducted** (`commissionDeductionPkr = 20000`, `priceBasis: "gross_commissionable"`, `trueNet = portalPrice - 20,000`).
+> - **Reconciliation with Forensic Findings**: Directly reconciles Jinnah's public `.99` B2C retail API passthrough (`0 PKR` delta vs `fullumrahpackage.com`) and white-label `/posters` model — partner agencies sell off the published gross retail rate and receive **`PKR 20,000`** offline commission upon settlement with Jinnah's Sargodha/Lahore desks.
+> - **Al Ramlah Ingestion Rule**: Apply **`commissionDeductionPkr = 20000`** (`trueNet = portalPrice - 20,000`) to all Jinnah Umrah packages.
 
 ---
 

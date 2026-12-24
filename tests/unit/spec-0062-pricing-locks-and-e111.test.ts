@@ -35,6 +35,8 @@ function createUpskySupplier(overrides?: Partial<typeof schema.suppliers.$inferS
     ticketMarkupMode: "fixed_pkr" as const,
     ticketMarkupValue: 4_000,
     commissionDeductionPkr: 22_000,
+    ticketUmrahCommissionDeductionPkr: 0,
+    ticketOtherCommissionDeductionPkr: 0,
     autoUpdatePublishedOnSync: true,
     contactPerson: null,
     whatsappNumber: null,
@@ -61,7 +63,10 @@ describe("Spec 0062 (AC-2, AC-3): Commission-Safe Pricing Cascade, Retail/Hotel 
     )
     expect(deriveVendorPriceBasis("upsky_mcp", "ecrm")).toBe("b2b_net")
     expect(deriveVendorPriceBasis("upsky_mcp", null)).toBe("b2b_net")
-    expect(deriveVendorPriceBasis("tfc_mcp", "upsky")).toBe("b2b_net")
+    expect(deriveVendorPriceBasis("tfc_mcp", "upsky")).toBe("commission_gross")
+    expect(deriveVendorPriceBasis("tfc_mcp", "upsky", "land_only")).toBe(
+      "b2b_net"
+    )
     expect(deriveVendorPriceBasis("jinnah_mcp", null)).toBe("public_retail")
     expect(deriveVendorPriceBasis("jinnah_mcp", "commission")).toBe(
       "commission_gross"

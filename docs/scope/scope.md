@@ -112,6 +112,7 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 96  | Spec 0071 · SkyPass Travel & Tours dual engine onboarding (direct Group Tickets cutover and grouped staged Umrah packages feed)                                                             | Slice 92   | done |
 | 97  | Spec 0072 · KPT Travels Multan direct originator onboarding, dual TOTP authentication, Ticket Only and Umrah packages, and live SAR hotel and transport rates                               | Slice 93   | done |
 | 98  | Spec 0073 · Linux Cloud Sync VM deployment for automated 24/7 static IP multi vendor syncing                                                                                                | Slice 94   | done    |
+| 99  | Spec 0074 · Travel Network direct MCP (`:8795`) and 8 vendor gross to net commission engine upgrade                                                                                         | Slice 95   | done        |
 
 ## Foundations
 
@@ -1602,14 +1603,30 @@ spec [0073](docs/specs/0073-linux-cloud-sync-vm-deployment.md) · code in `ops/l
 - [x] Verify it: `/check verify linux cloud sync vm deployment` (`cdd:check` `9/9`, `typecheck`, `lint`, `bash -n`, link & secret audits)
 - [x] Test it: `/test linux cloud sync vm deployment` ([spec-0073-linux-sync-vm.test.ts](tests/unit/spec-0073-linux-sync-vm.test.ts) — `7/7` manifest, port, loopback, 2-vendor CDP, zero-secret & hygiene assertions passing)
 
+## Slice 95: Travel Network direct MCP (`:8795`) and 8 vendor gross to net commission engine upgrade
+
+### 99. Slice 95 · Spec 0074 · Travel Network direct MCP (`:8795`) and 8 vendor gross to net commission engine upgrade · done · Beta
+
+Build and onboard a dedicated pure Node 22 HTTP integration for Travel Network and Tours (`travelnetwork_mcp` on `127.0.0.1:8795`, zero 2FA, strictly 2 JSON GET requests per cycle, stripping `pnr` and `purchase_price` at the parser boundary, preserving all 17 package exclusive groups, normalizing `OR SIMILER` hotels and sector typos, enforcing the corrupt CWB anomaly guard, and monitoring `discountCanary` `30,000 PKR` and `76` ROE), map SAER Portal 1 (`portal_6a64a79de34569f29b78f454`) to `travelnetwork` for automatic `E-111` group ticket standby cutover, and upgrade the shared `web/` commission engine via Drizzle Migration `0017`, 8 vendor `VENDOR_REGISTRY` (`commissionScope` plus uniform `+20,000` Umrah and `+4,000` ticket default markups), idempotent package and per category ticket commission math across `vendor-sync.ts`, `flight-matrix-engine.ts`, and `inquiry-snapshot.ts`, 8 vendor runner wiring, Admin Studio and Catalog commission controls with strict `T-061` staff redaction, and `8/8` multi harness MCP and Linux VM manifest parity.
+**Done when:** `C:\dev\travelnetwork-mcp` and `C:\dev\saer-mcp` build and pass offline tests, Migration `0017` and `2x db:seed` succeed against `.env.audit`, the 2 GET live dry run on `travelnetwork-mcp` verifies zero `pnr`/`purchase_price` leaks and `groupId 10919` CWB coercion, and all local `web/` `typecheck`, `lint`, `ui:lint`, Vitest, `build`, and `cdd:check` (`9/9`, `8/8` vendor MCP parity) gates pass cleanly while stopping strictly before production DB migration or Vercel deployment.
+spec [0074](docs/specs/0074-travelnetwork-direct-mcp-and-multi-vendor-commission-upgrade.md) · code in `C:\dev\travelnetwork-mcp`, `C:\dev\saer-mcp`, `db/schema/suppliers.ts`, `drizzle/0017_*`, `db/seed.ts`, `lib/domain/`, `lib/umrah/`, `lib/validations/`, `lib/vendor-sync-runner/`, `app/api/admin/vendor-sync/`, `app/actions/`, `app/admin/(dashboard)/`, `components/admin/`, `ops/linux-sync-vm/`, `scripts/verify-cdd.mjs`, `.mcp.json`, `web/.mcp.json`, `.gemini/settings.json`, `.agents/plugins/al-ramlah-workspace/mcp_config*.json`, `tests/`
+
+- [x] Design it (spec): `/architect travelnetwork direct mcp and multi vendor commission upgrade` ([0074](docs/specs/0074-travelnetwork-direct-mcp-and-multi-vendor-commission-upgrade.md))
+- [x] Build it: `/develop travelnetwork direct mcp and multi vendor commission upgrade`
+  - [x] Milestone 1 (`Wave 1` — `C:\dev\travelnetwork-mcp` `:8795` & `C:\dev\saer-mcp`): Pure Node 22 2-GET HTTP MCP `v2.1` server & coordinator (`x-travelnetwork-token`, zero 2FA, cookie pinning, Cloudflare `0`-retry cooldown, `pnr`/`purchase_price` strip, `17` exclusive groups, `OR SIMILER` & sector normalization, CWB anomaly guard, `discountCanary`) + `saer-mcp` `portal_6a64a79de34569f29b78f454 -> "travelnetwork"` provenance mapping
+  - [x] Milestone 2 (`Wave 2` — Migration `0017` & 8-Vendor Commission Engine): `suppliers` enum + `ticket_umrah_commission_deduction_pkr` & `ticket_other_commission_deduction_pkr`, 8-vendor `VENDOR_REGISTRY` (`commissionScope`, uniform `+20k/+4k` markups, locked Q1 commission matrix), idempotent zero-double-deduction math in `vendor-sync.ts`, `flight-matrix-engine.ts`, and `inquiry-snapshot.ts`, plus CWB/Infant `0`-commission & corrupt CWB coercion guard
+  - [x] Milestone 3 (`Wave 3` — Runner Wiring, Admin UI & `8/8` Parity): `/api/admin/vendor-sync/config` & 8-vendor runner wiring, `super_admin` Studio/Catalog commission controls + Dossier gross-vs-commission breakdown with `T-061` staff redaction, `8/8` multi-harness MCP configs, `verify-cdd.mjs` Gate 3, and Linux VM manifest parity
+  - [x] Milestone 4 (`Wave 4` — Local-Only Verification): `.env.audit` Migration `0017` + `2x db:seed`, read-only 2-GET live dry-run on `travelnetwork-mcp`, `spec-0074-*` + updated parity Vitest suites, and full local CI/CDD/UI/build gates (stop before prod DB or Vercel deploy)
+- [x] Verify it: `/check verify travelnetwork direct mcp and multi vendor commission upgrade`
+- [x] Test it: `/test travelnetwork direct mcp and multi vendor commission upgrade`
+
 ## Deferred
 
 Out of scope for the current build pass, kept so the plan stays honest.
 
 - **Online card payment gateway**: collect online credit card or bank checkout payments directly on the website · needs a decision · GA
 - **Passport MRZ text pre fill**: optional OCR pre fill of passport numbers and expiry dates on the pilgrim document checklist (from spec 0029) · needs a decision
-- **Travel Network Group Tickets direct onboarding (`travelnetwork.pk`)**: build a dedicated direct Group Tickets integration to supersede SAER Portal 1 once separate B2B Group Tickets credentials are approved by Travel Network Faisalabad and read only parity is verified · needs a decision · Beta
-- **TravelsNetwork on demand live GDS and NDC flight search (`travelsnetwork.pk`)**: build a zero cron on demand live GDS and NDC search adapter (strictly isolated from scheduled Group Tickets sync) for Custom Umrah non group dates, Business Class, and carrier NDC quotes once the 7 scheduled inventory vendors and approved Travel Network Group Tickets are live · needs a decision · Beta
+- **TravelsNetwork on demand live GDS and NDC flight search (`travelsnetwork.pk`)**: build a zero cron on demand live GDS and NDC search adapter (strictly isolated from scheduled Group Tickets sync) for Custom Umrah non group dates, Business Class, and carrier NDC quotes once the 8 scheduled inventory vendors are live · needs a decision · Beta
 - **Upstream FullUmrahPackage standalone tickets and hotel photo enrichment**: extend the Jinnah integration with optional upstream standalone Umrah tickets and curated R2 hotel photo imports once standalone ticket fulfillment and retail vs net pricing basis are confirmed with Jinnah Travels · needs a decision · Beta
 
 ## Legend

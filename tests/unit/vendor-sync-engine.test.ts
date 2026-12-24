@@ -915,9 +915,12 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
       slug: "jinnah",
       name: "Jinnah International Travel & Tours",
       codePrefix: "JNH",
-      defaultUmrahMarkupPkr: 0,
-      defaultTicketMarkupPkr: 0,
-      defaultUpskyDeductionPkr: 0,
+      defaultUmrahMarkupPkr: 20_000,
+      defaultTicketMarkupPkr: 4_000,
+      defaultUpskyDeductionPkr: 20_000,
+      commissionScope: "all_complete_packages",
+      defaultTicketUmrahCommissionDeductionPkr: 0,
+      defaultTicketOtherCommissionDeductionPkr: 0,
     })
     expect(
       computeVendorRetailPricePkr(
@@ -925,14 +928,17 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
         "fixed_pkr",
         jinnahMeta.defaultUmrahMarkupPkr
       )
-    ).toBe(235_000)
+    ).toBe(255_000)
     expect(
       computeVendorInfantRetailPricePkr(
         60_000,
         "fixed_pkr",
         jinnahMeta.defaultUmrahMarkupPkr
       )
-    ).toBe(62_500)
+    ).toBe(65_000)
+    expect(computeVendorInfantRetailPricePkr(60_000, "fixed_pkr", 0)).toBe(
+      62_500
+    )
 
     // Ensure Fly Jinnah / Jinnah International Airport (KHI) are never over-scrubbed while vendor brand names are removed
     expect(

@@ -1,15 +1,17 @@
 /**
- * Canonical Single-Source 7-Vendor Registry (`Spec 0068`, `AC-1`, `AC-2`).
+ * Canonical Single-Source 8-Vendor Registry (`Spec 0068`, `Spec 0074`).
  *
  * Pure isomorphic leaf module (zero Node, DB, or server-only imports) safe for
  * Server Components, Client Components, Server Actions, Edge, scripts, and tests.
- * All vendor identities, governance defaults, prefix/suffix masking regexes,
- * SQL `REGEXP_REPLACE` patterns, commission capability checks, canonical stop/flight
- * tokens, and `E-111` scoped resale-failover mappings derive from `VENDOR_REGISTRY`.
+ * All vendor identities, governance defaults, per-vendor commission scopes & ticket
+ * commission defaults, prefix/suffix masking regexes, SQL `REGEXP_REPLACE` patterns,
+ * canonical stop/flight tokens, and `E-111` scoped resale-failover mappings derive
+ * from `VENDOR_REGISTRY`.
  */
 
 export type CanonicalVendorKey =
   | "upsky"
+  | "travelnetwork"
   | "rahimia"
   | "skypass"
   | "kpttravels"
@@ -19,6 +21,7 @@ export type CanonicalVendorKey =
 
 export type CanonicalRunnerVendorKey =
   | "upsky"
+  | "travelnetwork"
   | "rahimia"
   | "skypass"
   | "kpt"
@@ -28,12 +31,18 @@ export type CanonicalRunnerVendorKey =
 
 export type SyncVendorAdapter =
   | "upsky_mcp"
+  | "travelnetwork_mcp"
   | "rahimia_mcp"
   | "skypass_mcp"
   | "kpt_mcp"
   | "jinnah_mcp"
   | "saer_mcp"
   | "tfc_mcp"
+
+export type VendorCommissionScope =
+  | "upsky_commission_tab_only"
+  | "all_complete_packages"
+  | "none"
 
 export type ResoldStagingScope = "umrah_package" | "group_ticket"
 
@@ -60,7 +69,10 @@ export interface VendorRegistryEntry {
   readonly priorityRank: number
   readonly defaultPriceBasis: "b2b_net" | "commission_gross" | "public_retail"
   readonly supportsCommissionDeduction: boolean
+  readonly commissionScope: VendorCommissionScope
   readonly defaultCommissionDeductionPkr: number
+  readonly defaultTicketUmrahCommissionDeductionPkr: number
+  readonly defaultTicketOtherCommissionDeductionPkr: number
   readonly seatFulfillmentMode: SeatFulfillmentModeKey
   readonly bankSettlementReady: boolean
   readonly holdPolicySummary: string | null
@@ -94,7 +106,10 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     priorityRank: 10,
     defaultPriceBasis: "commission_gross",
     supportsCommissionDeduction: true,
+    commissionScope: "upsky_commission_tab_only",
     defaultCommissionDeductionPkr: 22_000,
+    defaultTicketUmrahCommissionDeductionPkr: 0,
+    defaultTicketOtherCommissionDeductionPkr: 0,
     seatFulfillmentMode: "held_allotment",
     bankSettlementReady: true,
     holdPolicySummary: null,
@@ -107,6 +122,46 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     resoldStagingScopes: [],
     prefixTokens: ["upk", "upsky", "up", "ug", "upv"],
     resoldUpstreamAliases: ["upsky", "portal_6a47f347cb7e30814815e0c6"],
+  },
+  {
+    key: "travelnetwork",
+    runnerKey: "travelnetwork",
+    adapter: "travelnetwork_mcp",
+    slug: "travelnetwork",
+    name: "Travel Network & Tours",
+    shortLabel: "Travel Network MCP",
+    codePrefix: "TVN",
+    defaultPort: 8795,
+    mcpDirName: "travelnetwork-mcp",
+    mcpHomeDirName: ".travelnetwork-mcp",
+    tokenHeader: "x-travelnetwork-token",
+    healthName: "travelnetwork-mcp",
+    exportMethod: "exportAlramlah",
+    supplierTier: "direct",
+    priorityRank: 12,
+    defaultPriceBasis: "commission_gross",
+    supportsCommissionDeduction: true,
+    commissionScope: "all_complete_packages",
+    defaultCommissionDeductionPkr: 30_000,
+    defaultTicketUmrahCommissionDeductionPkr: 3_000,
+    defaultTicketOtherCommissionDeductionPkr: 2_000,
+    seatFulfillmentMode: "held_allotment",
+    bankSettlementReady: true,
+    holdPolicySummary:
+      "Auto-cancel hold SLA: 0–48h before departure -> 45m; 49–120h -> 180m; 121+h -> 360m. IBFT via 5 Faisalabad banks (HBL/BAFL/MZB/FBL/UBL).",
+    requiresPortal2fa: false,
+    defaultAutoPublishPackages: true,
+    defaultAutoPublishTickets: true,
+    defaultSeedIsActive: false,
+    defaultUmrahMarkupPkr: 20_000,
+    defaultTicketMarkupPkr: 4_000,
+    resoldStagingScopes: [],
+    prefixTokens: ["tvn", "travelnetwork", "tn"],
+    resoldUpstreamAliases: [
+      "travelnetwork",
+      "travel-network",
+      "portal_6a64a79de34569f29b78f454",
+    ],
   },
   {
     key: "rahimia",
@@ -124,9 +179,12 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     exportMethod: "exportAlramlah",
     supplierTier: "direct",
     priorityRank: 15,
-    defaultPriceBasis: "b2b_net",
-    supportsCommissionDeduction: false,
-    defaultCommissionDeductionPkr: 0,
+    defaultPriceBasis: "commission_gross",
+    supportsCommissionDeduction: true,
+    commissionScope: "all_complete_packages",
+    defaultCommissionDeductionPkr: 25_000,
+    defaultTicketUmrahCommissionDeductionPkr: 0,
+    defaultTicketOtherCommissionDeductionPkr: 0,
     seatFulfillmentMode: "held_allotment",
     bankSettlementReady: true,
     holdPolicySummary: null,
@@ -158,7 +216,10 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     priorityRank: 16,
     defaultPriceBasis: "b2b_net",
     supportsCommissionDeduction: false,
+    commissionScope: "none",
     defaultCommissionDeductionPkr: 0,
+    defaultTicketUmrahCommissionDeductionPkr: 0,
+    defaultTicketOtherCommissionDeductionPkr: 0,
     seatFulfillmentMode: "held_allotment",
     bankSettlementReady: true,
     holdPolicySummary: null,
@@ -188,9 +249,12 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     exportMethod: "exportAlramlah",
     supplierTier: "direct",
     priorityRank: 18,
-    defaultPriceBasis: "b2b_net",
-    supportsCommissionDeduction: false,
-    defaultCommissionDeductionPkr: 0,
+    defaultPriceBasis: "commission_gross",
+    supportsCommissionDeduction: true,
+    commissionScope: "all_complete_packages",
+    defaultCommissionDeductionPkr: 25_000,
+    defaultTicketUmrahCommissionDeductionPkr: 0,
+    defaultTicketOtherCommissionDeductionPkr: 0,
     seatFulfillmentMode: "held_allotment",
     bankSettlementReady: true,
     holdPolicySummary:
@@ -222,8 +286,11 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     supplierTier: "direct",
     priorityRank: 20,
     defaultPriceBasis: "public_retail",
-    supportsCommissionDeduction: false,
-    defaultCommissionDeductionPkr: 0,
+    supportsCommissionDeduction: true,
+    commissionScope: "all_complete_packages",
+    defaultCommissionDeductionPkr: 20_000,
+    defaultTicketUmrahCommissionDeductionPkr: 0,
+    defaultTicketOtherCommissionDeductionPkr: 0,
     seatFulfillmentMode: "on_request",
     bankSettlementReady: true,
     holdPolicySummary:
@@ -232,8 +299,8 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     defaultAutoPublishPackages: true,
     defaultAutoPublishTickets: true,
     defaultSeedIsActive: true,
-    defaultUmrahMarkupPkr: 0,
-    defaultTicketMarkupPkr: 0,
+    defaultUmrahMarkupPkr: 20_000,
+    defaultTicketMarkupPkr: 4_000,
     resoldStagingScopes: [],
     prefixTokens: ["jnh", "jinnah", "fup"],
     resoldUpstreamAliases: ["jinnah"],
@@ -256,7 +323,10 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     priorityRank: 35,
     defaultPriceBasis: "b2b_net",
     supportsCommissionDeduction: false,
+    commissionScope: "none",
     defaultCommissionDeductionPkr: 0,
+    defaultTicketUmrahCommissionDeductionPkr: 0,
+    defaultTicketOtherCommissionDeductionPkr: 0,
     seatFulfillmentMode: "prepaid_unheld",
     bankSettlementReady: true,
     holdPolicySummary:
@@ -287,9 +357,12 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     exportMethod: "exportAlramlah",
     supplierTier: "reseller",
     priorityRank: 50,
-    defaultPriceBasis: "b2b_net",
-    supportsCommissionDeduction: false,
-    defaultCommissionDeductionPkr: 0,
+    defaultPriceBasis: "commission_gross",
+    supportsCommissionDeduction: true,
+    commissionScope: "all_complete_packages",
+    defaultCommissionDeductionPkr: 15_000,
+    defaultTicketUmrahCommissionDeductionPkr: 0,
+    defaultTicketOtherCommissionDeductionPkr: 0,
     seatFulfillmentMode: "held_allotment",
     bankSettlementReady: true,
     holdPolicySummary: null,
@@ -448,13 +521,39 @@ export function normalizeRunnerVendorKey(
 
 /**
  * Returns `true` when the given adapter, vendor key, runner key, or slug
- * supports configurable supplier commission deduction (`upsky`).
+ * supports configurable supplier package commission deduction.
  */
 export function supportsSupplierCommission(
   adapterOrSlug: string | null | undefined
 ): boolean {
   const entry = lookupVendorEntry(adapterOrSlug)
   return entry ? entry.supportsCommissionDeduction : false
+}
+
+/**
+ * Returns the package commission scope for the given adapter, vendor key,
+ * runner key, or slug (`"upsky_commission_tab_only" | "all_complete_packages" | "none"`).
+ */
+export function getSupplierCommissionScope(
+  adapterOrSlug: string | null | undefined
+): VendorCommissionScope {
+  const entry = lookupVendorEntry(adapterOrSlug)
+  return entry ? entry.commissionScope : "none"
+}
+
+/**
+ * Returns `true` when the given adapter, vendor key, runner key, or slug
+ * carries configurable per-category group ticket commission deductions (`travelnetwork_mcp`).
+ */
+export function supportsSupplierTicketCommission(
+  adapterOrSlug: string | null | undefined
+): boolean {
+  const entry = lookupVendorEntry(adapterOrSlug)
+  if (!entry) return false
+  return (
+    entry.defaultTicketUmrahCommissionDeductionPkr > 0 ||
+    entry.defaultTicketOtherCommissionDeductionPkr > 0
+  )
 }
 
 /**
@@ -576,6 +675,9 @@ const SQL_PREFIX_CANONICAL_ORDER: readonly string[] = [
   "skypass",
   "kpt",
   "kpttravels",
+  "tvn",
+  "travelnetwork",
+  "tn",
 ]
 // `tfctours-` is subsumed by `tfc` for batch/ticket codes in SQL search masking.
 const SQL_PREFIX_OMITTED_ALIASES = new Set<string>(["tfctours"])
@@ -675,11 +777,16 @@ const VENDOR_SCRUB_PATTERNS: Readonly<
     "kpt(?:\\s+travels?(?:\\s*(?:&|and)\\s*tours)?)?",
     "kpttravels?(?:\\.(?:pk|com))?",
   ],
+  travelnetwork: [
+    "travel\\s*network(?:\\s*(?:&|and)\\s*tours?)?",
+    "travels?network(?:\\.pk)?",
+  ],
 }
 
 const CANONICAL_VENDOR_SCRUB_ORDER: readonly CanonicalVendorKey[] = [
   "saer",
   "upsky",
+  "travelnetwork",
   "tfctours",
   "jinnah",
   "rahimia",

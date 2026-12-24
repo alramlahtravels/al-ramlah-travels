@@ -2186,6 +2186,10 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
     ticketMarkupMode: "fixed_pkr",
     ticketMarkupValue: entry.defaultTicketMarkupPkr,
     commissionDeductionPkr: entry.defaultCommissionDeductionPkr,
+    ticketUmrahCommissionDeductionPkr:
+      entry.defaultTicketUmrahCommissionDeductionPkr,
+    ticketOtherCommissionDeductionPkr:
+      entry.defaultTicketOtherCommissionDeductionPkr,
     autoUpdatePublishedOnSync: true,
     notes: entry.defaultSeedIsActive
       ? `Connected via ${entry.mcpDirName} vendor feed.`
@@ -2234,6 +2238,10 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
           ticketMarkupMode: vendor.ticketMarkupMode,
           ticketMarkupValue: vendor.ticketMarkupValue,
           commissionDeductionPkr: vendor.commissionDeductionPkr,
+          ticketUmrahCommissionDeductionPkr:
+            vendor.ticketUmrahCommissionDeductionPkr,
+          ticketOtherCommissionDeductionPkr:
+            vendor.ticketOtherCommissionDeductionPkr,
           autoUpdatePublishedOnSync: vendor.autoUpdatePublishedOnSync,
           isActive: vendor.isActive,
           updatedAt: new Date(),
@@ -2242,7 +2250,7 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
     }
   }
   console.log(
-    `   ✅ ${VENDOR_REGISTRY.length} MCP suppliers hydrated from VENDOR_REGISTRY (paused: rahimia_mcp, skypass_mcp, kpt_mcp).`
+    `   ✅ ${VENDOR_REGISTRY.length} MCP suppliers hydrated from VENDOR_REGISTRY (paused: travelnetwork_mcp, rahimia_mcp, skypass_mcp, kpt_mcp).`
   )
 
   const rahimiaSupplier = await db.query.suppliers.findFirst({

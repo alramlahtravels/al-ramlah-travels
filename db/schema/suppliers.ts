@@ -63,6 +63,7 @@ export const vendorAdapterEnum = pgEnum("vendor_adapter", [
   "rahimia_mcp",
   "skypass_mcp",
   "kpt_mcp",
+  "travelnetwork_mcp",
 ])
 
 export const vendorSyncKindEnum = pgEnum("vendor_sync_kind", [
@@ -143,6 +144,16 @@ export const suppliers = pgTable(
     commissionDeductionPkr: integer("commission_deduction_pkr")
       .notNull()
       .default(0),
+    ticketUmrahCommissionDeductionPkr: integer(
+      "ticket_umrah_commission_deduction_pkr"
+    )
+      .notNull()
+      .default(0),
+    ticketOtherCommissionDeductionPkr: integer(
+      "ticket_other_commission_deduction_pkr"
+    )
+      .notNull()
+      .default(0),
     autoUpdatePublishedOnSync: boolean("auto_update_published_on_sync")
       .notNull()
       .default(true),
@@ -166,7 +177,7 @@ export const suppliers = pgTable(
       .where(sql`${table.vendorAdapter} <> 'manual'`),
     check(
       "chk_suppliers_markups_non_negative",
-      sql`${table.umrahMarkupValue} >= 0 AND ${table.ticketMarkupValue} >= 0 AND ${table.commissionDeductionPkr} >= 0`
+      sql`${table.umrahMarkupValue} >= 0 AND ${table.ticketMarkupValue} >= 0 AND ${table.commissionDeductionPkr} >= 0 AND ${table.ticketUmrahCommissionDeductionPkr} >= 0 AND ${table.ticketOtherCommissionDeductionPkr} >= 0`
     ),
     check(
       "chk_suppliers_priority_rank_positive",

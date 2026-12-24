@@ -27,6 +27,7 @@ import {
 
 export const RUNNER_VENDOR_KEYS = [
   "upsky",
+  "travelnetwork",
   "rahimia",
   "skypass",
   "kpt",
@@ -276,6 +277,7 @@ export const vendorSyncStateSchema = z.object({
   vendors: z
     .object({
       upsky: vendorStateEntrySchema.default(defaultVendorStateEntry),
+      travelnetwork: vendorStateEntrySchema.default(defaultVendorStateEntry),
       rahimia: vendorStateEntrySchema.default(defaultVendorStateEntry),
       skypass: vendorStateEntrySchema.default(defaultVendorStateEntry),
       kpt: vendorStateEntrySchema.default(defaultVendorStateEntry),
@@ -285,6 +287,7 @@ export const vendorSyncStateSchema = z.object({
     })
     .default(() => ({
       upsky: defaultVendorStateEntry(),
+      travelnetwork: defaultVendorStateEntry(),
       rahimia: defaultVendorStateEntry(),
       skypass: defaultVendorStateEntry(),
       kpt: defaultVendorStateEntry(),
@@ -421,6 +424,14 @@ export function normalizeRunnerVendorKey(
   }
   if (cleaned === "rahimia-mcp" || cleaned === "rhm") {
     return "rahimia"
+  }
+  if (
+    cleaned === "travel-network" ||
+    cleaned === "travelnetwork-mcp" ||
+    cleaned === "tvn" ||
+    cleaned === "tn"
+  ) {
+    return "travelnetwork"
   }
   return null
 }

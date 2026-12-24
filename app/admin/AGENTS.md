@@ -38,8 +38,11 @@ Protected staff and super-admin workspace (`/admin`, `/admin/studio`, `/admin/ca
 
 ## Agent skills
 
+- [gemini-frontend-design](../../.agents/skills/gemini-frontend-design/): Visual craft, proportion, typography, and layout review for admin hub redesigns
 - [impeccable](../../.agents/skills/impeccable/): `Operate` mode density, status tables, and tabular numeric discipline
 - [hallmark](../../.agents/skills/hallmark/): Static anti-slop UI floor gate (`sloplint.mjs`) for `Operate` surfaces
+- [archify](../../.agents/skills/archify/): Interactive architecture/ERD/workflow diagrams for schema & hub redesigns
+- [ponytail](../../.agents/skills/ponytail/): Minimal-diff, anti-bloat engineering discipline
 - [better-auth-best-practices](../../.agents/skills/better-auth-best-practices/): Active-user session checks & RBAC ([services/better-auth](../../../services/better-auth/))
 - [shadcn](../../.agents/skills/shadcn/): Base UI `base-nova` patterns for admin panels
 

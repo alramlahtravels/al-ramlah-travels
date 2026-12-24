@@ -129,9 +129,10 @@ function buildMinimalTicket(overrides: Record<string, unknown> = {}) {
 
 describe("Spec 0068 AC-6: Canonical v2/v2.1 Contract, 7-Vendor Registry, BUG-13 Defaults, CDD & Migration 0016 Safety", () => {
   it("exposes all 7 canonical vendors in VENDOR_REGISTRY with exact governance defaults and SAER portal hashes", () => {
-    expect(VENDOR_REGISTRY).toHaveLength(7)
+    expect(VENDOR_REGISTRY).toHaveLength(8)
     expect(CANONICAL_VENDOR_KEYS).toEqual([
       "upsky",
+      "travelnetwork",
       "rahimia",
       "skypass",
       "kpttravels",
@@ -141,6 +142,7 @@ describe("Spec 0068 AC-6: Canonical v2/v2.1 Contract, 7-Vendor Registry, BUG-13 
     ])
     expect(CANONICAL_RUNNER_VENDOR_KEYS).toEqual([
       "upsky",
+      "travelnetwork",
       "rahimia",
       "skypass",
       "kpt",
@@ -150,6 +152,7 @@ describe("Spec 0068 AC-6: Canonical v2/v2.1 Contract, 7-Vendor Registry, BUG-13 
     ])
     expect(CANONICAL_SYNC_VENDOR_ADAPTERS).toEqual([
       "upsky_mcp",
+      "travelnetwork_mcp",
       "rahimia_mcp",
       "skypass_mcp",
       "kpt_mcp",
@@ -193,9 +196,12 @@ describe("Spec 0068 AC-6: Canonical v2/v2.1 Contract, 7-Vendor Registry, BUG-13 
       supplierTier: "direct",
       priorityRank: 20,
       defaultPriceBasis: "public_retail",
+      supportsCommissionDeduction: true,
+      commissionScope: "all_complete_packages",
+      defaultCommissionDeductionPkr: 20_000,
       seatFulfillmentMode: "on_request",
-      defaultUmrahMarkupPkr: 0,
-      defaultTicketMarkupPkr: 0,
+      defaultUmrahMarkupPkr: 20_000,
+      defaultTicketMarkupPkr: 4_000,
     })
     expect(VENDOR_BY_ADAPTER.tfc_mcp.resoldStagingScopes).toEqual([
       "umrah_package",
@@ -783,7 +789,7 @@ describe("Spec 0068 AC-6: Canonical v2/v2.1 Contract, 7-Vendor Registry, BUG-13 
       )
     ) as { id: string; prevId: string }
 
-    expect(journal.entries.at(-1)).toMatchObject({
+    expect(journal.entries[16]).toMatchObject({
       idx: 16,
       tag: "0016_multi_vendor_sync_foundation_and_resilience",
     })

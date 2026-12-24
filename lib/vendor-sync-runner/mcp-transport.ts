@@ -82,6 +82,18 @@ const VENDOR_ENV_KEYS: Record<
     cooldown: ["UPSKY_MCP_COOLDOWN_FILE"],
     loginHint: (dir) => `cd ${dir} && npm run login`,
   },
+  travelnetwork: {
+    dir: ["TRAVELNETWORK_MCP_DIR", "TVN_MCP_DIR"],
+    home: ["TRAVELNETWORK_MCP_HOME", "TVN_MCP_HOME"],
+    host: ["TRAVELNETWORK_MCP_HOST", "TVN_MCP_HOST", "ALRAMLAH_MCP_HOST"],
+    port: ["TRAVELNETWORK_MCP_PORT", "TVN_MCP_PORT"],
+    cooldown: [
+      "TRAVELNETWORK_MCP_COOLDOWN_FILE",
+      "TVN_MCP_COOLDOWN_FILE",
+    ],
+    loginHint: (_dir, home) =>
+      `Configure ${path.join(home, "config.json")} or ${path.join(home, ".env")} (TRAVELNETWORK_EMAIL / TRAVELNETWORK_PASSWORD)`,
+  },
   rahimia: {
     dir: ["RAHIMIA_MCP_DIR"],
     home: ["RAHIMIA_MCP_HOME"],
@@ -1150,6 +1162,13 @@ export interface SaerSummaryCallOptions {
   includeDiscountCanary?: boolean
 }
 
+export interface TravelNetworkSummaryCallOptions {
+  includeCalculatorCatalog?: boolean
+  packageCommissionPkr?: number
+  ticketUmrahCommissionPkr?: number
+  ticketOtherCommissionPkr?: number
+}
+
 export interface SkypassProbeDetailsOptions {
   todayPkt?: string
   maxDetails?: number
@@ -1223,6 +1242,11 @@ export interface VendorMcpTransport {
   fetchRahimiaSummary: (
     todayPkt?: string,
     callOpts?: McpCallOptions
+  ) => Promise<AlRamlahVendorSyncPayloadV2>
+  fetchTravelNetworkSummary?: (
+    todayPkt?: string,
+    callOpts?: McpCallOptions,
+    summaryOpts?: TravelNetworkSummaryCallOptions
   ) => Promise<AlRamlahVendorSyncPayloadV2>
   fetchSkypassSummary?: (
     todayPkt?: string,
@@ -1641,6 +1665,38 @@ export function createMcpTransport(
           includeTickets: true,
           groupByFlightMatrix: true,
           ...(todayPkt ? { departureDateFrom: todayPkt } : {}),
+          limit: 0,
+          refresh: true,
+        },
+        mergeCallOpts(callOpts)
+      )
+      return filterPayloadDepartureDates(unwrapExportPayload(raw), todayPkt)
+    },
+
+    async fetchTravelNetworkSummary(todayPkt = "", callOpts, summaryOpts) {
+      const raw = await invokeMcpEndpoint(
+        configs.travelnetwork,
+        configs.travelnetwork.exportMethod,
+        {
+          includePackages: true,
+          includeTickets: true,
+          includeCalculatorCatalog:
+            summaryOpts?.includeCalculatorCatalog ?? true,
+          groupByFlightMatrix: true,
+          ...(todayPkt ? { departureDateFrom: todayPkt } : {}),
+          ...(summaryOpts?.packageCommissionPkr !== undefined
+            ? { packageCommissionPkr: summaryOpts.packageCommissionPkr }
+            : {}),
+          ...(summaryOpts?.ticketUmrahCommissionPkr !== undefined
+            ? {
+                ticketUmrahCommissionPkr: summaryOpts.ticketUmrahCommissionPkr,
+              }
+            : {}),
+          ...(summaryOpts?.ticketOtherCommissionPkr !== undefined
+            ? {
+                ticketOtherCommissionPkr: summaryOpts.ticketOtherCommissionPkr,
+              }
+            : {}),
           limit: 0,
           refresh: true,
         },

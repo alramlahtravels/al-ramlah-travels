@@ -20,7 +20,7 @@ import type { RunnerScheduleStatus, SchedulerMode } from "./types"
 
 export const SYSTEMD_SYNC_SERVICE_NAME = "alramlah-vendor-sync.service"
 export const SYSTEMD_SYNC_TIMER_NAME = "alramlah-vendor-sync.timer"
-export const SYSTEMD_SYNC_INTERVAL_MINUTES = 45
+export const SYSTEMD_SYNC_INTERVAL_MINUTES = 60
 
 export interface RunnerSchedulerOptions {
   mode?: SchedulerMode

@@ -727,26 +727,26 @@ describe("Wave 2 Remediation: Ingestion & Flight Matrix (E-001, E-010, E-013, E-
         { upstreamSource: null, commissionNormalizedPkr: 0 }
       )
     ).toBe(0)
-    // Jinnah (supportsCommissionDeduction=false in VENDOR_REGISTRY) MUST return 0
+    // Spec 0074: Jinnah & TFC use all_complete_packages scope (while respecting b2b_net & land_only guards)
     expect(
       computeMatrixOptionCommissionDeltaPkr(
         { vendorAdapter: "jinnah_mcp", slug: "jinnah", commissionDeductionPkr: 12_000 },
         { upstreamSource: "commission", commissionNormalizedPkr: 0 }
       )
-    ).toBe(0)
+    ).toBe(12_000)
     expect(
       computeMatrixOptionCommissionDeltaPkr(
         { vendorAdapter: "jinnah_mcp", slug: "jinnah", commissionDeductionPkr: 15_000 },
         { portalMeta: { priceBasis: "public_retail", commissionAppliedPkr: 5_000 } }
       )
-    ).toBe(0)
+    ).toBe(10_000)
     expect(
       computeMatrixOptionCommissionDeltaPkr(
         { vendorAdapter: "jinnah_mcp", slug: "jinnah", commissionDeductionPkr: 15_000 },
         { portalMeta: { priceBasis: "b2b_net" } }
       )
     ).toBe(0)
-    // SAER and TFC MUST NEVER deduct commission
+    // SAER and SkyPass MUST NEVER deduct commission (commissionScope: "none")
     expect(
       computeMatrixOptionCommissionDeltaPkr(
         { vendorAdapter: "saer_mcp", slug: "saer", commissionDeductionPkr: 25_000 },
@@ -755,8 +755,23 @@ describe("Wave 2 Remediation: Ingestion & Flight Matrix (E-001, E-010, E-013, E-
     ).toBe(0)
     expect(
       computeMatrixOptionCommissionDeltaPkr(
-        { vendorAdapter: "tfc_mcp", slug: "tfctours", commissionDeductionPkr: 25_000 },
+        { vendorAdapter: "skypass_mcp", slug: "skypass", commissionDeductionPkr: 25_000 },
         { commissionNormalizedPkr: 0 }
+      )
+    ).toBe(0)
+    // TFC complete packages deduct delta; TFC land_only stays 0
+    expect(
+      computeMatrixOptionCommissionDeltaPkr(
+        { vendorAdapter: "tfc_mcp", slug: "tfctours", commissionDeductionPkr: 15_000 },
+        { commissionNormalizedPkr: 0 },
+        "with_flight"
+      )
+    ).toBe(15_000)
+    expect(
+      computeMatrixOptionCommissionDeltaPkr(
+        { vendorAdapter: "tfc_mcp", slug: "tfctours", commissionDeductionPkr: 15_000 },
+        { commissionNormalizedPkr: 0 },
+        "land_only"
       )
     ).toBe(0)
     // Clamp >= 0 and preserve null/0

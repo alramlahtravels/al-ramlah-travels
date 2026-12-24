@@ -1725,9 +1725,10 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
   })
 
   it("E-111 & E-125 & E-132 & E-133 & E-138: validates new schema fields, sets Jinnah default Umrah markup to 0 (+2,500 infant floor), stages TFC-resold UpSky when direct UpSky is active, persists giftedInclusions, and scrubs jinnah slugs", async () => {
-    // 1. E-125: metadata & seed check
+    // 1. Spec 0074 Q1: uniform +20,000 PKR Umrah & +4,000 PKR ticket markup across all 8 vendors
     const jinnahMeta = getVendorAdapterMetadata("jinnah")
-    expect(jinnahMeta.defaultUmrahMarkupPkr).toBe(0)
+    expect(jinnahMeta.defaultUmrahMarkupPkr).toBe(20_000)
+    expect(jinnahMeta.defaultTicketMarkupPkr).toBe(4_000)
     expect(computeVendorInfantRetailPricePkr(50_000, "fixed_pkr", 0)).toBe(
       52_500
     )
