@@ -1,6 +1,6 @@
 "use server"
 
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
+import { createHash, timingSafeEqual } from "node:crypto"
 import { revalidatePath } from "next/cache"
 import { headers } from "next/headers"
 import { and, eq, gte, inArray, ne, sql } from "drizzle-orm"
@@ -29,6 +29,7 @@ import {
 import { recordAuditLog } from "@/lib/audit-log"
 import { requireAdmin } from "@/lib/auth-guard"
 import { getCompanyInfo } from "@/lib/company-info"
+import { allocateUniqueReferenceNumber } from "@/lib/domain/application-reference"
 import {
   getExpectedAirportsForSequence,
   inferCitySequenceFromStays,
@@ -367,40 +368,6 @@ class GroupBookingRoomValidationError extends Error {
     this.name = "GroupBookingRoomValidationError"
     this.fieldErrors = fieldErrors
   }
-}
-
-const CROCKFORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-
-function buildCsprngApplicationReference(now: Date = new Date()): string {
-  const datePart = getTodayPktIso(now).replace(/-/g, "")
-  const bytes = randomBytes(6) // 48 bits of CSPRNG entropy
-  let bits = 0n
-  for (const byte of bytes) {
-    bits = (bits << 8n) | BigInt(byte)
-  }
-  let code = ""
-  for (let i = 0; i < 10; i++) {
-    const idx = Number(bits & 31n)
-    code = CROCKFORD_ALPHABET[idx] + code
-    bits >>= 5n
-  }
-  return `ART-${datePart}-${code}`
-}
-
-async function allocateUniqueReferenceNumber(
-  executor: DbOrTx
-): Promise<string> {
-  for (let attempt = 0; attempt < 6; attempt++) {
-    const candidate = buildCsprngApplicationReference()
-    const existing = await executor.query.applications.findFirst({
-      where: eq(schema.applications.referenceNumber, candidate),
-      columns: { id: true },
-    })
-    if (!existing) {
-      return candidate
-    }
-  }
-  throw new Error("Unable to allocate unique reference number. Please retry.")
 }
 
 /**

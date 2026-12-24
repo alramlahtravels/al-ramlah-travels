@@ -16,6 +16,7 @@ import {
 } from "@/db/schema"
 import { recordAuditLog } from "@/lib/audit-log"
 import { requireAdmin, requireSuperAdmin } from "@/lib/auth-guard"
+import { allocateUniqueReferenceNumber } from "@/lib/domain/application-reference"
 import { PILGRIM_DOCUMENT_TYPES } from "@/lib/domain/pilgrim-documents"
 import { normalizePhoneE164 } from "@/lib/phone"
 import { extractClientIp } from "@/lib/rate-limit"
@@ -32,10 +33,7 @@ import {
   heroSlideSchema,
   testimonialSchema,
 } from "@/lib/validations/cms"
-import {
-  generateApplicationReference,
-  submitPublicContactInquiryAction,
-} from "./applications"
+import { submitPublicContactInquiryAction } from "./applications"
 
 const uuidIdSchema = z.string().uuid("Invalid record ID format.")
 
@@ -998,7 +996,7 @@ export async function convertContactMessageToApplicationAction(
       }
     }
 
-    const referenceNumber = await generateApplicationReference()
+    const referenceNumber = await allocateUniqueReferenceNumber(tx)
     const now = new Date()
     const customerPhone = normalizePhoneOrFallback(msg.phone, msg.whatsapp)
     const customerWhatsapp = normalizePhoneOrFallback(msg.whatsapp, msg.phone)

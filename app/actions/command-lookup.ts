@@ -4,11 +4,11 @@ import { revalidatePath } from "next/cache"
 import { and, desc, eq, gte, inArray, or, sql } from "drizzle-orm"
 import { z } from "zod"
 
-import { generateApplicationReference } from "./applications"
 import { db, withTransaction, type DbOrTx } from "@/db"
 import * as schema from "@/db/schema"
 import { recordAuditLog } from "@/lib/audit-log"
 import { requireAdmin } from "@/lib/auth-guard"
+import { allocateUniqueReferenceNumber } from "@/lib/domain/application-reference"
 import {
   captureGroupPackageSnapshotTx,
   captureGroupTicketSnapshotTx,
@@ -692,7 +692,7 @@ export async function convertCommandLookupToApplicationAction(
             ? Math.max(0, grandTotalPkr - supplierNetCostPkr)
             : 0
 
-        const referenceNumber = await generateApplicationReference()
+        const referenceNumber = await allocateUniqueReferenceNumber(tx)
         const now = new Date()
         const isKsaTicket =
           ticket.category === "umrah" || ticket.category === "ksa_one_way"
@@ -919,7 +919,7 @@ export async function convertCommandLookupToApplicationAction(
         depCityCode: depRow.depCityCode,
       })
 
-      const referenceNumber = await generateApplicationReference()
+      const referenceNumber = await allocateUniqueReferenceNumber(tx)
       const now = new Date()
 
       const groupSnapshotBundle = await captureGroupPackageSnapshotTx(tx, {
