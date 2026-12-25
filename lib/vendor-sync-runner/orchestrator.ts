@@ -313,13 +313,31 @@ export async function fetchLiveVendorSyncConfigEnvelope(params: {
   const configUrl = new URL("/api/admin/vendor-sync/config", origin).toString()
   const fetchFn = params.fetchImpl ?? fetch
 
-  const res = await fetchFn(configUrl, {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-    signal: AbortSignal.timeout(15_000),
-  })
+  let res: Response | null = null
+  let lastFetchErr: unknown = null
+  const maxAttempts = params.fetchImpl ? 1 : 2
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      res = await fetchFn(configUrl, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        signal: AbortSignal.timeout(25_000),
+      })
+      break
+    } catch (fetchErr: unknown) {
+      lastFetchErr = fetchErr
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 2_000))
+      }
+    }
+  }
+  if (!res) {
+    throw lastFetchErr instanceof Error
+      ? lastFetchErr
+      : new Error(String(lastFetchErr ?? "Failed to fetch vendor-sync config."))
+  }
 
   if (!res.ok) {
     const errBody = await res.text().catch(() => "")
