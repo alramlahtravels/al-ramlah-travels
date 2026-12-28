@@ -1,0 +1,156 @@
+name: Deploy to Droplet (GHCR)
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_to_droplet:
+        description: "Pull and restart container on droplet after pushing image"
+        required: false
+        type: boolean
+        default: true
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "tests/**"
+
+concurrency:
+  group: deploy-droplet-production
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ghcr.io/alramlahtravels/al-ramlah-travels-web
+
+jobs:
+  build-and-push:
+    name: Build & Push Standalone Image to GHCR
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:latest
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            NEXT_PUBLIC_APP_URL=https://alramlahtravels.com
+            R2_PUBLIC_URL=${{ vars.R2_PUBLIC_URL || 'https://assets.alramlahtravels.com' }}
+            NEXT_PUBLIC_POSTHOG_KEY=${{ vars.NEXT_PUBLIC_POSTHOG_KEY || '' }}
+            NEXT_PUBLIC_POSTHOG_REGION=${{ vars.NEXT_PUBLIC_POSTHOG_REGION || 'us' }}
+            NEXT_PUBLIC_SENTRY_DSN=${{ vars.NEXT_PUBLIC_SENTRY_DSN || '' }}
+            NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION=${{ vars.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION || '' }}
+            NEXT_PUBLIC_BING_SITE_VERIFICATION=${{ vars.NEXT_PUBLIC_BING_SITE_VERIFICATION || '' }}
+
+  deploy:
+    name: Pull & Restart on Droplet
+    needs: build-and-push
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy_to_droplet != false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout compose manifest
+        uses: actions/checkout@v4
+
+      - name: Validate deployment secrets
+        env:
+          DROPLET_HOST: ${{ secrets.DROPLET_HOST }}
+          DROPLET_SSH_KEY: ${{ secrets.DROPLET_SSH_KEY }}
+        run: |
+          if [ -z "${DROPLET_HOST}" ] || [ -z "${DROPLET_SSH_KEY}" ]; then
+            echo "::error::Missing DROPLET_HOST or DROPLET_SSH_KEY GitHub Actions secrets."
+            exit 1
+          fi
+
+      - name: Configure SSH
+        env:
+          DROPLET_HOST: ${{ secrets.DROPLET_HOST }}
+          DROPLET_SSH_KEY: ${{ secrets.DROPLET_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${DROPLET_SSH_KEY}" > ~/.ssh/id_droplet
+          chmod 600 ~/.ssh/id_droplet
+          ssh-keyscan -H "${DROPLET_HOST}" >> ~/.ssh/known_hosts
+
+      - name: Sync compose.yml and deploy container
+        env:
+          DROPLET_HOST: ${{ secrets.DROPLET_HOST }}
+          DROPLET_USER: ${{ secrets.DROPLET_USER || 'root' }}
+          GHCR_READ_USER: ${{ secrets.GHCR_READ_USER }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          ssh -i ~/.ssh/id_droplet "${DROPLET_USER}@${DROPLET_HOST}" "mkdir -p /opt/alramlah /etc/caddy/sites.d"
+          scp -i ~/.ssh/id_droplet ops/droplet/compose.yml "${DROPLET_USER}@${DROPLET_HOST}:/opt/alramlah/compose.yml"
+          scp -i ~/.ssh/id_droplet ops/droplet/alramlahtravels.caddy "${DROPLET_USER}@${DROPLET_HOST}:/opt/alramlah/alramlahtravels.caddy.next"
+
+          ssh -i ~/.ssh/id_droplet "${DROPLET_USER}@${DROPLET_HOST}" bash -s -- "${IMAGE_TAG}" "${GHCR_READ_USER}" "${GHCR_READ_TOKEN}" << 'EOF'
+          set -euo pipefail
+          IMAGE_TAG="$1"
+          GHCR_USER="$2"
+          GHCR_TOKEN="$3"
+
+          if [ ! -f /opt/alramlah/.env ]; then
+            echo "ERROR: /opt/alramlah/.env is missing on droplet." >&2
+            exit 1
+          fi
+
+          if ! cmp -s /opt/alramlah/alramlahtravels.caddy.next /etc/caddy/sites.d/alramlahtravels.caddy 2>/dev/null; then
+            install -m 0644 /opt/alramlah/alramlahtravels.caddy.next /etc/caddy/sites.d/alramlahtravels.caddy
+            CADDY_CID="$(docker ps -q --filter 'name=caddy' | head -n 1 || true)"
+            if [ -n "${CADDY_CID}" ]; then
+              docker exec "${CADDY_CID}" caddy validate --config /etc/caddy/Caddyfile
+              docker exec "${CADDY_CID}" caddy reload --config /etc/caddy/Caddyfile
+            fi
+          fi
+          rm -f /opt/alramlah/alramlahtravels.caddy.next
+
+          if [ -n "${GHCR_USER}" ] && [ -n "${GHCR_TOKEN}" ]; then
+            printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin
+          fi
+
+          cd /opt/alramlah
+          export ALRAMLAH_IMAGE="ghcr.io/alramlahtravels/al-ramlah-travels-web:${IMAGE_TAG}"
+          docker compose pull
+          docker compose up -d --remove-orphans
+
+          echo "Waiting for http://127.0.0.1:3010/api/health..."
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 3 http://127.0.0.1:3010/api/health >/dev/null 2>&1; then
+              echo "Healthcheck passed!"
+              docker image prune -f --filter "until=24h" >/dev/null 2>&1 || true
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "ERROR: alramlah-web failed healthcheck after 60s." >&2
+          docker compose logs --tail=80 web
+          exit 1
+          EOF

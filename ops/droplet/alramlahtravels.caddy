@@ -1,0 +1,42 @@
+# Al Ramlah Travels — Host-Managed Caddy Virtual Host (/etc/caddy/sites.d/alramlahtravels.caddy)
+# Imported dynamically by the droplet's Caddy reverse proxy (`import /etc/caddy/sites.d/*.caddy`).
+# Security headers (CSP, HSTS, X-Frame-Options, Referrer-Policy, X-Robots-Tag) are emitted by
+# Al Ramlah's own Next.js proxy.ts; Caddy strips -Server and drops common scanner probes at the edge.
+
+alramlahtravels.com {
+	@alramlah_scanner_probes {
+		not path /.well-known/*
+		path /.env* /.git* /.svn* /.hg* /.aws* /.ssh* /.docker* /.DS_Store /.htaccess /.htpasswd *.php *.asp *.aspx *.jsp *.cgi *.sql *.bak /wp-admin* /wp-login* /wp-content* /wp-includes* /xmlrpc.php /phpmyadmin* /cgi-bin/* /vendor/phpunit* /actuator* /_ignition*
+	}
+	respond @alramlah_scanner_probes 404
+
+	encode zstd gzip
+
+	request_body {
+		max_size 20MB
+	}
+
+	reverse_proxy host.docker.internal:3010 {
+		transport http {
+			versions 1.1 2
+		}
+	}
+
+	header {
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}
+
+www.alramlahtravels.com {
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		-Server
+	}
+
+	redir https://alramlahtravels.com{uri} 308
+}
