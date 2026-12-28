@@ -16,7 +16,7 @@ alramlahtravels.com {
 		max_size 20MB
 	}
 
-	reverse_proxy host.docker.internal:3010 {
+	reverse_proxy alramlah-web:3000 {
 		transport http {
 			versions 1.1 2
 		}

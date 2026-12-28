@@ -90,13 +90,11 @@ jobs:
 
       - name: Configure SSH
         env:
-          DROPLET_HOST: ${{ secrets.DROPLET_HOST }}
           DROPLET_SSH_KEY: ${{ secrets.DROPLET_SSH_KEY }}
         run: |
           mkdir -p ~/.ssh
           printf '%s\n' "${DROPLET_SSH_KEY}" > ~/.ssh/id_droplet
           chmod 600 ~/.ssh/id_droplet
-          ssh-keyscan -H "${DROPLET_HOST}" >> ~/.ssh/known_hosts
 
       - name: Sync compose.yml and deploy container
         env:
@@ -106,11 +104,12 @@ jobs:
           GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
           IMAGE_TAG: ${{ github.sha }}
         run: |
-          ssh -i ~/.ssh/id_droplet "${DROPLET_USER}@${DROPLET_HOST}" "mkdir -p /opt/alramlah /etc/caddy/sites.d"
-          scp -i ~/.ssh/id_droplet ops/droplet/compose.yml "${DROPLET_USER}@${DROPLET_HOST}:/opt/alramlah/compose.yml"
-          scp -i ~/.ssh/id_droplet ops/droplet/alramlahtravels.caddy "${DROPLET_USER}@${DROPLET_HOST}:/opt/alramlah/alramlahtravels.caddy.next"
+          SSH_OPTS="-i ~/.ssh/id_droplet -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15"
+          ssh ${SSH_OPTS} "${DROPLET_USER}@${DROPLET_HOST}" "mkdir -p /opt/alramlah /etc/caddy/sites.d"
+          scp ${SSH_OPTS} ops/droplet/compose.yml "${DROPLET_USER}@${DROPLET_HOST}:/opt/alramlah/compose.yml"
+          scp ${SSH_OPTS} ops/droplet/alramlahtravels.caddy "${DROPLET_USER}@${DROPLET_HOST}:/opt/alramlah/alramlahtravels.caddy.next"
 
-          ssh -i ~/.ssh/id_droplet "${DROPLET_USER}@${DROPLET_HOST}" bash -s -- "${IMAGE_TAG}" "${GHCR_READ_USER}" "${GHCR_READ_TOKEN}" << 'EOF'
+          ssh ${SSH_OPTS} "${DROPLET_USER}@${DROPLET_HOST}" bash -s -- "${IMAGE_TAG}" "${GHCR_READ_USER}" "${GHCR_READ_TOKEN}" << 'EOF'
           set -euo pipefail
           IMAGE_TAG="$1"
           GHCR_USER="$2"

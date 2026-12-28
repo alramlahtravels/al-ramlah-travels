@@ -42,7 +42,11 @@ services:
           memory: 384M
     networks:
       - alramlah_net
+      - caddy_proxy
 
 networks:
   alramlah_net:
     driver: bridge
+  caddy_proxy:
+    external: true
+    name: moja-buss_app
