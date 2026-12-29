@@ -660,6 +660,7 @@ export function HotelsCityExplorer({
 
         {/* Right Property Cards List (all matching properties rendered in SSR) */}
         <div className="flex min-w-0 flex-col gap-4 lg:col-span-9">
+          <h2 className="sr-only">Verified {cityLabel} Hotels Directory</h2>
           {filteredHotels.length > 0 ? (
             <div className="flex flex-col gap-3.5">
               {filteredHotels.map((hotel, idx) => {
@@ -698,7 +699,11 @@ export function HotelsCityExplorer({
                 return (
                   <article
                     key={hotel.id}
-                    className="rounded-2xl border border-border bg-card p-4 shadow-2xs transition-colors hover:border-gold-border motion-reduce:transition-none sm:p-5"
+                    className={cn(
+                      "rounded-2xl border border-border bg-card p-4 shadow-2xs transition-colors hover:border-gold-border motion-reduce:transition-none sm:p-5",
+                      idx >= 4 &&
+                        "[contain-intrinsic-size:auto_220px] [content-visibility:auto]"
+                    )}
                   >
                     <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                       {cardPhotoUrl ? (
@@ -843,6 +848,7 @@ export function HotelsCityExplorer({
                           <Link
                             href={packagesHref}
                             prefetch={false}
+                            rel="nofollow"
                             className="inline-flex min-h-10 w-full items-center justify-center rounded-xl border border-border bg-secondary px-4 py-2 text-xs font-semibold whitespace-nowrap text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                           >
                             View Packages
@@ -926,50 +932,52 @@ export function HotelsCityExplorer({
         </button>
       </div>
 
-      {/* Mobile & Tablet Filters Sheet Drawer */}
-      <Sheet open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
-        <SheetContent
-          side="left"
-          className="flex w-full max-w-sm flex-col gap-0 overflow-y-auto bg-card p-0 lg:hidden"
-        >
-          <SheetHeader className="border-b border-border px-5 pt-5 pr-12 pb-3.5 text-left">
-            <SheetTitle className="font-heading text-base font-bold text-primary">
-              Filter {cityLabel} Hotels
-            </SheetTitle>
-            <SheetDescription className="text-xs text-muted-foreground">
-              Narrow properties by {mosqueTarget} access, star rating, and room
-              options.
-            </SheetDescription>
-          </SheetHeader>
-          <div
-            data-lenis-prevent
-            className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-4"
+      {/* Mobile & Tablet Filters Sheet Drawer (mounted only when opened) */}
+      {mobileFiltersOpen ? (
+        <Sheet open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
+          <SheetContent
+            side="left"
+            className="flex w-full max-w-sm flex-col gap-0 overflow-y-auto bg-card p-0 lg:hidden"
           >
-            {renderFilterControls("mobile")}
-          </div>
-          <div className="flex items-center gap-2.5 border-t border-border bg-card px-5 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
-            {hasActiveFilters ? (
+            <SheetHeader className="border-b border-border px-5 pt-5 pr-12 pb-3.5 text-left">
+              <SheetTitle className="font-heading text-base font-bold text-primary">
+                Filter {cityLabel} Hotels
+              </SheetTitle>
+              <SheetDescription className="text-xs text-muted-foreground">
+                Narrow properties by {mosqueTarget} access, star rating, and
+                room options.
+              </SheetDescription>
+            </SheetHeader>
+            <div
+              data-lenis-prevent
+              className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-4"
+            >
+              {renderFilterControls("mobile")}
+            </div>
+            <div className="flex items-center gap-2.5 border-t border-border bg-card px-5 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
+              {hasActiveFilters ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={resetFilters}
+                  className="min-h-11 shrink-0 rounded-xl border-border bg-secondary px-4 text-xs font-semibold text-primary hover:border-primary"
+                >
+                  <RotateCcw data-icon="inline-start" aria-hidden="true" />
+                  <span>Reset</span>
+                </Button>
+              ) : null}
               <Button
                 type="button"
-                variant="outline"
-                onClick={resetFilters}
-                className="min-h-11 shrink-0 rounded-xl border-border bg-secondary px-4 text-xs font-semibold text-primary hover:border-primary"
+                onClick={() => setMobileFiltersOpen(false)}
+                className="min-h-11 flex-1 rounded-xl bg-primary px-4 text-xs font-bold text-primary-foreground hover:bg-primary-hover sm:text-sm"
               >
-                <RotateCcw data-icon="inline-start" aria-hidden="true" />
-                <span>Reset</span>
+                Show {filteredHotels.length}{" "}
+                {filteredHotels.length === 1 ? "Hotel" : "Hotels"}
               </Button>
-            ) : null}
-            <Button
-              type="button"
-              onClick={() => setMobileFiltersOpen(false)}
-              className="min-h-11 flex-1 rounded-xl bg-primary px-4 text-xs font-bold text-primary-foreground hover:bg-primary-hover sm:text-sm"
-            >
-              Show {filteredHotels.length}{" "}
-              {filteredHotels.length === 1 ? "Hotel" : "Hotels"}
-            </Button>
-          </div>
-        </SheetContent>
-      </Sheet>
+            </div>
+          </SheetContent>
+        </Sheet>
+      ) : null}
     </section>
   )
 }

@@ -60,12 +60,12 @@ jobs:
           cache-to: type=gha,mode=max
           build-args: |
             NEXT_PUBLIC_APP_URL=https://alramlahtravels.com
-            R2_PUBLIC_URL=${{ vars.R2_PUBLIC_URL || 'https://assets.alramlahtravels.com' }}
-            NEXT_PUBLIC_POSTHOG_KEY=${{ vars.NEXT_PUBLIC_POSTHOG_KEY || '' }}
-            NEXT_PUBLIC_POSTHOG_REGION=${{ vars.NEXT_PUBLIC_POSTHOG_REGION || 'us' }}
-            NEXT_PUBLIC_SENTRY_DSN=${{ vars.NEXT_PUBLIC_SENTRY_DSN || '' }}
-            NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION=${{ vars.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION || '' }}
-            NEXT_PUBLIC_BING_SITE_VERIFICATION=${{ vars.NEXT_PUBLIC_BING_SITE_VERIFICATION || '' }}
+            R2_PUBLIC_URL=${{ secrets.R2_PUBLIC_URL || vars.R2_PUBLIC_URL || 'https://assets.alramlahtravels.com' }}
+            NEXT_PUBLIC_POSTHOG_KEY=${{ secrets.NEXT_PUBLIC_POSTHOG_KEY || vars.NEXT_PUBLIC_POSTHOG_KEY || '' }}
+            NEXT_PUBLIC_POSTHOG_REGION=${{ secrets.NEXT_PUBLIC_POSTHOG_REGION || vars.NEXT_PUBLIC_POSTHOG_REGION || 'us' }}
+            NEXT_PUBLIC_SENTRY_DSN=${{ secrets.NEXT_PUBLIC_SENTRY_DSN || vars.NEXT_PUBLIC_SENTRY_DSN || '' }}
+            NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION=${{ secrets.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION || vars.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION || '' }}
+            NEXT_PUBLIC_BING_SITE_VERIFICATION=${{ secrets.NEXT_PUBLIC_BING_SITE_VERIFICATION || vars.NEXT_PUBLIC_BING_SITE_VERIFICATION || '' }}
 
   deploy:
     name: Pull & Restart on Droplet
@@ -111,9 +111,9 @@ jobs:
 
           ssh ${SSH_OPTS} "${DROPLET_USER}@${DROPLET_HOST}" bash -s -- "${IMAGE_TAG}" "${GHCR_READ_USER}" "${GHCR_READ_TOKEN}" << 'EOF'
           set -euo pipefail
-          IMAGE_TAG="$1"
-          GHCR_USER="$2"
-          GHCR_TOKEN="$3"
+          IMAGE_TAG="${1:?IMAGE_TAG is required}"
+          GHCR_USER="${2:-}"
+          GHCR_TOKEN="${3:-}"
 
           if [ ! -f /opt/alramlah/.env ]; then
             echo "ERROR: /opt/alramlah/.env is missing on droplet." >&2

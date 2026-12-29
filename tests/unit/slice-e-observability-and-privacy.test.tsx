@@ -21,8 +21,11 @@ import {
 } from "@/lib/observability/analytics-events"
 import {
   isAnalyticsExcludedPath,
+  isLocalSentryEvent,
+  isSentryCaptureEnabled,
   parseSentryDsn,
   redactSensitiveUrl,
+  resolveSentryTracesSampleRate,
   sanitizePublicAnalyticsProperties,
   sanitizeVercelAnalyticsEvent,
   scrubSentryEventPii,
@@ -462,5 +465,64 @@ describe("Spec 0037 — Slice E PII-Safe Production Observability & Funnel Analy
     )
     expect(readyObs?.status).toBe("ready")
     expect(readyObs?.ready).toBe(true)
+  })
+
+  it("blocks local E2E/CI/localhost Sentry leaks and drops /_not-found + /api/health noisy spans", () => {
+    expect(
+      isSentryCaptureEnabled({
+        nodeEnv: "production",
+        appUrl: "http://127.0.0.1:3123",
+      })
+    ).toBe(false)
+    expect(
+      isSentryCaptureEnabled({
+        nodeEnv: "production",
+        auditLocalFlag: "1",
+      })
+    ).toBe(false)
+    expect(
+      isSentryCaptureEnabled({
+        nodeEnv: "production",
+        ciFlag: "true",
+      })
+    ).toBe(false)
+    expect(
+      isSentryCaptureEnabled({
+        nodeEnv: "production",
+        appUrl: "https://alramlahtravels.com",
+      })
+    ).toBe(true)
+
+    expect(
+      isLocalSentryEvent({
+        request: { url: "http://127.0.0.1:3123/admin/applications" },
+      })
+    ).toBe(true)
+    expect(
+      isLocalSentryEvent({
+        request: { headers: { host: "localhost:3000" } },
+      })
+    ).toBe(true)
+    expect(
+      isLocalSentryEvent({
+        request: { url: "https://alramlahtravels.com/group-tickets" },
+      })
+    ).toBe(false)
+
+    expect(
+      resolveSentryTracesSampleRate({ name: "GET /_not-found" }, 0.1)
+    ).toBe(0)
+    expect(
+      resolveSentryTracesSampleRate({ name: "POST /_not-found" }, 0.1)
+    ).toBe(0)
+    expect(
+      resolveSentryTracesSampleRate({ name: "GET /api/health" }, 0.1)
+    ).toBe(0)
+    expect(
+      resolveSentryTracesSampleRate({ name: "POST /api/monitoring" }, 0.1)
+    ).toBe(0)
+    expect(
+      resolveSentryTracesSampleRate({ name: "GET /group-tickets" }, 0.1)
+    ).toBe(0.1)
   })
 })

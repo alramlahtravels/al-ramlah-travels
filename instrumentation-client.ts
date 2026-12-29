@@ -1,7 +1,9 @@
 import * as Sentry from "@sentry/nextjs"
 import {
+  isLocalSentryEvent,
   isSentryCaptureEnabled,
   parseSentryDsn,
+  resolveSentryTracesSampleRate,
   scrubSentryEventPii,
 } from "@/lib/observability/privacy"
 
@@ -16,10 +18,12 @@ import {
  */
 
 const parsedClientDsn = parseSentryDsn(process.env.NEXT_PUBLIC_SENTRY_DSN)
+const forceClientDevFlag = process.env.NEXT_PUBLIC_SENTRY_ENABLE_DEV
 const clientSentryEnabled = isSentryCaptureEnabled({
   nodeEnv: process.env.NODE_ENV,
   vercelEnv: process.env.NEXT_PUBLIC_VERCEL_ENV,
-  forceDevFlag: process.env.NEXT_PUBLIC_SENTRY_ENABLE_DEV,
+  forceDevFlag: forceClientDevFlag,
+  appUrl: process.env.NEXT_PUBLIC_APP_URL,
 })
 
 if (parsedClientDsn && clientSentryEnabled) {
@@ -31,11 +35,13 @@ if (parsedClientDsn && clientSentryEnabled) {
       process.env.NEXT_PUBLIC_VERCEL_ENV ||
       process.env.NODE_ENV ||
       "production",
-    tracesSampleRate: 0.1,
+    tracesSampler: (ctx) => resolveSentryTracesSampleRate(ctx, 0.1),
     beforeSend(event) {
-      return scrubSentryEventPii(
-        event as unknown as Record<string, unknown>
-      ) as unknown as typeof event
+      const record = event as unknown as Record<string, unknown>
+      if (forceClientDevFlag?.trim() !== "1" && isLocalSentryEvent(record)) {
+        return null
+      }
+      return scrubSentryEventPii(record) as unknown as typeof event
     },
   })
 }

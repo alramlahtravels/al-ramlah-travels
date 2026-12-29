@@ -102,6 +102,7 @@ export interface HotelDetailSpokeData {
   matchingFlightCards?: ReadonlyArray<PublicFlightGroupCardDto>
   totalMatchingFlightsCount?: number
   nearbyPricedAlternatives?: ReadonlyArray<HotelNearbyPricedAlternative>
+  alternateNames?: ReadonlyArray<string>
   siblingHotels: HotelSiblingLink[]
   faqs: FaqJsonLdItem[]
 }
@@ -460,6 +461,38 @@ async function resolveHotelMatrixLookupIdentifiers(
   }
 }
 
+function buildCleanHotelAlternateNames(
+  displayName: string,
+  rawHotelName: string,
+  rawAliases: ReadonlyArray<string>
+): string[] {
+  const normKey = (val: string) =>
+    val
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "")
+      .trim()
+
+  const seen = new Set<string>([normKey(displayName), normKey(rawHotelName)])
+  const cleanList: string[] = []
+
+  for (const raw of rawAliases) {
+    const trimmed = raw.trim()
+    if (trimmed.length < 4 || trimmed.length > 56) continue
+    if (/[_|/\\]|\d{4,}/.test(trimmed)) continue
+    if (!/[a-zA-Z]{3,}/.test(trimmed)) continue
+
+    const formatted = formatCuratedSpokeHotelName(trimmed)
+    if (formatted.length < 4 || formatted.length > 52) continue
+    const key = normKey(formatted)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    cleanList.push(formatted)
+    if (cleanList.length >= 4) break
+  }
+
+  return cleanList
+}
+
 function selectDiversifiedHotelFlightCards(
   flights: ReadonlyArray<PublicFlightGroupCardDto>,
   limit = 36
@@ -595,11 +628,17 @@ export const getHotelDetailSpokeData = cache(
           : "Direct Walking Corridor"
 
     let matrixFlights: PublicFlightGroupCardDto[] = []
+    let alternateNames: string[] = []
     try {
       const lookupIds = await resolveHotelMatrixLookupIdentifiers(
         cleanedCity,
         matchedHotel,
         displayName
+      )
+      alternateNames = buildCleanHotelAlternateNames(
+        displayName,
+        matchedHotel.name,
+        lookupIds.aliases
       )
       matrixFlights = await findMatrixFlightsForHotel(
         cleanedCity,
@@ -745,6 +784,7 @@ export const getHotelDetailSpokeData = cache(
       matchingFlightCards,
       totalMatchingFlightsCount,
       nearbyPricedAlternatives,
+      alternateNames,
       siblingHotels,
       faqs,
     }
@@ -1401,12 +1441,47 @@ export function buildHotelDetailSeoMetadata(
 ): Metadata {
   const name = data.displayName
   const cityLabel = data.cityLabel
+  const shortMosque = data.city === "makkah" ? "Haram" : "Masjid Nabawi"
+  const ultraShortMosque = data.city === "makkah" ? "Haram" : "Nabawi"
+  const meters = data.hotel.distanceMeters
+  const isShuttle = data.hotel.accessType === "shuttle"
+
+  const distTagFull =
+    meters === 0
+      ? `0m ${ultraShortMosque} Courtyard`
+      : meters !== null && isShuttle
+        ? `${meters}m, 24/7 Shuttle`
+        : meters !== null
+          ? `${meters}m from ${shortMosque}`
+          : isShuttle
+            ? `24/7 ${ultraShortMosque} Shuttle`
+            : null
+
+  const distTagShort =
+    meters === 0
+      ? `0m ${ultraShortMosque}`
+      : meters !== null && isShuttle
+        ? `${meters}m Shuttle`
+        : meters !== null
+          ? `${meters}m ${ultraShortMosque}`
+          : isShuttle
+            ? "24/7 Shuttle"
+            : null
+
   const candidates = [
+    ...(distTagFull ? [`${name} (${distTagFull}) | Al Ramlah Travels`] : []),
+    ...(distTagShort
+      ? [`${name} ${cityLabel} (${distTagShort}) | Al Ramlah Travels`]
+      : []),
+    ...(distTagFull ? [`${name} (${distTagFull}) | Al Ramlah`] : []),
+    ...(distTagShort
+      ? [
+          `${name} ${cityLabel} (${distTagShort}) | Al Ramlah`,
+          `${name} (${distTagShort}, Umrah Packages) | Al Ramlah`,
+        ]
+      : []),
     `${name} Distance & Umrah Packages | Al Ramlah Travels`,
     `${name} ${cityLabel} Distance & Packages | Al Ramlah`,
-    ...(data.hotel.distanceMeters !== null
-      ? [`${name} (${data.hotel.distanceMeters}m Haram) | Al Ramlah Travels`]
-      : []),
     `${name} (${cityLabel} Umrah Stay) | Al Ramlah Travels`,
     `${name} (${cityLabel} Umrah Hotel) | Al Ramlah`,
   ]
@@ -1452,11 +1527,21 @@ export function buildHotelDetailSeoMetadata(
       ? `${data.hotel.starRating}-star stay`
       : "Haramain stay"
 
+  const positivePkgFares = data.matchingPackages
+    .map((pkg) => pkg.lowestPricePkr)
+    .filter((p): p is number => typeof p === "number" && p > 0)
+  const lowestMatchedPkr =
+    positivePkgFares.length > 0 ? Math.min(...positivePkgFares) : null
+  const offerTail =
+    lowestMatchedPkr !== null
+      ? `PKR ${lowestMatchedPkr.toLocaleString("en-PK")}+ Umrah packages & map.`
+      : "View PKR Umrah packages, map & live room rates."
+
   const formattedSeoDist = formatHotelDistanceFromMosque(
     cleanDist,
     data.sacredMosqueName
   )
-  const rawDesc = `${name} in ${cityLabel}: ${starSummary}, ${formattedSeoDist} (${accessWord}). View active Umrah packages & live quotes.`
+  const rawDesc = `${name} in ${cityLabel}: ${starSummary}, ${formattedSeoDist} (${accessWord}). ${offerTail}`
 
   return buildPublicMetadata({
     path: data.canonicalPath,

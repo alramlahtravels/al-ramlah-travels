@@ -5,12 +5,13 @@ import { ArrowRight, MessageCircle, Phone } from "lucide-react"
 import { ArabicText } from "@/components/public/arabic-text"
 import { FaqAccordionClient } from "@/components/public/faq-accordion-client"
 import { PublicPageHeader } from "@/components/public/public-page-header"
-import { toWaMeUrl } from "@/components/public/public-utils"
+import { formatPkr, toWaMeUrl } from "@/components/public/public-utils"
 import { VisaConsularWorkbench } from "@/components/public/umrah/visa-consular-workbench"
 import {
   buildUmrahVisaFaqs,
   normalizePublicVisaTierRows,
   toVisaServiceJsonLdInputs,
+  VISA_BUILDER_FALLBACK_RATE_LABEL,
   VISA_FAQ_SECTION_HEADING,
 } from "@/components/seo/guides-visa-data"
 import {
@@ -416,6 +417,52 @@ export function GuidesVisaSpokeView({
     "Assalam o Alaikum Al Ramlah Travels, I need a Saudi Umrah e-Visa quote in PKR."
   )
 
+  const shortTermRow = tierRows.find((r) => r.tier === "short_term")
+  const longTermRow = tierRows.find((r) => r.tier === "long_term")
+  const shortTermDisplayPkr =
+    shortTermRow?.pricePkr !== null && shortTermRow?.pricePkr !== undefined
+      ? formatPkr(shortTermRow.pricePkr)
+      : VISA_BUILDER_FALLBACK_RATE_LABEL
+  const longTermDisplayPkr =
+    longTermRow?.pricePkr !== null && longTermRow?.pricePkr !== undefined
+      ? formatPkr(longTermRow.pricePkr)
+      : VISA_BUILDER_FALLBACK_RATE_LABEL
+
+  const durationPriceCards = [
+    {
+      heading: "7 to 10 Days Umrah Visa",
+      permitBadge: "1–30d Short-Term E-Visa",
+      rateText: shortTermDisplayPkr,
+      note: "Covers short 7-day & 10-day Haramain trips under the official 30-day Saudi MOFA e-visa with medical insurance.",
+      packageHref: "/umrah-packages/10-days",
+      packageLabel: "Compare 10 Days Umrah Packages",
+    },
+    {
+      heading: "15 to 21 Days Umrah Visa",
+      permitBadge: "1–30d Short-Term E-Visa",
+      rateText: shortTermDisplayPkr,
+      note: "Same published short-term PKR passport tariff—ideal for 14/15-day and 21-day Makkah & Madinah itineraries.",
+      packageHref: "/umrah-packages/15-days",
+      packageLabel: "Compare 15 Days Umrah Packages",
+    },
+    {
+      heading: "30 Days Umrah Visa",
+      permitBadge: "1–30d Short-Term E-Visa",
+      rateText: shortTermDisplayPkr,
+      note: "Maximum stay window under the short-term tier (up to 30 inclusive calendar days from KSA arrival to exit).",
+      packageHref: "/umrah-packages/21-days",
+      packageLabel: "Compare 21+ Days Umrah Packages",
+    },
+    {
+      heading: "31 to 90 Days (3-Month) Visa",
+      permitBadge: "31–90d Long-Term E-Visa",
+      rateText: longTermDisplayPkr,
+      note: "Extended single-entry Saudi Umrah permit for full-month Ramadan worship and family stays up to 90 days.",
+      packageHref: "/umrah-packages/from-lahore",
+      packageLabel: "Browse Lahore Umrah Departures",
+    },
+  ] as const
+
   return (
     <div className="bg-background text-foreground">
       <JsonLd data={serviceJsonLd} />
@@ -434,6 +481,62 @@ export function GuidesVisaSpokeView({
         tierRows={tierRows}
         whatsappNumber={primaryWhatsapp}
       />
+
+      {/* Section 1B: 7 Days, 15 Days, 30 Days & 90 Days Umrah Visa Price Breakdown */}
+      <section
+        aria-labelledby="visa-duration-rates-heading"
+        className="mx-auto max-w-7xl px-4 py-4 sm:px-6 lg:px-8"
+      >
+        <div className="flex flex-col gap-5 rounded-2xl border border-border bg-card p-6 sm:p-8">
+          <div className="flex flex-col gap-1.5">
+            <h2
+              id="visa-duration-rates-heading"
+              className="text-xl font-bold tracking-[-0.02em] text-primary sm:text-2xl"
+            >
+              7 Days, 15 Days &amp; 30–90 Days Umrah Visa Price in Pakistan
+              (PKR)
+            </h2>
+            <p className="max-w-3xl text-sm leading-relaxed text-muted-foreground">
+              Saudi Arabia issues two official Umrah e-visa stay brackets—not
+              separate 7-day or 15-day stickers. Any stay up to 30 inclusive
+              days qualifies for the Short-Term PKR rate per passport (mandatory
+              ACWY-135 &amp; Polio vaccination rules apply at check-in).
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {durationPriceCards.map((item) => (
+              <div
+                key={item.heading}
+                className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-background p-4"
+              >
+                <div className="flex flex-col gap-2">
+                  <span className="w-fit rounded-md border border-gold-border bg-secondary px-2 py-0.5 text-xs font-semibold text-gold-text">
+                    {item.permitBadge}
+                  </span>
+                  <h3 className="text-sm font-bold text-primary">
+                    {item.heading}
+                  </h3>
+                  <p className="font-mono text-lg font-bold text-primary tabular-nums">
+                    {item.rateText}
+                  </p>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {item.note}
+                  </p>
+                </div>
+
+                <Link
+                  href={item.packageHref}
+                  className="inline-flex min-h-8 w-fit items-center gap-1 text-xs font-semibold text-primary underline decoration-gold-text/60 underline-offset-4 transition-colors hover:text-gold-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
+                >
+                  <span>{item.packageLabel}</span>
+                  <ArrowRight className="size-3.5" aria-hidden="true" />
+                </Link>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
 
       {/* Section 2: Two Clean, Human-Readable Preparation Cards Side-by-Side */}
       <section

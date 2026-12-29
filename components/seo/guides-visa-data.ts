@@ -13,7 +13,7 @@ export const UMRAH_VISA_METADATA_SPEC = {
   path: "/umrah-visa",
   title: "Saudi Umrah Visa Price Pakistan (PKR) | Al Ramlah Travels",
   description:
-    "Check live Saudi Umrah visa rates in PKR for short-term (<=30 days) & long-term stays, Nusuk Masar hotel rules, Saudi Bio steps, and instant visa quotes.",
+    "Live Saudi Umrah visa price in Pakistan (PKR) for 7-day, 15-day, 30-day & 90-day stays. Includes MOFA medical insurance, Saudi Bio steps & instant calculator.",
   h1: "Saudi Umrah Visa Rates in PKR, Nusuk Masar Rules & Requirements",
 } as const
 
@@ -245,6 +245,11 @@ export function buildUmrahVisaFaqs(
       question:
         "What is the current Saudi Umrah visa price in Pakistan in PKR?",
       answer: `For standalone Visa-Only applications without hotel bundles, our current published rate is ${shortRatePhrase} for short-term stays (1 to 30 inclusive days in Saudi Arabia) and ${longRatePhrase} for long-term stays (31 to 90 inclusive days). Both tiers include mandatory Saudi emergency medical insurance and apply per passport across adults, children, and infants.`,
+    },
+    {
+      question:
+        "Is there a separate 7 days or 15 days Umrah visa price in Pakistan?",
+      answer: `Saudi Arabia issues one official Short-Term Umrah E-Visa covering 1 to 30 inclusive days in KSA, so 7-day, 10-day, 15-day, 21-day, and 30-day Umrah trips from Pakistan all carry the same standalone visa fee (${shortRatePhrase}). Only extended stays of 31 to 90 inclusive days (up to 3 months) move into the Long-Term Umrah E-Visa tier (${longRatePhrase}).`,
     },
     {
       question:

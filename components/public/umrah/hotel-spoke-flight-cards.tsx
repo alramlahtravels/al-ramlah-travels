@@ -263,6 +263,7 @@ export function HotelSpokeFlightCards({
 
             <Link
               href={browseAllHref}
+              rel={browseAllHref.includes("?") ? "nofollow" : undefined}
               className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-gold-border bg-secondary px-5 py-2.5 text-xs font-bold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none sm:text-sm"
             >
               <span className="tabular-nums">
@@ -425,6 +426,7 @@ export function HotelSpokeFlightCards({
 
           <Link
             href={browseAllHref}
+            rel={browseAllHref.includes("?") ? "nofollow" : undefined}
             className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-gold-border bg-secondary px-5 py-2.5 text-xs font-bold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none sm:text-sm"
           >
             <span className="tabular-nums">

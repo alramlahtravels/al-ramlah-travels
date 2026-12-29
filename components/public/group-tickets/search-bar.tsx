@@ -26,10 +26,7 @@ import {
   ComboboxList,
   ComboboxTrigger,
 } from "@/components/ui/combobox"
-import {
-  InputGroupAddon,
-  InputGroupButton,
-} from "@/components/ui/input-group"
+import { InputGroupAddon, InputGroupButton } from "@/components/ui/input-group"
 import {
   Popover,
   PopoverContent,
@@ -523,9 +520,7 @@ export function GroupTicketsSearchBar({
                   type="button"
                   variant="outline"
                   size="icon-sm"
-                  disabled={
-                    travelers.infants >= Math.min(10, travelers.adults)
-                  }
+                  disabled={travelers.infants >= Math.min(10, travelers.adults)}
                   aria-label="Increase infants"
                   onClick={() => updateInfants(1)}
                 >
@@ -606,10 +601,10 @@ export function GroupTicketsSearchBar({
         onSearchSubmit()
       }}
       aria-label="Flight search"
-      className="w-full max-w-full min-w-0 rounded-2xl border border-border bg-card p-4 sm:p-5"
+      className="w-full max-w-full min-w-0 rounded-2xl border border-border bg-card p-3.5 sm:p-5"
     >
       {/* Top Row: Clean Airline Trip Mode Pills (One-way | Return | Multi-city) */}
-      <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 sm:mb-3.5">
         <div
           role="tablist"
           aria-label="Trip type"
@@ -650,9 +645,9 @@ export function GroupTicketsSearchBar({
 
       {/* Main Search Fields */}
       {tripMode !== "multicity" ? (
-        <div className="grid grid-cols-1 gap-2.5 lg:flex lg:items-end lg:gap-2">
+        <div className="grid grid-cols-1 gap-2 lg:flex lg:items-end lg:gap-2">
           {/* From + Swap + To */}
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-end lg:min-w-0 lg:flex-[2.2]">
+          <div className="flex flex-col gap-1.5 sm:flex-row sm:items-end sm:gap-2 lg:min-w-0 lg:flex-[2.2]">
             <AirportComboboxField
               id="explorer-origin-combobox"
               label="From"
@@ -669,7 +664,7 @@ export function GroupTicketsSearchBar({
               onSelectCode={onOriginChange}
             />
 
-            <div className="flex items-center justify-center sm:pb-0.5">
+            <div className="z-10 -my-2 flex items-center justify-end pr-3 sm:my-0 sm:justify-center sm:pr-0 sm:pb-0.5">
               <button
                 type="button"
                 onClick={onSwapRoute}
@@ -681,7 +676,7 @@ export function GroupTicketsSearchBar({
                 }
                 title={swapDisabledReason ?? "Swap origin and destination"}
                 className={cn(
-                  "inline-flex size-10 shrink-0 items-center justify-center rounded-full border border-border bg-background text-foreground transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 motion-reduce:transition-none",
+                  "inline-flex size-9 shrink-0 items-center justify-center rounded-full border border-border bg-background text-foreground shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 motion-reduce:transition-none sm:size-10 sm:shadow-none",
                   canSwapRoute
                     ? "hover:border-primary/50 hover:bg-secondary"
                     : "cursor-not-allowed opacity-45"
@@ -710,36 +705,47 @@ export function GroupTicketsSearchBar({
             />
           </div>
 
-          {/* Departure Date */}
-          <div className="flex min-w-0 flex-col gap-1 lg:flex-1">
-            <span className="text-xs font-semibold text-muted-foreground">
-              Departure
-            </span>
-            {departureDateSlot}
-          </div>
-
-          {/* Return Date (shown when Return mode is active) */}
-          {tripMode === "return" && returnDateSlot ? (
+          {/* Departure & Return Dates (2-column pair on mobile when Return mode is active) */}
+          <div
+            className={cn(
+              "grid gap-2 lg:contents",
+              tripMode === "return" && returnDateSlot
+                ? "grid-cols-2"
+                : "grid-cols-1"
+            )}
+          >
             <div className="flex min-w-0 flex-col gap-1 lg:flex-1">
               <span className="text-xs font-semibold text-muted-foreground">
-                Return
+                Departure
               </span>
-              {returnDateSlot}
+              {departureDateSlot}
             </div>
-          ) : null}
 
-          {/* Passengers & Cabin */}
-          {passengersAndCabinPopover}
+            {tripMode === "return" && returnDateSlot ? (
+              <div className="flex min-w-0 flex-col gap-1 lg:flex-1">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  Return
+                </span>
+                {returnDateSlot}
+              </div>
+            ) : null}
+          </div>
 
-          {/* Search Button */}
-          <button
-            type="submit"
-            aria-label="Search flights"
-            className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-gold/55 bg-accent px-4 text-sm font-bold text-primary transition-colors hover:bg-gold/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 disabled:opacity-50 motion-reduce:transition-none lg:w-12 lg:px-0"
-          >
-            <Search className="size-4 shrink-0" aria-hidden="true" />
-            <span className="lg:sr-only">Search flights</span>
-          </button>
+          {/* Passengers & Cabin + Search Submit */}
+          <div className="grid grid-cols-[1fr_auto] items-end gap-2 lg:contents">
+            {passengersAndCabinPopover}
+
+            <button
+              type="submit"
+              aria-label="Search flights"
+              className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl border border-gold/55 bg-accent px-4 text-sm font-bold text-primary transition-colors hover:bg-gold/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 disabled:opacity-50 motion-reduce:transition-none lg:w-12 lg:px-0"
+            >
+              <Search className="size-4 shrink-0" aria-hidden="true" />
+              <span className="sr-only sm:not-sr-only lg:sr-only">
+                Search flights
+              </span>
+            </button>
+          </div>
         </div>
       ) : (
         /* Multi-city Leg Builder (2 to 5 legs) */
@@ -811,9 +817,7 @@ export function GroupTicketsSearchBar({
                     onUpdateMultiCityLeg(
                       index,
                       { destinationCode: code },
-                      opts?.advance
-                        ? { advanceFrom: "destination" }
-                        : undefined
+                      opts?.advance ? { advanceFrom: "destination" } : undefined
                     )
                   }
                 />

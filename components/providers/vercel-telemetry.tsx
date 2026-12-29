@@ -13,7 +13,13 @@ import { sanitizeVercelAnalyticsEvent } from "@/lib/observability/privacy"
  * - Drops `/admin/*`, `/documents/[token]`, `/voucher/[token]`, and `/quote/*` beacons (`null`).
  * - Strips sensitive query parameters (`?trackRef=`, `?token=`, `?phone=`, `?email=`) on public pages.
  */
+const IS_VERCEL_RUNTIME = Boolean(process.env.NEXT_PUBLIC_VERCEL_ENV?.trim())
+
 export function VercelTelemetry() {
+  if (!IS_VERCEL_RUNTIME) {
+    return null
+  }
+
   return (
     <>
       <Analytics beforeSend={sanitizeVercelAnalyticsEvent} />

@@ -86,7 +86,7 @@ export default async function GroupTicketsHubPage() {
       <JsonLd data={buildGroupTicketsHubJsonLd(tickets, company)} />
       <JsonLd data={breadcrumbJsonLd} />
 
-      <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:gap-7 sm:px-6 sm:py-8 lg:px-8">
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 px-4 py-4 sm:gap-7 sm:px-6 sm:py-8 lg:px-8">
         <PublicPageHeader
           container="inline"
           title="Group Air Tickets"

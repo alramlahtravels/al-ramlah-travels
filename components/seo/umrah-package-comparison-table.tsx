@@ -88,6 +88,7 @@ export function UmrahPackageComparisonTable({
                   refreshing.{" "}
                   <Link
                     href="/?preset=complete_umrah#journey-builder"
+                    rel="nofollow"
                     className="inline-flex min-h-6 items-center rounded-sm font-semibold text-primary underline decoration-gold-text/50 underline-offset-4 transition-colors hover:text-gold-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                   >
                     Configure a custom flexible-date Umrah itinerary

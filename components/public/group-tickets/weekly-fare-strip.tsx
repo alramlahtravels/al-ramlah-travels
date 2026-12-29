@@ -50,7 +50,7 @@ export function WeeklyFareStrip({
 
   return (
     <div
-      className="relative flex w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden"
+      className="relative flex min-h-11 w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden"
       role="region"
       aria-label="Quick departure dates"
     >
@@ -67,7 +67,7 @@ export function WeeklyFareStrip({
       <div
         ref={dateStripRef}
         onScroll={onStripScroll}
-        className="no-scrollbar relative flex min-w-0 flex-1 snap-x snap-mandatory items-center gap-1.5 overflow-x-auto py-0.5"
+        className="relative no-scrollbar flex min-w-0 flex-1 snap-x snap-mandatory items-center gap-1.5 overflow-x-auto py-0.5"
       >
         <button
           type="button"
@@ -92,10 +92,10 @@ export function WeeklyFareStrip({
           const isSelected = selectedDate === item.isoDate
           const isLowestDeal = Boolean(
             showPrices &&
-              cheapestVisibleThresholdPkr !== null &&
-              item.lowestPkr !== null &&
-              item.lowestPkr > 0 &&
-              item.lowestPkr <= cheapestVisibleThresholdPkr
+            cheapestVisibleThresholdPkr !== null &&
+            item.lowestPkr !== null &&
+            item.lowestPkr > 0 &&
+            item.lowestPkr <= cheapestVisibleThresholdPkr
           )
           const priceLabel =
             showPrices && item.lowestPkr !== null && item.lowestPkr > 0

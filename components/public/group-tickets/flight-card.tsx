@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import dynamic from "next/dynamic"
 import Link from "next/link"
 import {
   ChevronDown,
@@ -12,8 +13,13 @@ import {
 } from "lucide-react"
 import { cn } from "cn"
 import { AirlineLogo } from "@/components/public/airline-logo"
-import { FlightDetailTabs } from "@/components/public/group-tickets/flight-detail-tabs"
 import { formatPkr } from "@/components/public/public-utils"
+
+const LazyFlightDetailTabs = dynamic(() =>
+  import("@/components/public/group-tickets/flight-detail-tabs").then(
+    (mod) => mod.FlightDetailTabs
+  )
+)
 import { formatTriStateMealLabel } from "@/components/seo/umrah-pricing-helpers"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -33,6 +39,7 @@ export interface GroupTicketFlightCardProps {
   readonly isExpanded: boolean
   readonly dimmedUnavailable?: boolean
   readonly hideCorridorLink?: boolean
+  readonly deferOffscreen?: boolean
   readonly onToggleExpand: (ticketId: string) => void
   readonly onBookSeats: (ticket: PublicGroupTicketDto) => void
 }
@@ -136,6 +143,7 @@ export function GroupTicketFlightCard({
   isExpanded,
   dimmedUnavailable = false,
   hideCorridorLink = false,
+  deferOffscreen = false,
   onToggleExpand,
   onBookSeats,
 }: GroupTicketFlightCardProps): React.ReactElement {
@@ -158,9 +166,9 @@ export function GroupTicketFlightCard({
     item.effectiveOffer.allowsInfants === false
   const hasFamilyBackup = Boolean(
     item.ticket.hasChildFriendlyBackup ||
-      (item.ticket.backupOffers ?? []).some(
-        (b) => b.allowsChildren !== false && b.allowsInfants !== false
-      )
+    (item.ticket.backupOffers ?? []).some(
+      (b) => b.allowsChildren !== false && b.allowsInfants !== false
+    )
   )
 
   const canBook = item.eligible && item.effectiveOffer.adultPricePkr > 0
@@ -170,6 +178,8 @@ export function GroupTicketFlightCard({
     <article
       className={cn(
         "overflow-hidden rounded-2xl border bg-card transition-colors motion-reduce:transition-none",
+        deferOffscreen &&
+          "[contain-intrinsic-size:auto_220px] [content-visibility:auto]",
         dimmedUnavailable
           ? "border-border/80 opacity-80"
           : "border-border hover:border-primary/40"
@@ -305,7 +315,7 @@ export function GroupTicketFlightCard({
                   <Link
                     href={`/group-tickets/${validCorridorSlug}`}
                     prefetch={false}
-                    className="text-xs font-medium text-muted-foreground underline-offset-4 transition-colors hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary tabular-nums"
+                    className="text-xs font-medium text-muted-foreground tabular-nums underline-offset-4 transition-colors hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                   >
                     {item.originCityName} ({item.originCode}) to{" "}
                     {item.destinationCityName} ({item.destinationCode})
@@ -378,7 +388,7 @@ export function GroupTicketFlightCard({
         </div>
       </div>
 
-      {isExpanded ? <FlightDetailTabs item={item} party={party} /> : null}
+      {isExpanded ? <LazyFlightDetailTabs item={item} party={party} /> : null}
     </article>
   )
 }

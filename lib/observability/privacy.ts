@@ -383,18 +383,60 @@ export function parseSentryDsn(
   }
 }
 
+export function isLocalOriginOrHost(
+  rawUrlOrHost: string | null | undefined
+): boolean {
+  if (!rawUrlOrHost || typeof rawUrlOrHost !== "string") return false
+  const trimmed = rawUrlOrHost.trim().toLowerCase()
+  if (!trimmed) return false
+
+  let hostname = trimmed
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    try {
+      hostname = new URL(trimmed).hostname.toLowerCase()
+    } catch {
+      return false
+    }
+  } else {
+    hostname = (trimmed.split("/")[0] ?? trimmed).replace(/:\d+$/, "")
+  }
+
+  const normalized = hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "")
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "0.0.0.0" ||
+    normalized === "::1" ||
+    normalized.endsWith(".localhost") ||
+    normalized.endsWith(".local")
+  )
+}
+
 /**
  * Returns `true` only when Sentry runtime capture should actively transmit envelopes:
  * enabled in production / Vercel Preview+Production deployments, and muted during local
- * `development` / `test` runs unless explicitly opted in via `forceDevFlag === "1"`.
+ * `development` / `test` / `CI` / `AUDIT_E2E_LOCAL` / `localhost` runs unless explicitly
+ * opted in via `forceDevFlag === "1"`.
  */
 export function isSentryCaptureEnabled(options?: {
   nodeEnv?: string | undefined
   vercelEnv?: string | undefined
   forceDevFlag?: string | undefined
+  appUrl?: string | undefined
+  ciFlag?: string | undefined
+  auditLocalFlag?: string | undefined
 }): boolean {
   if (options?.forceDevFlag?.trim() === "1") {
     return true
+  }
+  if (
+    options?.auditLocalFlag?.trim() === "1" ||
+    /^(1|true)$/i.test(options?.ciFlag?.trim() ?? "")
+  ) {
+    return false
+  }
+  if (options?.appUrl && isLocalOriginOrHost(options.appUrl)) {
+    return false
   }
   const vercelEnv = options?.vercelEnv?.trim().toLowerCase()
   if (vercelEnv === "production" || vercelEnv === "preview") {
@@ -404,4 +446,86 @@ export function isSentryCaptureEnabled(options?: {
     return false
   }
   return options?.nodeEnv?.trim().toLowerCase() === "production"
+}
+
+/**
+ * Defense-in-depth `beforeSend` check that detects events originating from `localhost` /
+ * `127.0.0.1` (e.g. local Playwright E2E running a production standalone build) so local
+ * test runs never pollute production Sentry issues.
+ */
+export function isLocalSentryEvent(
+  event: Record<string, unknown> | null | undefined
+): boolean {
+  if (!event || typeof event !== "object") return false
+  if (
+    typeof window !== "undefined" &&
+    window.location?.hostname &&
+    isLocalOriginOrHost(window.location.hostname)
+  ) {
+    return true
+  }
+
+  const req = event.request
+  if (req && typeof req === "object") {
+    const reqObj = req as Record<string, unknown>
+    if (typeof reqObj.url === "string" && isLocalOriginOrHost(reqObj.url)) {
+      return true
+    }
+    if (reqObj.headers && typeof reqObj.headers === "object") {
+      const headers = reqObj.headers as Record<string, unknown>
+      for (const [k, v] of Object.entries(headers)) {
+        if (
+          /^(host|x-forwarded-host|origin)$/i.test(k) &&
+          typeof v === "string" &&
+          isLocalOriginOrHost(v)
+        ) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+const IGNORED_SENTRY_TRACE_PATTERN =
+  /(?:^|\s|\/)(?:_not-found|api\/health|api\/monitoring|ingest(?:\/|$)|_next\/(?:static|image)|favicon\.ico|robots\.txt)(?:$|\s|\?|\/)/i
+
+/**
+ * Drops zero-value bot 404 probes (`GET /_not-found`, `POST /_not-found`), container
+ * healthchecks (`/api/health`), and telemetry proxy endpoints from Sentry performance
+ * tracing so real pilgrim transactions retain 100% of our span budget.
+ */
+export function resolveSentryTracesSampleRate(
+  samplingContext: {
+    name?: string
+    parentSampled?: boolean
+    attributes?: Record<string, unknown>
+  },
+  defaultRate = 0.1
+): number {
+  const candidates: string[] = []
+  if (typeof samplingContext?.name === "string") {
+    candidates.push(samplingContext.name)
+  }
+  const attrs = samplingContext?.attributes
+  if (attrs && typeof attrs === "object") {
+    for (const key of ["http.target", "url.path", "next.route", "http.route"]) {
+      const val = attrs[key]
+      if (typeof val === "string") {
+        candidates.push(val)
+      }
+    }
+  }
+
+  for (const text of candidates) {
+    if (IGNORED_SENTRY_TRACE_PATTERN.test(text)) {
+      return 0
+    }
+  }
+
+  if (typeof samplingContext?.parentSampled === "boolean") {
+    return samplingContext.parentSampled ? 1 : 0
+  }
+
+  return defaultRate
 }

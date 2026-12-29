@@ -101,11 +101,19 @@ function buildHotelJsonLd(data: HotelDetailSpokeData): Record<string, unknown> {
   )
   const locationClause = formatHotelLocationClause(formattedDistance)
 
+  const alternateNames = data.alternateNames ?? []
+
   return {
     "@context": "https://schema.org",
     "@type": "Hotel",
     "@id": `${canonicalUrl}#hotel`,
     name: displayName,
+    ...(alternateNames.length > 0
+      ? {
+          alternateName:
+            alternateNames.length === 1 ? alternateNames[0] : alternateNames,
+        }
+      : {}),
     url: canonicalUrl,
     description:
       starRating >= 1
@@ -180,6 +188,7 @@ export function HotelDetailSpokeView({
     hotel.galleryUrls
   )
   const nearbyAlternatives = data.nearbyPricedAlternatives ?? []
+  const alternateNames = data.alternateNames ?? []
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -265,6 +274,15 @@ export function HotelDetailSpokeView({
                 {formatHotelLocationClause(formattedDistance)} (
                 {data.accessSummary}).
               </p>
+
+              {alternateNames.length > 0 ? (
+                <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
+                  Also searched as:{" "}
+                  <span className="font-medium text-foreground">
+                    {alternateNames.join(" · ")}
+                  </span>
+                </p>
+              ) : null}
 
               {hotel.locationNotes ? (
                 <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground sm:text-sm">
@@ -391,6 +409,7 @@ export function HotelDetailSpokeView({
             <Link
               href={`/umrah-packages?q=${encodeURIComponent(displayName)}`}
               prefetch={false}
+              rel="nofollow"
               className="inline-flex min-h-9 shrink-0 items-center gap-1.5 self-start text-xs font-semibold text-primary underline decoration-gold-text/60 underline-offset-4 transition-colors hover:text-gold-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none sm:self-auto"
             >
               <span>Browse full package board</span>
@@ -644,6 +663,27 @@ export function HotelDetailSpokeView({
               Umrah Packages Hub
             </Link>
             <Link
+              href="/umrah-packages/from-lahore"
+              prefetch={false}
+              className="inline-flex min-h-8 items-center rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
+            >
+              Umrah Packages from Lahore
+            </Link>
+            <Link
+              href="/umrah-packages/10-days"
+              prefetch={false}
+              className="inline-flex min-h-8 items-center rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
+            >
+              10 Days Umrah Packages
+            </Link>
+            <Link
+              href="/umrah-packages/15-days"
+              prefetch={false}
+              className="inline-flex min-h-8 items-center rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
+            >
+              15 Days Umrah Packages
+            </Link>
+            <Link
               href="/umrah-packages/from-lahore/15-days"
               prefetch={false}
               className="inline-flex min-h-8 items-center rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
@@ -655,7 +695,14 @@ export function HotelDetailSpokeView({
               prefetch={false}
               className="inline-flex min-h-8 items-center rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
             >
-              Saudi Umrah E-Visa
+              Saudi Umrah Visa PKR Rates
+            </Link>
+            <Link
+              href="/group-tickets/lahore-to-jeddah"
+              prefetch={false}
+              className="inline-flex min-h-8 items-center rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
+            >
+              Lahore to Jeddah Group Tickets
             </Link>
             <Link
               href={`/ziyarat/${city}`}

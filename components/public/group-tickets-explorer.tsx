@@ -27,23 +27,18 @@ import {
 } from "lucide-react"
 import { cn } from "cn"
 import { ArabicText } from "@/components/public/arabic-text"
-import { CustomFlightQuoteCard } from "@/components/public/group-tickets/custom-flight-quote-card"
 import {
   GroupTicketsFilterRail,
   type FilterRailAirlineOption,
 } from "@/components/public/group-tickets/filter-rail"
 import { GroupTicketFlightCard } from "@/components/public/group-tickets/flight-card"
-import { GroupTicketsScheduleTable } from "@/components/public/group-tickets/schedule-table"
 import {
   GroupTicketsSearchBar,
   type AirportComboboxOption,
   type GuidedSearchStepKey,
 } from "@/components/public/group-tickets/search-bar"
 import { WeeklyFareStrip } from "@/components/public/group-tickets/weekly-fare-strip"
-import {
-  formatPkr,
-  getTodayPktIso,
-} from "@/components/public/public-utils"
+import { formatPkr, getTodayPktIso } from "@/components/public/public-utils"
 import { useTrackedWaMeUrl } from "@/components/seo/utm-tracker"
 import { Button } from "@/components/ui/button"
 import type { CalendarDayMeta } from "@/components/ui/calendar"
@@ -116,11 +111,7 @@ import type {
 } from "@/lib/seo/public-queries"
 import { buildValidCorridorRouteSlug } from "@/lib/seo/slugs"
 
-export {
-  formatFlightTime,
-  formatTicketBaggageLabel,
-  hasCheckedBaggageIncluded,
-}
+export { formatFlightTime, formatTicketBaggageLabel, hasCheckedBaggageIncluded }
 
 export function resolveExplorerCorridorSlug(
   originCode: string,
@@ -143,8 +134,7 @@ export type {
 }
 
 export type CategoryFilterKey =
-  | GroupTicketSectorPresetKey
-  | PublicGroupTicketCategory
+  GroupTicketSectorPresetKey | PublicGroupTicketCategory
 export type TripTypeFilterKey = GroupTicketTripFilterKey
 export type SortKey = GroupTicketSortKey
 
@@ -153,6 +143,18 @@ const PAGE_BATCH_SIZE = 20
 const LazyGroupTicketBookingModal = dynamic(() =>
   import("@/components/public/group-ticket-booking-modal").then(
     (mod) => mod.GroupTicketBookingModal
+  )
+)
+
+const LazyCustomFlightQuoteCard = dynamic(() =>
+  import("@/components/public/group-tickets/custom-flight-quote-card").then(
+    (mod) => mod.CustomFlightQuoteCard
+  )
+)
+
+const LazyGroupTicketsScheduleTable = dynamic(() =>
+  import("@/components/public/group-tickets/schedule-table").then(
+    (mod) => mod.GroupTicketsScheduleTable
   )
 )
 
@@ -365,8 +367,7 @@ function GroupTicketsUrlHydrator({
         legacyCategory: normalizeSectorPresetParam(rawCatParam),
         tripMode: normalizeTripModeParam(rawTripParam, rawCatParam),
         legacyTripAll:
-          rawTripParam === "all" ||
-          rawCatParam?.trim().toLowerCase() === "all",
+          rawTripParam === "all" || rawCatParam?.trim().toLowerCase() === "all",
         date:
           dateRaw && /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : undefined,
         returnDate:
@@ -589,20 +590,22 @@ export function GroupTicketsExplorer({
     useState<FlightSearchTripMode>(defaultTripMode)
   const [legacyAllowBothDirections, setLegacyAllowBothDirections] =
     useState<boolean>(() => initialCategory === "all")
-  const [legacySectorConstraint, setLegacySectorConstraint] = useState<
-    GroupTicketSectorPresetKey | null
-  >(() =>
-    initialCategory && initialCategory !== "all"
-      ? (normalizeSectorPresetParam(initialCategory) ?? null)
-      : null
-  )
+  const [legacySectorConstraint, setLegacySectorConstraint] =
+    useState<GroupTicketSectorPresetKey | null>(() =>
+      initialCategory && initialCategory !== "all"
+        ? (normalizeSectorPresetParam(initialCategory) ?? null)
+        : null
+    )
 
   const [activeStep, setActiveStep] = useState<GuidedSearchStepKey>(null)
   const stepAdvanceTimerRef = useRef<number | null>(null)
 
   const openSearchStep = useCallback(
     (step: Exclude<GuidedSearchStepKey, null>) => {
-      if (stepAdvanceTimerRef.current !== null && typeof window !== "undefined") {
+      if (
+        stepAdvanceTimerRef.current !== null &&
+        typeof window !== "undefined"
+      ) {
         window.clearTimeout(stepAdvanceTimerRef.current)
         stepAdvanceTimerRef.current = null
       }
@@ -676,8 +679,7 @@ export function GroupTicketsExplorer({
     buildInitialMultiCityLegs(
       todayPkt,
       normalizedLockedOrigin ?? (initialOrigin?.trim().toUpperCase() || null),
-      normalizedLockedDest ??
-        (initialDestination?.trim().toUpperCase() || null)
+      normalizedLockedDest ?? (initialDestination?.trim().toUpperCase() || null)
     )
   )
 
@@ -940,7 +942,7 @@ export function GroupTicketsExplorer({
     }
     return Array.from(counts.entries())
       .sort((a, b) => {
-        if ((a[1] > 0) !== (b[1] > 0)) return a[1] > 0 ? -1 : 1
+        if (a[1] > 0 !== b[1] > 0) return a[1] > 0 ? -1 : 1
         const idxA = STANDARD_ORIGIN_ORDER.indexOf(a[0])
         const idxB = STANDARD_ORIGIN_ORDER.indexOf(b[0])
         if (idxA !== -1 && idxB !== -1) return idxA - idxB
@@ -976,7 +978,7 @@ export function GroupTicketsExplorer({
     }
     return Array.from(counts.entries())
       .sort((a, b) => {
-        if ((a[1] > 0) !== (b[1] > 0)) return a[1] > 0 ? -1 : 1
+        if (a[1] > 0 !== b[1] > 0) return a[1] > 0 ? -1 : 1
         const idxA = STANDARD_DEST_ORDER.indexOf(a[0])
         const idxB = STANDARD_DEST_ORDER.indexOf(b[0])
         if (idxA !== -1 && idxB !== -1) return idxA - idxB
@@ -1218,8 +1220,8 @@ export function GroupTicketsExplorer({
     for (const item of dateStripItems) {
       const isLowest = Boolean(
         hasGlobalLowest &&
-          item.lowestPkr !== null &&
-          item.lowestPkr === globalLowestPkr
+        item.lowestPkr !== null &&
+        item.lowestPkr === globalLowestPkr
       )
       const compactLabel =
         showDatePrices && item.lowestPkr !== null && item.lowestPkr > 0
@@ -1251,10 +1253,7 @@ export function GroupTicketsExplorer({
       if (!item.eligible || !item.ticket.isRoundTrip || !item.ticket.returnDate)
         continue
       if (selectedDate && item.ticket.outboundDate !== selectedDate) continue
-      if (
-        selectedDate &&
-        item.ticket.returnDate < selectedDate
-      ) {
+      if (selectedDate && item.ticket.returnDate < selectedDate) {
         continue
       }
       if (!matchesCoreWithoutDate(item)) continue
@@ -1276,7 +1275,8 @@ export function GroupTicketsExplorer({
     )
     const meta: Record<string, CalendarDayMeta> = {}
     for (const [iso, info] of sorted) {
-      const hasPrice = showDatePrices && info.lowestPkr < Number.MAX_SAFE_INTEGER
+      const hasPrice =
+        showDatePrices && info.lowestPkr < Number.MAX_SAFE_INTEGER
       meta[iso] = {
         label: hasPrice ? formatCompactPkrFare(info.lowestPkr) : undefined,
         count: info.count,
@@ -1716,9 +1716,7 @@ export function GroupTicketsExplorer({
           label: `${winDef.label}`,
           onRemove: () =>
             React.startTransition(() => {
-              setSelectedTimeWindows((prev) =>
-                prev.filter((k) => k !== winKey)
-              )
+              setSelectedTimeWindows((prev) => prev.filter((k) => k !== winKey))
               setVisibleLimit(PAGE_BATCH_SIZE)
             }),
         })
@@ -1731,9 +1729,7 @@ export function GroupTicketsExplorer({
         label: found?.shortName ?? carrierKey,
         onRemove: () =>
           React.startTransition(() => {
-            setSelectedAirlines((prev) =>
-              prev.filter((k) => k !== carrierKey)
-            )
+            setSelectedAirlines((prev) => prev.filter((k) => k !== carrierKey))
             setVisibleLimit(PAGE_BATCH_SIZE)
           }),
       })
@@ -1849,7 +1845,10 @@ export function GroupTicketsExplorer({
         if (patch.departureDate) {
           for (let j = index + 1; j < next.length; j++) {
             const later = next[j]!
-            if (later.departureDate && later.departureDate < patch.departureDate) {
+            if (
+              later.departureDate &&
+              later.departureDate < patch.departureDate
+            ) {
               next[j] = { ...later, departureDate: patch.departureDate }
             }
           }
@@ -1859,10 +1858,7 @@ export function GroupTicketsExplorer({
 
       if (opts?.advanceFrom === "origin" && patch.originCode) {
         advanceSearchStep(`leg-${index}-destination`)
-      } else if (
-        opts?.advanceFrom === "destination" &&
-        patch.destinationCode
-      ) {
+      } else if (opts?.advanceFrom === "destination" && patch.destinationCode) {
         advanceSearchStep(`leg-${index}-departure`)
       } else if (opts?.advanceFrom === "departure" && patch.departureDate) {
         if (index + 1 < multiCityLegs.length) {
@@ -2192,8 +2188,10 @@ export function GroupTicketsExplorer({
     eligibleItems.length === 0 &&
     Boolean(
       effectiveOrigin &&
-        effectiveDestination &&
-        (selectedDate || selectedReturnDate || routeEconomyAlternatives.length === 0)
+      effectiveDestination &&
+      (selectedDate ||
+        selectedReturnDate ||
+        routeEconomyAlternatives.length === 0)
     )
 
   const filterRailProps = {
@@ -2261,7 +2259,7 @@ export function GroupTicketsExplorer({
             }
             setVisibleLimit(PAGE_BATCH_SIZE)
           })
-            closeSearchStep()
+          closeSearchStep()
         }}
         activeStep={activeStep}
         onOpenStep={openSearchStep}
@@ -2312,7 +2310,7 @@ export function GroupTicketsExplorer({
       {isCustomQuotePrimaryMode ? (
         /* Hybrid Mode A: Multi-city OR Premium Cabin (Business / First / Premium Economy) */
         <div ref={cardsContainerRef} className="flex flex-col gap-4">
-          <CustomFlightQuoteCard
+          <LazyCustomFlightQuoteCard
             key={`${tripMode}:${cabinClass}:${effectiveOrigin ?? ""}:${effectiveDestination ?? ""}:${selectedDate}:${selectedReturnDate}:${multiCityLegs.map((l) => `${l.originCode ?? ""}-${l.destinationCode ?? ""}-${l.departureDate}`).join(",")}`}
             tripMode={tripMode}
             cabinClass={cabinClass}
@@ -2373,42 +2371,47 @@ export function GroupTicketsExplorer({
               <GroupTicketsFilterRail {...filterRailProps} idPrefix="desktop" />
             </aside>
 
-            {/* Mobile Bottom Filter Sheet */}
-            <Sheet open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
-              <SheetContent
-                side="bottom"
-                className="max-h-[85vh] overflow-y-auto rounded-t-3xl p-5"
+            {/* Mobile Bottom Filter Sheet (mounts content only when opened) */}
+            {mobileFiltersOpen ? (
+              <Sheet
+                open={mobileFiltersOpen}
+                onOpenChange={setMobileFiltersOpen}
               >
-                <SheetHeader className="border-b border-border pb-3 text-left">
-                  <SheetTitle className="text-base font-bold text-foreground">
-                    Filter Flights
-                  </SheetTitle>
-                  <SheetDescription className="text-xs text-muted-foreground">
-                    {eligibleItems.length}{" "}
-                    {eligibleItems.length === 1 ? "flight" : "flights"}{" "}
-                    available
-                  </SheetDescription>
-                </SheetHeader>
+                <SheetContent
+                  side="bottom"
+                  className="max-h-[85vh] overflow-y-auto rounded-t-3xl p-5"
+                >
+                  <SheetHeader className="border-b border-border pb-3 text-left">
+                    <SheetTitle className="text-base font-bold text-foreground">
+                      Filter Flights
+                    </SheetTitle>
+                    <SheetDescription className="text-xs text-muted-foreground">
+                      {eligibleItems.length}{" "}
+                      {eligibleItems.length === 1 ? "flight" : "flights"}{" "}
+                      available
+                    </SheetDescription>
+                  </SheetHeader>
 
-                <div className="py-4">
-                  <GroupTicketsFilterRail
-                    {...filterRailProps}
-                    idPrefix="mobile"
-                  />
-                </div>
+                  <div className="py-4">
+                    <GroupTicketsFilterRail
+                      {...filterRailProps}
+                      idPrefix="mobile"
+                    />
+                  </div>
 
-                <div className="sticky bottom-0 border-t border-border bg-card pt-3">
-                  <Button
-                    type="button"
-                    onClick={() => setMobileFiltersOpen(false)}
-                    className="min-h-11 w-full rounded-xl bg-primary text-xs font-bold text-primary-foreground hover:bg-primary-hover"
-                  >
-                    Show {eligibleItems.length}{" "}
-                    {eligibleItems.length === 1 ? "flight" : "flights"}
-                  </Button>
-                </div>
-              </SheetContent>
-            </Sheet>
+                  <div className="sticky bottom-0 border-t border-border bg-card pt-3">
+                    <Button
+                      type="button"
+                      onClick={() => setMobileFiltersOpen(false)}
+                      className="min-h-11 w-full rounded-xl bg-primary text-xs font-bold text-primary-foreground hover:bg-primary-hover"
+                    >
+                      Show {eligibleItems.length}{" "}
+                      {eligibleItems.length === 1 ? "flight" : "flights"}
+                    </Button>
+                  </div>
+                </SheetContent>
+              </Sheet>
+            ) : null}
 
             {/* Right Results Column */}
             <div className="flex w-full min-w-0 flex-1 flex-col gap-3">
@@ -2583,7 +2586,7 @@ export function GroupTicketsExplorer({
                 {eligibleItems.length > 0 ? (
                   <>
                     {viewMode === "cards" ? (
-                      visibleEligibleCards.map((item) => (
+                      visibleEligibleCards.map((item, idx) => (
                         <GroupTicketFlightCard
                           key={item.ticket.id}
                           item={item}
@@ -2593,14 +2596,17 @@ export function GroupTicketsExplorer({
                             item.effectiveOffer.adultPricePkr ===
                               lowestEligibleAdultPkr
                           }
-                          isExpanded={Boolean(expandedTicketIds[item.ticket.id])}
+                          isExpanded={Boolean(
+                            expandedTicketIds[item.ticket.id]
+                          )}
                           hideCorridorLink={isCorridorLocked}
+                          deferOffscreen={idx >= 3}
                           onToggleExpand={handleToggleExpand}
                           onBookSeats={handleBookSeats}
                         />
                       ))
                     ) : (
-                      <GroupTicketsScheduleTable
+                      <LazyGroupTicketsScheduleTable
                         groups={scheduleTableData.groups}
                         party={travelers}
                         lockedOrigin={normalizedLockedOrigin}
@@ -2628,7 +2634,7 @@ export function GroupTicketsExplorer({
                   </>
                 ) : showExactDateCustomQuoteFallback ? (
                   <div className="flex flex-col gap-4">
-                    <CustomFlightQuoteCard
+                    <LazyCustomFlightQuoteCard
                       key={`fallback:${tripMode}:${effectiveOrigin ?? ""}:${effectiveDestination ?? ""}:${selectedDate}:${selectedReturnDate}`}
                       tripMode={tripMode}
                       cabinClass={cabinClass}
