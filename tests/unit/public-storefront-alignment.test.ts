@@ -100,6 +100,7 @@ const AC8_SLOPLINT_TARGETS = [
   "components/public/group-booking-modal.tsx",
   "components/public/group-packages-section.tsx",
   "components/public/group-ticket-booking-modal.tsx",
+  "components/public/group-tickets",
   "components/public/group-tickets-explorer.tsx",
   "components/public/hajj-inquiry-section.tsx",
   "components/public/hero-slider.tsx",

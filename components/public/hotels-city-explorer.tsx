@@ -514,6 +514,7 @@ export function HotelsCityExplorer({
           >
             <Link
               href="/hotels/makkah"
+              prefetch={false}
               aria-current={city === "makkah" ? "page" : undefined}
               className={cn(
                 "inline-flex min-h-9 items-center rounded-lg px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none",
@@ -526,6 +527,7 @@ export function HotelsCityExplorer({
             </Link>
             <Link
               href="/hotels/madinah"
+              prefetch={false}
               aria-current={city === "madinah" ? "page" : undefined}
               className={cn(
                 "inline-flex min-h-9 items-center rounded-lg px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none",
@@ -727,6 +729,7 @@ export function HotelsCityExplorer({
                           <h3 className="font-heading text-base leading-snug font-bold tracking-[-0.015em] text-primary sm:text-lg">
                             <Link
                               href={detailHref}
+                              prefetch={false}
                               className="underline decoration-transparent underline-offset-4 transition-colors hover:text-gold-text hover:decoration-gold-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
                             >
                               {displayName}
@@ -839,12 +842,14 @@ export function HotelsCityExplorer({
                           />
                           <Link
                             href={packagesHref}
+                            prefetch={false}
                             className="inline-flex min-h-10 w-full items-center justify-center rounded-xl border border-border bg-secondary px-4 py-2 text-xs font-semibold whitespace-nowrap text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                           >
                             View Packages
                           </Link>
                           <Link
                             href={plannerHref}
+                            prefetch={false}
                             rel="nofollow"
                             className="inline-flex min-h-7 items-center justify-center text-xs font-medium text-muted-foreground underline decoration-border underline-offset-4 transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
                           >

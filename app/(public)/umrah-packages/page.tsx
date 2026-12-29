@@ -103,6 +103,7 @@ export default async function UmrahPackagesHubPage() {
               </div>
               <Link
                 href="/custom-umrah?preset=complete_umrah"
+                prefetch={false}
                 rel="nofollow"
                 className="inline-flex min-h-10 shrink-0 items-center gap-1.5 self-start rounded-xl border border-border bg-card px-4 py-2 text-xs font-semibold whitespace-nowrap text-primary transition-colors hover:border-primary hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none sm:self-auto"
               >
@@ -121,6 +122,7 @@ export default async function UmrahPackagesHubPage() {
                   <Link
                     key={city.slug}
                     href={`/umrah-packages/${city.routeSegment}`}
+                    prefetch={false}
                     className="group flex min-h-20 flex-col justify-between gap-2 rounded-xl border border-border bg-card p-4 transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 motion-reduce:transition-none"
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -172,6 +174,7 @@ export default async function UmrahPackagesHubPage() {
                         <li key={`national-${dur.slug}`}>
                           <Link
                             href={`/umrah-packages/${dur.slug}`}
+                            prefetch={false}
                             className="inline-flex min-h-7 items-center text-xs font-bold text-primary underline-offset-4 transition-colors hover:text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                           >
                             {dur.label} Umrah Packages from Pakistan
@@ -186,6 +189,7 @@ export default async function UmrahPackagesHubPage() {
                           <li key={`${citySlug}-${dur.slug}`}>
                             <Link
                               href={`/umrah-packages/from-${citySlug}/${dur.slug}`}
+                              prefetch={false}
                               className="inline-flex min-h-7 items-center text-xs font-medium text-primary underline-offset-4 transition-colors hover:text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                             >
                               {dur.label} Umrah from {cityInfo.cityName}
@@ -206,6 +210,7 @@ export default async function UmrahPackagesHubPage() {
                       <li key={`lahore-${monthFacet.slug}`}>
                         <Link
                           href={`/umrah-packages/from-lahore/${monthFacet.slug}`}
+                          prefetch={false}
                           className="inline-flex min-h-7 items-center text-xs font-medium text-primary underline-offset-4 transition-colors hover:text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                         >
                           {monthFacet.label} Lahore Umrah
@@ -216,6 +221,7 @@ export default async function UmrahPackagesHubPage() {
                       <li key={`lahore-${tierFacet.slug}`}>
                         <Link
                           href={`/umrah-packages/from-lahore/${tierFacet.slug}`}
+                          prefetch={false}
                           className="inline-flex min-h-7 items-center text-xs font-medium text-primary underline-offset-4 transition-colors hover:text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                         >
                           {tierFacet.label} Lahore Umrah
@@ -233,6 +239,7 @@ export default async function UmrahPackagesHubPage() {
                     <li>
                       <Link
                         href="/ramadan-umrah-2027"
+                        prefetch={false}
                         className="inline-flex min-h-7 items-center text-xs font-medium text-primary underline-offset-4 transition-colors hover:text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                       >
                         Ramadan 2027 Umrah Packages
@@ -241,6 +248,7 @@ export default async function UmrahPackagesHubPage() {
                     <li>
                       <Link
                         href="/group-tickets"
+                        prefetch={false}
                         className="inline-flex min-h-7 items-center text-xs font-medium text-primary underline-offset-4 transition-colors hover:text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                       >
                         Confirmed Group Air Tickets
@@ -249,6 +257,7 @@ export default async function UmrahPackagesHubPage() {
                     <li>
                       <Link
                         href="/custom-umrah"
+                        prefetch={false}
                         className="inline-flex min-h-7 items-center text-xs font-medium text-primary underline-offset-4 transition-colors hover:text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                       >
                         Custom 5-Pillar Umrah
@@ -257,6 +266,7 @@ export default async function UmrahPackagesHubPage() {
                     <li>
                       <Link
                         href="/umrah-visa"
+                        prefetch={false}
                         className="inline-flex min-h-7 items-center text-xs font-medium text-primary underline-offset-4 transition-colors hover:text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                       >
                         Saudi Umrah Visa PKR Rates
@@ -265,6 +275,7 @@ export default async function UmrahPackagesHubPage() {
                     <li>
                       <Link
                         href="/hotels/makkah"
+                        prefetch={false}
                         className="inline-flex min-h-7 items-center text-xs font-medium text-primary underline-offset-4 transition-colors hover:text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                       >
                         Makkah Haram Hotels
@@ -273,6 +284,7 @@ export default async function UmrahPackagesHubPage() {
                     <li>
                       <Link
                         href="/hotels/madinah"
+                        prefetch={false}
                         className="inline-flex min-h-7 items-center text-xs font-medium text-primary underline-offset-4 transition-colors hover:text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                       >
                         Madinah Markaziyah Hotels
@@ -281,6 +293,7 @@ export default async function UmrahPackagesHubPage() {
                     <li>
                       <Link
                         href="/ziyarat"
+                        prefetch={false}
                         className="inline-flex min-h-7 items-center text-xs font-medium text-primary underline-offset-4 transition-colors hover:text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                       >
                         Makkah &amp; Madinah Ziyarat
@@ -289,6 +302,7 @@ export default async function UmrahPackagesHubPage() {
                     <li>
                       <Link
                         href="/hajj-2027"
+                        prefetch={false}
                         className="inline-flex min-h-7 items-center text-xs font-medium text-primary underline-offset-4 transition-colors hover:text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                       >
                         Hajj 2027 Pre-Registration
@@ -297,6 +311,7 @@ export default async function UmrahPackagesHubPage() {
                     <li>
                       <Link
                         href="/faq"
+                        prefetch={false}
                         className="inline-flex min-h-7 items-center text-xs font-medium text-primary underline-offset-4 transition-colors hover:text-gold-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                       >
                         Pilgrimage FAQs
@@ -327,6 +342,7 @@ export default async function UmrahPackagesHubPage() {
               </div>
               <Link
                 href="/ramadan-umrah-2027"
+                prefetch={false}
                 className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 self-start rounded-xl bg-primary px-4 py-2 text-xs font-bold whitespace-nowrap text-primary-foreground transition-colors hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 motion-reduce:transition-none sm:self-auto"
               >
                 <span>Explore Ramadan 2027</span>

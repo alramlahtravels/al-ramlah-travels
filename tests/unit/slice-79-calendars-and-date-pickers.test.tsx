@@ -673,9 +673,11 @@ describe("Slice 79 (Spec 0059): Travel-Grade Calendars & Date Pickers", () => {
 
   it("enforces GroupTicketsExplorer quick-date disabled/defaultMonth/fares + filter-aware ribbon and UmrahPackagesExplorer open-seat PKT month guards (covers: AC-8, AC-9)", () => {
     // covers: AC-8, AC-9
-    const ticketsSource = readWebFile(
-      "components/public/group-tickets-explorer.tsx"
-    )
+    const ticketsSource = [
+      readWebFile("components/public/group-tickets-explorer.tsx"),
+      readWebFile("components/public/group-tickets/weekly-fare-strip.tsx"),
+      readWebFile("lib/domain/group-ticket-display.ts"),
+    ].join("\n")
     expect(ticketsSource).toContain("buildValidCorridorRouteSlug")
     expect(ticketsSource).toContain("function formatTicketBaggageLabel")
     expect(ticketsSource).toContain("kg checked")

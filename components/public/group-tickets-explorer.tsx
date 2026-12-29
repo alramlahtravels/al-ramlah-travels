@@ -9,51 +9,44 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react"
 import dynamic from "next/dynamic"
-import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import {
-  ArrowLeftRight,
-  ArrowRight,
   CalendarDays,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   ChevronUp,
   Compass,
-  Luggage,
+  LayoutList,
   MessageCircle,
-  Plane,
   RotateCcw,
-  Search,
   SlidersHorizontal,
-  Ticket,
-  Utensils,
+  Table2,
   X,
 } from "lucide-react"
-import { AirlineLogo } from "@/components/public/airline-logo"
+import { cn } from "cn"
 import { ArabicText } from "@/components/public/arabic-text"
-import { formatPkr } from "@/components/public/public-utils"
+import { CustomFlightQuoteCard } from "@/components/public/group-tickets/custom-flight-quote-card"
 import {
-  formatFlightStopSummary,
-  formatTriStateMealLabel,
-} from "@/components/seo/umrah-pricing-helpers"
+  GroupTicketsFilterRail,
+  type FilterRailAirlineOption,
+} from "@/components/public/group-tickets/filter-rail"
+import { GroupTicketFlightCard } from "@/components/public/group-tickets/flight-card"
+import { GroupTicketsScheduleTable } from "@/components/public/group-tickets/schedule-table"
+import {
+  GroupTicketsSearchBar,
+  type AirportComboboxOption,
+  type GuidedSearchStepKey,
+} from "@/components/public/group-tickets/search-bar"
+import { WeeklyFareStrip } from "@/components/public/group-tickets/weekly-fare-strip"
+import {
+  formatPkr,
+  getTodayPktIso,
+} from "@/components/public/public-utils"
 import { useTrackedWaMeUrl } from "@/components/seo/utm-tracker"
-import { resolveMatchedTicketOffer } from "@/lib/umrah/display-formatters"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import {
-  Calendar,
-  type CalendarDayMeta,
-  useIsDesktopCalendar,
-} from "@/components/ui/calendar"
-import { Checkbox } from "@/components/ui/checkbox"
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible"
+import type { CalendarDayMeta } from "@/components/ui/calendar"
 import {
   Empty,
   EmptyContent,
@@ -63,54 +56,99 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from "@/components/ui/input-group"
-import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
 import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
-import {
   Sheet,
-  SheetClose,
   SheetContent,
   SheetDescription,
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
-import { CalendarFooterBar } from "@/components/ui/themed-date-picker"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import {
+  addDaysIso,
   formatCompactPkrFare,
-  formatDisplayDate,
   formatRibbonDayLabel,
   getTodayPktDate,
-  getTodayPktIso,
   parseIsoCalendarDate,
   toIsoCalendarDate,
 } from "@/lib/domain/date-formatters"
+import {
+  buildAirlineInsights,
+  buildGroupedScheduleTableSlices,
+  buildSortTabSummaries,
+  DEPARTURE_TIME_WINDOW_DEFINITIONS,
+  deriveGroupTicketDisplay,
+  formatFlightDate,
+  formatFlightTime,
+  formatTicketBaggageLabel,
+  hasCheckedBaggageIncluded,
+  matchesSectorPreset,
+  normalizeCabinClassParam,
+  normalizeSectorPresetParam,
+  normalizeTripModeParam,
+  resolveAirportOptionDisplay,
+  resolveDefaultTripMode,
+  shouldDisplayDatePrices,
+  sortGroupTickets,
+  STANDARD_DEST_ORDER,
+  STANDARD_ORIGIN_ORDER,
+  type DepartureTimeWindowKey,
+  type DerivedGroupTicketItem,
+  type FlightCabinClassKey,
+  type FlightMultiCityLeg,
+  type FlightSearchTripMode,
+  type GroupTicketPartyCounts,
+  type GroupTicketSectorPresetKey,
+  type GroupTicketSortKey,
+  type GroupTicketStopsFilterKey,
+  type GroupTicketTripFilterKey,
+  type GroupTicketViewMode,
+  type StayDurationBucketKey,
+} from "@/lib/domain/group-ticket-display"
 import type {
   PublicGroupTicketCategory,
   PublicGroupTicketDto,
 } from "@/lib/seo/public-queries"
-import {
-  buildValidCorridorRouteSlug,
-  resolveAirportDirectoryEntry,
-} from "@/lib/seo/slugs"
-import { formatAirlineShortName } from "@/lib/umrah/display-formatters"
-import { cn } from "@/lib/utils"
+import { buildValidCorridorRouteSlug } from "@/lib/seo/slugs"
+
+export {
+  formatFlightTime,
+  formatTicketBaggageLabel,
+  hasCheckedBaggageIncluded,
+}
+
+export function resolveExplorerCorridorSlug(
+  originCode: string,
+  destinationCode: string
+): string | null {
+  return buildValidCorridorRouteSlug(originCode, destinationCode)
+}
+export type {
+  DepartureTimeWindowKey,
+  FlightCabinClassKey,
+  FlightMultiCityLeg,
+  FlightSearchTripMode,
+  GroupTicketPartyCounts,
+  GroupTicketSectorPresetKey,
+  GroupTicketSortKey,
+  GroupTicketStopsFilterKey,
+  GroupTicketTripFilterKey,
+  GroupTicketViewMode,
+  StayDurationBucketKey,
+}
+
+export type CategoryFilterKey =
+  | GroupTicketSectorPresetKey
+  | PublicGroupTicketCategory
+export type TripTypeFilterKey = GroupTicketTripFilterKey
+export type SortKey = GroupTicketSortKey
+
+const PAGE_BATCH_SIZE = 20
 
 const LazyGroupTicketBookingModal = dynamic(() =>
   import("@/components/public/group-ticket-booking-modal").then(
@@ -118,218 +156,69 @@ const LazyGroupTicketBookingModal = dynamic(() =>
   )
 )
 
-export type CategoryFilterKey = "all" | PublicGroupTicketCategory
-export type TripTypeFilterKey = "all" | "return" | "oneway"
-export type SortKey = "lowest_fare" | "earliest" | "most_seats"
-
-const PAGE_BATCH_SIZE = 20
-
-const CATEGORY_FILTERS: ReadonlyArray<{
-  key: CategoryFilterKey
-  label: string
-}> = [
-  { key: "all", label: "All Sectors" },
-  { key: "umrah", label: "Umrah Return" },
-  { key: "ksa_one_way", label: "KSA One-Way" },
-  { key: "uae_one_way", label: "UAE One-Way" },
-  { key: "gulf_other", label: "Gulf" },
-  { key: "uk_other", label: "UK" },
-]
-
-const CATEGORY_BADGE_LABELS: Record<PublicGroupTicketCategory, string> = {
-  umrah: "Umrah Return",
-  ksa_one_way: "KSA One-Way",
-  uae_one_way: "UAE One-Way",
-  gulf_other: "Gulf",
-  uk_other: "UK",
-}
-
-const STANDARD_ORIGIN_ORDER = [
-  "LHE",
-  "KHI",
-  "ISB",
-  "MUX",
-  "SKT",
-  "LYP",
-  "PEW",
-  "UET",
-  "DGK",
-  "RYK",
-  "GWD",
-  "SKZ",
-  "BHV",
-]
-const STANDARD_DEST_ORDER = [
-  "JED",
-  "MED",
-  "RUH",
-  "DMM",
-  "ELQ",
-  "TUU",
-  "TIF",
-  "YNB",
-  "GIZ",
-  "AHB",
-  "HAS",
-  "ABT",
-  "DXB",
-  "SHJ",
-  "AUH",
-  "RKT",
-  "AAN",
-  "FJR",
-  "MCT",
-  "SLL",
-  "OHS",
-  "BAH",
-  "DOH",
-  "KWI",
-  "IST",
-  "LHR",
-  "MAN",
-  "BHX",
-  "EDI",
-]
-
-function compareAsciiAsc(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0
-}
-
-function formatFlightTime(rawTime: string | null | undefined): string {
-  const trimmed = (rawTime ?? "").trim()
-  if (!trimmed) return ""
-  return trimmed.replace(/(\b\d{1,2}:\d{2}):00\b/g, "$1")
-}
-
-function formatFlightDate(isoDate: string | null | undefined): string {
-  if (!isoDate) return "Schedule pending"
-  const trimmed = isoDate.trim()
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    return formatDisplayDate(trimmed, "Schedule pending")
+const LazyCalendar = dynamic(
+  () => import("@/components/ui/calendar").then((mod) => mod.Calendar),
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        aria-hidden="true"
+        className="flex h-[320px] w-[280px] flex-col gap-3 p-4 md:w-[560px]"
+      >
+        <Skeleton className="h-7 w-40 rounded-lg" />
+        <Skeleton className="h-full w-full flex-1 rounded-xl" />
+      </div>
+    ),
   }
-  const dmyMatch =
-    /^(\d{1,2})-([A-Za-z]{3})-(\d{4})(?:\s+(\d{1,2}:\d{2})(?::00)?)?$/.exec(
-      trimmed
-    )
-  if (dmyMatch) {
-    const day = dmyMatch[1]!.padStart(2, "0")
-    const month = dmyMatch[2]!
-    const year = dmyMatch[3]!
-    const time = dmyMatch[4]
-    return time
-      ? `${day} ${month} ${year} (${time})`
-      : `${day} ${month} ${year}`
-  }
-  return trimmed.replace(/(\b\d{1,2}:\d{2}):00\b/g, "$1")
-}
+)
 
-function formatSingleLegBaggage(first: number, second: number): string {
-  if (second <= 10) {
-    return `${first} kg checked + ${second} kg cabin`
-  }
-  return `${first} + ${second} kg`
-}
+const CalendarFooterBar = dynamic(
+  () =>
+    import("@/components/ui/themed-date-picker").then(
+      (mod) => mod.CalendarFooterBar
+    ),
+  { ssr: false }
+)
 
-function formatTicketBaggageLabel(
-  allowance: string | null | undefined
-): string {
-  const trimmed = (allowance ?? "").trim()
-  if (!trimmed) return "Standard Baggage"
-  const singleMatch = /^\s*(\d+)\s*\+\s*(\d+)\s*(?:kg)?\s*$/i.exec(trimmed)
-  if (singleMatch) {
-    const first = Number(singleMatch[1])
-    const second = Number(singleMatch[2])
-    if (Number.isFinite(first) && Number.isFinite(second)) {
-      return formatSingleLegBaggage(first, second)
-    }
-  }
-  const dualMatch =
-    /^\s*(\d+)\s*\+\s*(\d+)\s*(?:kg)?[\s,/]+(\d+)\s*\+\s*(\d+)\s*(?:kg)?\s*$/i.exec(
-      trimmed
-    )
-  if (dualMatch) {
-    const a1 = Number(dualMatch[1])
-    const a2 = Number(dualMatch[2])
-    const b1 = Number(dualMatch[3])
-    const b2 = Number(dualMatch[4])
-    if (
-      Number.isFinite(a1) &&
-      Number.isFinite(a2) &&
-      Number.isFinite(b1) &&
-      Number.isFinite(b2)
-    ) {
-      if (a1 === b1 && a2 === b2) {
-        return formatSingleLegBaggage(a1, a2)
-      }
-      return `Out ${a1}+${a2} kg / Ret ${b1}+${b2} kg`
-    }
-  }
-  return trimmed
-}
+const DESKTOP_CALENDAR_MEDIA = "(min-width: 768px)"
 
-export function hasCheckedBaggageIncluded(
-  allowance: string | null | undefined
-): boolean {
-  const text = (allowance ?? "").trim().toLowerCase()
-  if (!text) return false
+function subscribeDesktopCalendar(onStoreChange: () => void): () => void {
   if (
-    text === "-" ||
-    text.startsWith("-kg") ||
-    text.startsWith("- kg") ||
-    /^[-–—]+\s*kg\b/.test(text) ||
-    text === "0 kg" ||
-    text === "0kg" ||
-    text === "no bag" ||
-    text === "no baggage" ||
-    text.includes("hand carry only") ||
-    text.includes("cabin only") ||
-    text.includes("no checked")
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function"
+  ) {
+    return () => {}
+  }
+  const mql = window.matchMedia(DESKTOP_CALENDAR_MEDIA)
+  if (typeof mql.addEventListener !== "function") {
+    return () => {}
+  }
+  mql.addEventListener("change", onStoreChange)
+  return () => mql.removeEventListener("change", onStoreChange)
+}
+
+function getDesktopCalendarSnapshot(): boolean {
+  if (
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function"
   ) {
     return false
   }
-  const plusMatch = /^(\d+(?:\.\d+)?)\s*\+\s*(\d+(?:\.\d+)?)/.exec(text)
-  if (plusMatch) {
-    const checkedKg = Number(plusMatch[1])
-    return Number.isFinite(checkedKg) && checkedKg > 0
-  }
-  const leadingNumMatch = /^(\d+(?:\.\d+)?)\s*k?g\b/.exec(text)
-  if (leadingNumMatch) {
-    const kg = Number(leadingNumMatch[1])
-    return Number.isFinite(kg) && kg > 0
-  }
-  const anyPositiveNum = /(\d+(?:\.\d+)?)/.exec(text)
-  if (anyPositiveNum) {
-    const kg = Number(anyPositiveNum[1])
-    return Number.isFinite(kg) && kg > 0
-  }
-  return false
+  return window.matchMedia(DESKTOP_CALENDAR_MEDIA).matches
 }
 
-function isTicketFamilyEligible(ticket: PublicGroupTicketDto): boolean {
-  if (ticket.allowsChildren !== false && ticket.allowsInfants !== false) {
-    return true
-  }
-  if (ticket.hasChildFriendlyBackup) return true
-  return (ticket.backupOffers ?? []).some(
-    (b) => b.allowsChildren !== false && b.allowsInfants !== false
+function useIsDesktopCalendar(): boolean {
+  return useSyncExternalStore(
+    subscribeDesktopCalendar,
+    getDesktopCalendarSnapshot,
+    () => false
   )
 }
 
-function toggleCode(list: string[], code: string): string[] {
-  return list.includes(code)
-    ? list.filter((item) => item !== code)
-    : [...list, code]
-}
-
-interface HydratedUrlFilters {
-  origin?: string
-  dest?: string
-  category?: CategoryFilterKey
-  trip?: TripTypeFilterKey
-  date?: string
-  adults?: number
-  children?: number
-  infants?: number
+function toggleItem<T extends string>(list: ReadonlyArray<T>, value: T): T[] {
+  return list.includes(value)
+    ? list.filter((item) => item !== value)
+    : [...list, value]
 }
 
 function parseBoundedIntParam(
@@ -345,66 +234,163 @@ function parseBoundedIntParam(
   return num
 }
 
-function normalizeCategoryParam(
+function normalizeStopsParam(
   raw: string | null
-): CategoryFilterKey | undefined {
+): GroupTicketStopsFilterKey | undefined {
   if (!raw) return undefined
   const val = raw.trim().toLowerCase()
   if (
-    val === "all" ||
-    val === "umrah" ||
-    val === "ksa_one_way" ||
-    val === "uae_one_way" ||
-    val === "gulf_other" ||
-    val === "uk_other"
+    val === "any" ||
+    val === "direct" ||
+    val === "one_stop" ||
+    val === "two_plus"
+  ) {
+    return val
+  }
+  if (val === "nonstop" || val === "0") return "direct"
+  if (val === "1") return "one_stop"
+  if (val === "2") return "two_plus"
+  return undefined
+}
+
+function normalizeSortParam(
+  raw: string | null
+): GroupTicketSortKey | undefined {
+  if (!raw) return undefined
+  const val = raw.trim().toLowerCase()
+  if (
+    val === "best_value" ||
+    val === "lowest_fare" ||
+    val === "earliest" ||
+    val === "direct_first"
   ) {
     return val
   }
   return undefined
 }
 
-function normalizeTripParam(raw: string | null): TripTypeFilterKey | undefined {
+function normalizeViewParam(
+  raw: string | null
+): GroupTicketViewMode | undefined {
   if (!raw) return undefined
   const val = raw.trim().toLowerCase()
-  if (val === "return" || val === "round_trip") return "return"
-  if (val === "oneway" || val === "one_way") return "oneway"
-  if (val === "all") return "all"
+  if (val === "cards" || val === "table") return val
   return undefined
+}
+
+const VALID_TIME_WINDOW_KEYS = new Set<DepartureTimeWindowKey>([
+  "early_morning",
+  "morning",
+  "afternoon",
+  "evening",
+])
+
+interface HydratedUrlFilters {
+  origin?: string
+  dest?: string
+  legacyCategory?: GroupTicketSectorPresetKey
+  tripMode?: FlightSearchTripMode
+  legacyTripAll?: boolean
+  date?: string
+  returnDate?: string
+  adults?: number
+  children?: number
+  infants?: number
+  cabin?: FlightCabinClassKey
+  stops?: GroupTicketStopsFilterKey
+  timeWindows?: DepartureTimeWindowKey[]
+  airlines?: string[]
+  maxPrice?: number
+  sort?: GroupTicketSortKey
+  view?: GroupTicketViewMode
 }
 
 function GroupTicketsUrlHydrator({
   onHydrate,
 }: {
-  onHydrate: (filters: HydratedUrlFilters) => void
+  onHydrate: (filters: HydratedUrlFilters, rawSearch: string) => void
 }): null {
   const searchParams = useSearchParams()
   const serialized = searchParams?.toString() ?? ""
 
   useEffect(() => {
-    if (!serialized) return
     const params = new URLSearchParams(serialized)
+    if (!serialized) {
+      onHydrate({}, "")
+      return
+    }
     const originRaw = params.get("origin")?.trim().toUpperCase()
     const destRaw = params.get("dest")?.trim().toUpperCase()
     const dateRaw = params.get("date")?.trim()
+    const returnDateRaw = params.get("returnDate")?.trim()
+    const rawTripParam = params.get("trip")?.trim().toLowerCase()
+    const rawCatParam = params.get("category")
+
     const parsedAdults = parseBoundedIntParam(params.get("adults"), 1, 30)
     const parsedChildren = parseBoundedIntParam(params.get("children"), 0, 20)
     const rawInfants = parseBoundedIntParam(params.get("infants"), 0, 10)
+    const effectiveAdultsForClamp = parsedAdults ?? 1
     const parsedInfants =
-      rawInfants !== undefined && parsedAdults !== undefined
-        ? Math.min(rawInfants, parsedAdults)
-        : rawInfants
+      rawInfants !== undefined
+        ? Math.min(rawInfants, effectiveAdultsForClamp)
+        : undefined
 
-    onHydrate({
-      origin: originRaw && /^[A-Z]{3}$/.test(originRaw) ? originRaw : undefined,
-      dest: destRaw && /^[A-Z]{3}$/.test(destRaw) ? destRaw : undefined,
-      category: normalizeCategoryParam(params.get("category")),
-      trip: normalizeTripParam(params.get("trip")),
-      date:
-        dateRaw && /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : undefined,
-      adults: parsedAdults,
-      children: parsedChildren,
-      infants: parsedInfants,
-    })
+    const rawTimes = params.get("time")
+    const timeWindows = rawTimes
+      ? rawTimes
+          .split(",")
+          .map((s) => s.trim().toLowerCase() as DepartureTimeWindowKey)
+          .filter((k) => VALID_TIME_WINDOW_KEYS.has(k))
+      : undefined
+
+    const rawAirlines = params.get("airline")
+    const airlines = rawAirlines
+      ? Array.from(
+          new Set(
+            rawAirlines
+              .split(",")
+              .map((s) => s.trim().toUpperCase())
+              .filter((s) => /^[A-Z0-9 _-]{2,32}$/.test(s))
+          )
+        )
+      : undefined
+
+    const rawCabin = params.get("cabin")
+
+    onHydrate(
+      {
+        origin:
+          originRaw && /^[A-Z]{3}$/.test(originRaw) ? originRaw : undefined,
+        dest: destRaw && /^[A-Z]{3}$/.test(destRaw) ? destRaw : undefined,
+        legacyCategory: normalizeSectorPresetParam(rawCatParam),
+        tripMode: normalizeTripModeParam(rawTripParam, rawCatParam),
+        legacyTripAll:
+          rawTripParam === "all" ||
+          rawCatParam?.trim().toLowerCase() === "all",
+        date:
+          dateRaw && /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : undefined,
+        returnDate:
+          returnDateRaw && /^\d{4}-\d{2}-\d{2}$/.test(returnDateRaw)
+            ? returnDateRaw
+            : undefined,
+        adults: parsedAdults,
+        children: parsedChildren,
+        infants: parsedInfants,
+        cabin: rawCabin ? normalizeCabinClassParam(rawCabin) : undefined,
+        stops: normalizeStopsParam(params.get("stops")),
+        timeWindows:
+          timeWindows && timeWindows.length > 0 ? timeWindows : undefined,
+        airlines: airlines && airlines.length > 0 ? airlines : undefined,
+        maxPrice: parseBoundedIntParam(
+          params.get("maxPrice"),
+          1000,
+          50_000_000
+        ),
+        sort: normalizeSortParam(params.get("sort")),
+        view: normalizeViewParam(params.get("view")),
+      },
+      serialized
+    )
   }, [onHydrate, serialized])
 
   return null
@@ -443,10 +429,10 @@ export function GroupTicketsExplorerSkeleton({
       aria-label="Loading confirmed group air tickets"
       className="min-h-screen bg-background"
     >
-      <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:gap-7 sm:px-6 sm:py-8 lg:px-8">
-        <div className="flex flex-col gap-3 border-b border-border pb-5">
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+        <div className="flex flex-col gap-3 border-b border-border pb-4">
           {showBackLink ? <Skeleton className="h-4 w-36 rounded-md" /> : null}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
             <div className="flex flex-col gap-2">
               <Skeleton className="h-9 w-72 sm:h-10 sm:w-96" />
               <Skeleton className="h-4 w-full max-w-xl" />
@@ -455,101 +441,76 @@ export function GroupTicketsExplorerSkeleton({
           </div>
         </div>
 
-        {/* Route, Sector & Date Bar Skeleton */}
-        <div className="rounded-2xl border border-border bg-card p-3.5 sm:p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/80 pb-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <Skeleton className="h-10 w-44 rounded-xl" />
-              <Skeleton className="h-10 w-44 rounded-xl" />
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Skeleton className="h-10 w-52 rounded-xl" />
-              <Skeleton className="h-10 w-56 rounded-xl" />
-            </div>
+        {/* Clean Single Emirates-Style Search Bar Skeleton */}
+        <div className="rounded-2xl border border-border bg-card p-4 sm:p-5">
+          <div className="mb-3.5 flex items-center gap-2">
+            <Skeleton className="h-9 w-24 rounded-full" />
+            <Skeleton className="h-9 w-24 rounded-full" />
+            <Skeleton className="h-9 w-28 rounded-full" />
           </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 border-b border-border/80 py-2.5">
-            <Skeleton className="h-8 w-24 rounded-full" />
-            <Skeleton className="h-8 w-28 rounded-full" />
-            <Skeleton className="h-8 w-24 rounded-full" />
-            <Skeleton className="h-8 w-24 rounded-full" />
-          </div>
-
-          <div className="mt-3 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 overflow-hidden">
-              <Skeleton className="h-8 w-24 shrink-0 rounded-full" />
-              <Skeleton className="h-8 w-24 shrink-0 rounded-full" />
-              <Skeleton className="h-8 w-24 shrink-0 rounded-full" />
-            </div>
-            <Skeleton className="h-8 w-28 shrink-0 rounded-full" />
-          </div>
-
-          <div className="mt-2.5 flex items-stretch gap-2 overflow-hidden">
-            {Array.from({ length: 7 }, (_, idx) => (
-              <Skeleton
-                key={idx}
-                className="h-16 min-w-[132px] shrink-0 rounded-xl"
-              />
-            ))}
+          <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-12">
+            <Skeleton className="h-11 rounded-xl lg:col-span-5" />
+            <Skeleton className="h-11 rounded-xl lg:col-span-2" />
+            <Skeleton className="h-11 rounded-xl lg:col-span-2" />
+            <Skeleton className="h-11 rounded-xl lg:col-span-2" />
+            <Skeleton className="h-11 rounded-xl lg:col-span-1" />
           </div>
         </div>
 
-        {/* Split Sidebar + Feed Skeleton */}
-        <div className="flex flex-col items-start gap-5 lg:flex-row">
-          <div className="hidden w-[272px] shrink-0 rounded-2xl border border-border bg-card p-4 lg:flex lg:flex-col lg:gap-4">
-            <Skeleton className="h-5 w-28" />
-            <div className="flex flex-col gap-2 border-t border-border pt-3">
-              <Skeleton className="h-4 w-28" />
-              <Skeleton className="h-8 w-full rounded-xl" />
-              <Skeleton className="h-8 w-full rounded-xl" />
-              <Skeleton className="h-8 w-full rounded-xl" />
+        {/* Slim Borderless Single-Row Date Strip Skeleton */}
+        <div className="flex items-center gap-1.5 overflow-hidden py-0.5">
+          {Array.from({ length: 8 }, (_, idx) => (
+            <Skeleton
+              key={idx}
+              className="h-10 min-w-[116px] shrink-0 rounded-xl"
+            />
+          ))}
+        </div>
+
+        {/* Pared-Down Filter Column + Flight Cards Immediately Above the Fold */}
+        <div className="flex flex-col items-start gap-6 lg:flex-row">
+          <div className="hidden w-60 shrink-0 lg:flex lg:flex-col lg:gap-4">
+            <Skeleton className="h-5 w-24" />
+            <div className="flex flex-wrap gap-1.5 border-t border-border pt-3">
+              <Skeleton className="h-8 w-16 rounded-full" />
+              <Skeleton className="h-8 w-24 rounded-full" />
+              <Skeleton className="h-8 w-20 rounded-full" />
             </div>
             <div className="flex flex-col gap-2 border-t border-border pt-3">
               <Skeleton className="h-4 w-24" />
-              <Skeleton className="h-9 w-full rounded-xl" />
-            </div>
-            <div className="flex flex-col gap-2 border-t border-border pt-3">
-              <Skeleton className="h-4 w-28" />
               <Skeleton className="h-5 w-full" />
               <Skeleton className="h-5 w-5/6" />
               <Skeleton className="h-5 w-4/5" />
             </div>
           </div>
 
-          <div className="flex w-full min-w-0 flex-1 flex-col gap-3.5">
-            <Skeleton className="h-5 w-40" />
-            <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-border bg-card p-1.5">
-              <Skeleton className="h-11 rounded-xl" />
-              <Skeleton className="h-11 rounded-xl" />
-              <Skeleton className="h-11 rounded-xl" />
+          <div className="flex w-full min-w-0 flex-1 flex-col gap-3">
+            <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-border bg-card p-1.5 sm:grid-cols-4">
+              <Skeleton className="h-12 rounded-xl" />
+              <Skeleton className="h-12 rounded-xl" />
+              <Skeleton className="h-12 rounded-xl" />
+              <Skeleton className="h-12 rounded-xl" />
             </div>
 
             {Array.from({ length: 4 }, (_, idx) => (
               <div
                 key={idx}
-                className="grid grid-cols-1 items-center gap-4 rounded-2xl border border-border bg-card p-4 sm:p-5 md:grid-cols-12"
+                className="grid grid-cols-1 gap-4 rounded-2xl border border-border bg-card p-4 sm:p-5 md:grid-cols-12"
               >
-                <div className="flex flex-col gap-2 md:col-span-3">
-                  <div className="flex items-center gap-2">
-                    <Skeleton className="h-8 w-12 shrink-0 rounded-lg" />
-                    <Skeleton className="h-4 w-24" />
+                <div className="flex flex-col gap-3 md:col-span-9">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Skeleton className="h-8 w-10 rounded-lg" />
+                      <Skeleton className="h-4 w-28" />
+                    </div>
+                    <Skeleton className="h-5 w-24 rounded-full" />
                   </div>
-                  <Skeleton className="h-3.5 w-20" />
-                  <Skeleton className="h-5 w-24 rounded-full" />
+                  <Skeleton className="h-24 w-full rounded-xl" />
                 </div>
-
-                <div className="flex flex-col gap-2.5 md:col-span-6">
-                  <Skeleton className="h-6 w-full" />
-                  <div className="flex gap-2">
-                    <Skeleton className="h-6 w-24 rounded-full" />
-                    <Skeleton className="h-6 w-32 rounded-lg" />
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-2 border-t border-border pt-3 md:col-span-3 md:items-end md:border-t-0 md:pt-0">
+                <div className="flex flex-col justify-center gap-2 border-t border-border pt-3 md:col-span-3 md:items-end md:border-t-0 md:pt-0">
                   <Skeleton className="h-6 w-28" />
-                  <Skeleton className="h-3 w-16" />
-                  <Skeleton className="h-10 w-32 rounded-xl" />
+                  <Skeleton className="h-3.5 w-16" />
+                  <Skeleton className="h-11 w-32 rounded-xl" />
                 </div>
               </div>
             ))}
@@ -566,16 +527,39 @@ interface ActiveFilterChip {
   onRemove: () => void
 }
 
+function buildInitialMultiCityLegs(
+  todayIso: string,
+  origin: string | null,
+  dest: string | null
+): FlightMultiCityLeg[] {
+  const firstOrigin = origin || "LHE"
+  const firstDest = dest || "JED"
+  const secondOrigin = firstDest === "JED" ? "MED" : firstDest
+  return [
+    {
+      id: "mc-leg-1",
+      originCode: firstOrigin,
+      destinationCode: firstDest,
+      departureDate: addDaysIso(todayIso, 14),
+    },
+    {
+      id: "mc-leg-2",
+      originCode: secondOrigin,
+      destinationCode: firstOrigin,
+      departureDate: addDaysIso(todayIso, 28),
+    },
+  ]
+}
+
 export function GroupTicketsExplorer({
   tickets,
   agencyWhatsapp,
   lockedOrigin,
   lockedDestination,
-  quickCorridors,
   initialOrigin,
   initialDestination,
-  initialCategory = "all",
-  initialTripType = "all",
+  initialCategory,
+  initialTripType,
   initialDate = "",
 }: GroupTicketsExplorerProps): React.ReactElement {
   const todayPkt = useMemo(() => getTodayPktIso(), [])
@@ -589,97 +573,199 @@ export function GroupTicketsExplorer({
     normalizedLockedOrigin && normalizedLockedDest
   )
 
-  const [categoryFilter, setCategoryFilter] =
-    useState<CategoryFilterKey>(initialCategory)
-  const [tripTypeFilter, setTripTypeFilter] =
-    useState<TripTypeFilterKey>(initialTripType)
-  const [selectedOrigins, setSelectedOrigins] = useState<string[]>(() => {
-    if (normalizedLockedOrigin) return [normalizedLockedOrigin]
+  const defaultTripMode = useMemo(
+    () =>
+      resolveDefaultTripMode(tickets, {
+        initialTrip:
+          initialTripType && initialTripType !== "all"
+            ? initialTripType
+            : undefined,
+        initialCategory: initialCategory ?? undefined,
+      }),
+    [initialCategory, initialTripType, tickets]
+  )
+
+  const [tripMode, setTripMode] =
+    useState<FlightSearchTripMode>(defaultTripMode)
+  const [legacyAllowBothDirections, setLegacyAllowBothDirections] =
+    useState<boolean>(() => initialCategory === "all")
+  const [legacySectorConstraint, setLegacySectorConstraint] = useState<
+    GroupTicketSectorPresetKey | null
+  >(() =>
+    initialCategory && initialCategory !== "all"
+      ? (normalizeSectorPresetParam(initialCategory) ?? null)
+      : null
+  )
+
+  const [activeStep, setActiveStep] = useState<GuidedSearchStepKey>(null)
+  const stepAdvanceTimerRef = useRef<number | null>(null)
+
+  const openSearchStep = useCallback(
+    (step: Exclude<GuidedSearchStepKey, null>) => {
+      if (stepAdvanceTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(stepAdvanceTimerRef.current)
+        stepAdvanceTimerRef.current = null
+      }
+      setActiveStep(step)
+    },
+    []
+  )
+
+  const closeSearchStep = useCallback(
+    (expected?: Exclude<GuidedSearchStepKey, null>) => {
+      if (!expected) {
+        if (
+          stepAdvanceTimerRef.current !== null &&
+          typeof window !== "undefined"
+        ) {
+          window.clearTimeout(stepAdvanceTimerRef.current)
+          stepAdvanceTimerRef.current = null
+        }
+        setActiveStep(null)
+        return
+      }
+      setActiveStep((prev) => (prev === expected ? null : prev))
+    },
+    []
+  )
+
+  const advanceSearchStep = useCallback(
+    (nextStep: Exclude<GuidedSearchStepKey, null>) => {
+      if (typeof window === "undefined") {
+        setActiveStep(nextStep)
+        return
+      }
+      if (stepAdvanceTimerRef.current !== null) {
+        window.clearTimeout(stepAdvanceTimerRef.current)
+      }
+      stepAdvanceTimerRef.current = window.setTimeout(() => {
+        stepAdvanceTimerRef.current = null
+        setActiveStep(nextStep)
+      }, 35)
+    },
+    []
+  )
+
+  useEffect(() => {
+    return () => {
+      if (
+        stepAdvanceTimerRef.current !== null &&
+        typeof window !== "undefined"
+      ) {
+        window.clearTimeout(stepAdvanceTimerRef.current)
+      }
+    }
+  }, [])
+
+  const [selectedOrigin, setSelectedOrigin] = useState<string | null>(() => {
+    if (normalizedLockedOrigin) return normalizedLockedOrigin
     const clean = initialOrigin?.trim().toUpperCase()
-    return clean && clean !== "ALL" ? [clean] : []
+    return clean && clean !== "ALL" ? clean : null
   })
-  const [selectedDestinations, setSelectedDestinations] = useState<string[]>(
+  const [selectedDestination, setSelectedDestination] = useState<string | null>(
     () => {
-      if (normalizedLockedDest) return [normalizedLockedDest]
+      if (normalizedLockedDest) return normalizedLockedDest
       const clean = initialDestination?.trim().toUpperCase()
-      return clean && clean !== "ALL" ? [clean] : []
+      return clean && clean !== "ALL" ? clean : null
     }
   )
   const [selectedDate, setSelectedDate] = useState<string>(initialDate)
-  const [ribbonDatePopoverOpen, setRibbonDatePopoverOpen] =
-    useState<boolean>(false)
-  const [activeRibbonMonth, setActiveRibbonMonth] = useState<string | null>(
-    null
+  const [selectedReturnDate, setSelectedReturnDate] = useState<string>("")
+
+  const [multiCityLegs, setMultiCityLegs] = useState<FlightMultiCityLeg[]>(() =>
+    buildInitialMultiCityLegs(
+      todayPkt,
+      normalizedLockedOrigin ?? (initialOrigin?.trim().toUpperCase() || null),
+      normalizedLockedDest ??
+        (initialDestination?.trim().toUpperCase() || null)
+    )
   )
-  const dateStripRef = useRef<HTMLDivElement | null>(null)
-  const cardsContainerRef = useRef<HTMLDivElement | null>(null)
-  const [stripScrollState, setStripScrollState] = useState({
-    left: false,
-    right: false,
+
+  const [travelers, setTravelers] = useState<GroupTicketPartyCounts>({
+    adults: 1,
+    children: 0,
+    infants: 0,
   })
-  const [searchQuery, setSearchQuery] = useState<string>("")
+  const [cabinClass, setCabinClass] = useState<FlightCabinClassKey>("economy")
+  const [hasUrlPassengerOverride, setHasUrlPassengerOverride] =
+    useState<boolean>(false)
+
+  const [stopsFilter, setStopsFilter] =
+    useState<GroupTicketStopsFilterKey>("any")
+  const [maxPriceFilter, setMaxPriceFilter] = useState<number | null>(null)
+  const [selectedTimeWindows, setSelectedTimeWindows] = useState<
+    DepartureTimeWindowKey[]
+  >([])
   const [selectedAirlines, setSelectedAirlines] = useState<string[]>([])
-  const [baggageOnly, setBaggageOnly] = useState<boolean>(false)
-  const [mealOnly, setMealOnly] = useState<boolean>(false)
-  const [familyFriendlyOnly, setFamilyFriendlyOnly] = useState<boolean>(false)
-  const [sortBy, setSortBy] = useState<SortKey>("lowest_fare")
+  const [sortBy, setSortBy] = useState<GroupTicketSortKey>("best_value")
+  const [viewMode, setViewMode] = useState<GroupTicketViewMode>("cards")
+  const [showUnavailable, setShowUnavailable] = useState<boolean>(false)
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_BATCH_SIZE)
   const [expandedTicketIds, setExpandedTicketIds] = useState<
     Record<string, boolean>
   >({})
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState<boolean>(false)
-
   const [selectedTicket, setSelectedTicket] =
     useState<PublicGroupTicketDto | null>(null)
-  const [modalOpen, setModalOpen] = useState(false)
-  const [requestedPassengers, setRequestedPassengers] = useState<{
-    adults: number
-    children: number
-    infants: number
-    hasUrlOverride: boolean
-  }>({ adults: 1, children: 0, infants: 0, hasUrlOverride: false })
+  const [modalOpen, setModalOpen] = useState<boolean>(false)
 
-  const deferredCategoryFilter = useDeferredValue(categoryFilter)
-  const deferredTripTypeFilter = useDeferredValue(tripTypeFilter)
-  const deferredSelectedOrigins = useDeferredValue(selectedOrigins)
-  const deferredSelectedDestinations = useDeferredValue(selectedDestinations)
-  const deferredSelectedDate = useDeferredValue(selectedDate)
-  const deferredSearchQuery = useDeferredValue(searchQuery)
-  const deferredSelectedAirlines = useDeferredValue(selectedAirlines)
-  const deferredBaggageOnly = useDeferredValue(baggageOnly)
-  const deferredMealOnly = useDeferredValue(mealOnly)
-  const deferredFamilyFriendlyOnly = useDeferredValue(familyFriendlyOnly)
-  const deferredSortBy = useDeferredValue(sortBy)
-  const deferredVisibleLimit = useDeferredValue(visibleLimit)
-  const deferredRequestedPassengers = useDeferredValue(requestedPassengers)
+  const dateStripRef = useRef<HTMLDivElement | null>(null)
+  const cardsContainerRef = useRef<HTMLDivElement | null>(null)
+  const urlReadyForWriteRef = useRef<boolean>(false)
+  const lastAppliedQueryRef = useRef<string | null>(null)
 
-  const requestedSeatCount =
-    requestedPassengers.adults + requestedPassengers.children
-  const deferredRequestedSeatCount =
-    deferredRequestedPassengers.adults + deferredRequestedPassengers.children
+  const [stripScrollState, setStripScrollState] = useState({
+    left: false,
+    right: false,
+  })
+
+  // Strictly 1 useDeferredValue call in GroupTicketsExplorer for INP discipline
+  const deferredAirlinesFilter = useDeferredValue(selectedAirlines)
+
+  const effectiveOrigin = normalizedLockedOrigin ?? selectedOrigin
+  const effectiveDestination = normalizedLockedDest ?? selectedDestination
 
   const selectedDateObj = useMemo(
     () => (selectedDate ? parseIsoCalendarDate(selectedDate) : undefined),
     [selectedDate]
   )
+  const selectedReturnDateObj = useMemo(
+    () =>
+      selectedReturnDate ? parseIsoCalendarDate(selectedReturnDate) : undefined,
+    [selectedReturnDate]
+  )
 
   const handleHydrateFromUrl = useCallback(
-    (hydrated: HydratedUrlFilters) => {
+    (hydrated: HydratedUrlFilters, rawSearch: string) => {
+      if (lastAppliedQueryRef.current === rawSearch) {
+        urlReadyForWriteRef.current = true
+        return
+      }
+      lastAppliedQueryRef.current = rawSearch
+      urlReadyForWriteRef.current = true
+      if (!rawSearch) return
+
       React.startTransition(() => {
         if (!normalizedLockedOrigin && hydrated.origin) {
-          setSelectedOrigins([hydrated.origin])
+          setSelectedOrigin(hydrated.origin)
         }
         if (!normalizedLockedDest && hydrated.dest) {
-          setSelectedDestinations([hydrated.dest])
+          setSelectedDestination(hydrated.dest)
         }
-        if (hydrated.category) {
-          setCategoryFilter(hydrated.category)
+        if (hydrated.legacyCategory && hydrated.legacyCategory !== "all") {
+          setLegacySectorConstraint(hydrated.legacyCategory)
         }
-        if (hydrated.trip) {
-          setTripTypeFilter(hydrated.trip)
+        if (hydrated.legacyTripAll) {
+          setLegacyAllowBothDirections(true)
+        } else if (hydrated.tripMode) {
+          setTripMode(hydrated.tripMode)
+          setLegacyAllowBothDirections(false)
         }
-        if (hydrated.date) {
+        if (hydrated.date && hydrated.date >= todayPkt) {
           setSelectedDate(hydrated.date)
+        }
+        if (hydrated.returnDate && hydrated.returnDate >= todayPkt) {
+          setSelectedReturnDate(hydrated.returnDate)
         }
         if (
           hydrated.adults !== undefined ||
@@ -689,258 +775,392 @@ export function GroupTicketsExplorer({
           const nextAdults = hydrated.adults ?? 1
           const nextChildren = hydrated.children ?? 0
           const nextInfants = Math.min(nextAdults, hydrated.infants ?? 0)
-          setRequestedPassengers({
+          setTravelers({
             adults: nextAdults,
             children: nextChildren,
             infants: nextInfants,
-            hasUrlOverride: true,
           })
+          setHasUrlPassengerOverride(true)
+        }
+        if (hydrated.cabin) {
+          setCabinClass(hydrated.cabin)
+        }
+        if (hydrated.stops) {
+          setStopsFilter(hydrated.stops)
+        }
+        if (hydrated.timeWindows) {
+          setSelectedTimeWindows(hydrated.timeWindows)
+        }
+        if (hydrated.airlines) {
+          setSelectedAirlines(hydrated.airlines)
+        }
+        if (hydrated.maxPrice !== undefined) {
+          setMaxPriceFilter(hydrated.maxPrice)
+        }
+        if (hydrated.sort) {
+          setSortBy(hydrated.sort)
+        }
+        if (hydrated.view) {
+          setViewMode(hydrated.view)
         }
         setVisibleLimit(PAGE_BATCH_SIZE)
       })
     },
-    [normalizedLockedOrigin, normalizedLockedDest]
+    [normalizedLockedDest, normalizedLockedOrigin, todayPkt]
   )
 
-  const categoryCounts = useMemo(() => {
-    const counts: Record<CategoryFilterKey, number> = {
-      all: tickets.length,
-      umrah: 0,
-      ksa_one_way: 0,
-      uae_one_way: 0,
-      gulf_other: 0,
-      uk_other: 0,
+  // Bidirectional URL synchronization omitting default params
+  useEffect(() => {
+    if (typeof window === "undefined" || !urlReadyForWriteRef.current) return
+    const params = new URLSearchParams()
+
+    if (!normalizedLockedOrigin && selectedOrigin) {
+      params.set("origin", selectedOrigin)
     }
-    for (const t of tickets) {
-      counts[t.category] += 1
+    if (!normalizedLockedDest && selectedDestination) {
+      params.set("dest", selectedDestination)
     }
-    return counts
-  }, [tickets])
-
-  const originFacets = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const t of tickets) {
-      const code = t.originCode.trim().toUpperCase()
-      if (!code) continue
-      counts.set(code, (counts.get(code) ?? 0) + 1)
+    if (legacyAllowBothDirections) {
+      params.set("trip", "all")
+    } else if (tripMode !== defaultTripMode) {
+      params.set("trip", tripMode)
     }
-    return Array.from(counts.entries()).sort((a, b) => {
-      const idxA = STANDARD_ORIGIN_ORDER.indexOf(a[0])
-      const idxB = STANDARD_ORIGIN_ORDER.indexOf(b[0])
-      if (idxA !== -1 && idxB !== -1) return idxA - idxB
-      if (idxA !== -1) return -1
-      if (idxB !== -1) return 1
-      return b[1] - a[1] || a[0].localeCompare(b[0])
-    })
-  }, [tickets])
-
-  const destinationFacets = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const t of tickets) {
-      const code = t.destinationCode.trim().toUpperCase()
-      if (!code) continue
-      counts.set(code, (counts.get(code) ?? 0) + 1)
+    if (selectedDate) {
+      params.set("date", selectedDate)
     }
-    return Array.from(counts.entries()).sort((a, b) => {
-      const idxA = STANDARD_DEST_ORDER.indexOf(a[0])
-      const idxB = STANDARD_DEST_ORDER.indexOf(b[0])
-      if (idxA !== -1 && idxB !== -1) return idxA - idxB
-      if (idxA !== -1) return -1
-      if (idxB !== -1) return 1
-      return b[1] - a[1] || a[0].localeCompare(b[0])
-    })
-  }, [tickets])
-
-  const originSelectItems = useMemo(
-    () => [
-      { value: "ALL", label: "All Pakistan Origins" },
-      ...originFacets.map(([code]) => {
-        const entry = resolveAirportDirectoryEntry(code)
-        return {
-          value: code,
-          label: entry ? `${entry.cityName} (${code})` : code,
-        }
-      }),
-    ],
-    [originFacets]
-  )
-
-  const destSelectItems = useMemo(
-    () => [
-      { value: "ALL", label: "All Destinations" },
-      ...destinationFacets.map(([code]) => {
-        const entry = resolveAirportDirectoryEntry(code)
-        return {
-          value: code,
-          label: entry ? `${entry.cityName} (${code})` : code,
-        }
-      }),
-    ],
-    [destinationFacets]
-  )
-
-  const airlineFacets = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        label: string
-        iataCode: string | null
-        logoUrl: string | null
-        count: number
-        lowestPkr: number
-      }
-    >()
-    for (const t of tickets) {
-      const carrier = (t.airline?.name ?? t.airlineNameSnapshot).trim()
-      if (!carrier) continue
-      const existing = map.get(carrier)
-      const candidatePrice =
-        t.adultPricePkr > 0 ? t.adultPricePkr : Number.MAX_SAFE_INTEGER
-      if (existing) {
-        existing.count += 1
-        if (candidatePrice < existing.lowestPkr) {
-          existing.lowestPkr = candidatePrice
-        }
-      } else {
-        map.set(carrier, {
-          label: formatAirlineShortName(carrier, t.airline?.iataCode),
-          iataCode: t.airline?.iataCode ?? null,
-          logoUrl: t.airline?.logoUrl ?? null,
-          count: 1,
-          lowestPkr: candidatePrice,
-        })
-      }
+    if (tripMode === "return" && selectedReturnDate) {
+      params.set("returnDate", selectedReturnDate)
     }
-    return Array.from(map.entries()).sort(
-      (a, b) => a[1].lowestPkr - b[1].lowestPkr || a[0].localeCompare(b[0])
-    )
-  }, [tickets])
+    if (travelers.adults > 1) {
+      params.set("adults", String(travelers.adults))
+    }
+    if (travelers.children > 0) {
+      params.set("children", String(travelers.children))
+    }
+    if (travelers.infants > 0) {
+      params.set("infants", String(travelers.infants))
+    }
+    if (cabinClass !== "economy") {
+      params.set("cabin", cabinClass)
+    }
+    if (stopsFilter !== "any") {
+      params.set("stops", stopsFilter)
+    }
+    if (selectedTimeWindows.length > 0) {
+      params.set("time", selectedTimeWindows.join(","))
+    }
+    if (selectedAirlines.length > 0) {
+      params.set("airline", selectedAirlines.join(","))
+    }
+    if (maxPriceFilter !== null) {
+      params.set("maxPrice", String(maxPriceFilter))
+    }
+    if (sortBy !== "best_value") {
+      params.set("sort", sortBy)
+    }
+    if (viewMode !== "cards") {
+      params.set("view", viewMode)
+    }
 
-  const searchableTickets = useMemo(
+    const serialized = params.toString()
+    const currentSearch = window.location.search.replace(/^\?/, "")
+    if (serialized === currentSearch) {
+      lastAppliedQueryRef.current = serialized
+      return
+    }
+    lastAppliedQueryRef.current = serialized
+    const nextUrl = serialized
+      ? `${window.location.pathname}?${serialized}${window.location.hash}`
+      : `${window.location.pathname}${window.location.hash}`
+    window.history.replaceState(null, "", nextUrl)
+  }, [
+    cabinClass,
+    defaultTripMode,
+    legacyAllowBothDirections,
+    maxPriceFilter,
+    normalizedLockedDest,
+    normalizedLockedOrigin,
+    selectedAirlines,
+    selectedDate,
+    selectedDestination,
+    selectedOrigin,
+    selectedReturnDate,
+    selectedTimeWindows,
+    sortBy,
+    stopsFilter,
+    travelers.adults,
+    travelers.children,
+    travelers.infants,
+    tripMode,
+    viewMode,
+  ])
+
+  const derivedItems = useMemo(
     () =>
-      tickets.map((ticket) => {
-        const carrierName = ticket.airline?.name ?? ticket.airlineNameSnapshot
-        return {
-          ticket,
-          originCode: ticket.originCode.trim().toUpperCase(),
-          destCode: ticket.destinationCode.trim().toUpperCase(),
-          carrier: carrierName.trim(),
-          hasBaggage: hasCheckedBaggageIncluded(ticket.baggageAllowance),
-          hay: [
-            carrierName,
-            ticket.airline?.iataCode ?? "",
-            ticket.ticketCode,
-            ticket.sector,
-            ticket.originCode,
-            ticket.destinationCode,
-            ticket.outboundFlightNumber,
-            ticket.returnFlightNumber ?? "",
-          ]
-            .join(" ")
-            .toLowerCase(),
-        }
-      }),
-    [tickets]
+      tickets.map((ticket) =>
+        deriveGroupTicketDisplay(ticket, travelers, {
+          hasPassengerOverride: hasUrlPassengerOverride,
+        })
+      ),
+    [hasUrlPassengerOverride, tickets, travelers]
   )
 
-  // satisfies AC-8: filter-aware date ribbon across all active filters (excluding only selectedDate) + outboundDate >= todayPkt
-  const dateStripOptions = useMemo(() => {
-    const normalizedQuery = searchQuery.trim().toLowerCase()
-    const map = new Map<string, { count: number; lowestPkr: number }>()
-    for (const item of searchableTickets) {
-      const { ticket, originCode, destCode, carrier, hasBaggage, hay } = item
-      if (categoryFilter !== "all" && ticket.category !== categoryFilter) {
-        continue
+  // Airport directories: live inventory airports + standard Pakistan & global GDS hubs
+  const allAirportOptions = useMemo<AirportComboboxOption[]>(() => {
+    const counts = new Map<string, number>()
+    for (const code of STANDARD_ORIGIN_ORDER) counts.set(code, 0)
+    for (const code of STANDARD_DEST_ORDER) {
+      if (!counts.has(code)) counts.set(code, 0)
+    }
+    for (const item of derivedItems) {
+      counts.set(item.originCode, (counts.get(item.originCode) ?? 0) + 1)
+      counts.set(
+        item.destinationCode,
+        (counts.get(item.destinationCode) ?? 0) + 1
+      )
+    }
+    return Array.from(counts.entries()).map(([code, count]) => {
+      const display = resolveAirportOptionDisplay(code)
+      return {
+        value: display.code,
+        label: display.label,
+        cityName: display.cityName,
+        airportName: display.airportName,
+        country: display.country,
+        count,
       }
-      if (tripTypeFilter === "return" && !ticket.isRoundTrip) {
-        continue
-      }
-      if (tripTypeFilter === "oneway" && ticket.isRoundTrip) {
-        continue
-      }
-      if (normalizedLockedOrigin && originCode !== normalizedLockedOrigin) {
-        continue
-      }
-      if (
-        !normalizedLockedOrigin &&
-        selectedOrigins.length > 0 &&
-        !selectedOrigins.includes(originCode)
-      ) {
-        continue
-      }
-      if (normalizedLockedDest && destCode !== normalizedLockedDest) {
-        continue
-      }
-      if (
-        !normalizedLockedDest &&
-        selectedDestinations.length > 0 &&
-        !selectedDestinations.includes(destCode)
-      ) {
-        continue
-      }
-      if (selectedAirlines.length > 0 && !selectedAirlines.includes(carrier)) {
-        continue
-      }
-      if (baggageOnly && !hasBaggage) {
-        continue
-      }
-      if (mealOnly && ticket.mealIncluded !== true) {
-        continue
-      }
-      if (familyFriendlyOnly && !isTicketFamilyEligible(ticket)) {
-        continue
-      }
-      if (deferredRequestedPassengers.hasUrlOverride) {
-        const matched = resolveMatchedTicketOffer(
-          ticket,
-          Math.max(1, deferredRequestedSeatCount),
-          {
-            children: deferredRequestedPassengers.children,
-            infants: deferredRequestedPassengers.infants,
-          }
-        )
-        if (!matched.eligible) {
-          continue
+    })
+  }, [derivedItems])
+
+  const originOptions = useMemo<AirportComboboxOption[]>(() => {
+    const counts = new Map<string, number>()
+    for (const code of STANDARD_ORIGIN_ORDER) counts.set(code, 0)
+    for (const item of derivedItems) {
+      counts.set(item.originCode, (counts.get(item.originCode) ?? 0) + 1)
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => {
+        if ((a[1] > 0) !== (b[1] > 0)) return a[1] > 0 ? -1 : 1
+        const idxA = STANDARD_ORIGIN_ORDER.indexOf(a[0])
+        const idxB = STANDARD_ORIGIN_ORDER.indexOf(b[0])
+        if (idxA !== -1 && idxB !== -1) return idxA - idxB
+        if (idxA !== -1) return -1
+        if (idxB !== -1) return 1
+        return b[1] - a[1] || a[0].localeCompare(b[0])
+      })
+      .map(([code, count]) => {
+        const display = resolveAirportOptionDisplay(code)
+        return {
+          value: display.code,
+          label: display.label,
+          cityName: display.cityName,
+          airportName: display.airportName,
+          country: display.country,
+          count,
         }
+      })
+  }, [derivedItems])
+
+  const destinationOptions = useMemo<AirportComboboxOption[]>(() => {
+    const counts = new Map<string, number>()
+    for (const code of STANDARD_DEST_ORDER) {
+      if (code !== effectiveOrigin) counts.set(code, 0)
+    }
+    for (const item of derivedItems) {
+      if (effectiveOrigin && item.originCode !== effectiveOrigin) continue
+      if (item.destinationCode === effectiveOrigin) continue
+      counts.set(
+        item.destinationCode,
+        (counts.get(item.destinationCode) ?? 0) + 1
+      )
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => {
+        if ((a[1] > 0) !== (b[1] > 0)) return a[1] > 0 ? -1 : 1
+        const idxA = STANDARD_DEST_ORDER.indexOf(a[0])
+        const idxB = STANDARD_DEST_ORDER.indexOf(b[0])
+        if (idxA !== -1 && idxB !== -1) return idxA - idxB
+        if (idxA !== -1) return -1
+        if (idxB !== -1) return 1
+        return b[1] - a[1] || a[0].localeCompare(b[0])
+      })
+      .map(([code, count]) => {
+        const display = resolveAirportOptionDisplay(code)
+        return {
+          value: display.code,
+          label: display.label,
+          cityName: display.cityName,
+          airportName: display.airportName,
+          country: display.country,
+          count,
+        }
+      })
+  }, [derivedItems, effectiveOrigin])
+
+  const canSwapRoute =
+    !isCorridorLocked && Boolean(effectiveOrigin && effectiveDestination)
+
+  const swapDisabledReason = useMemo(() => {
+    if (isCorridorLocked) return "Route is locked on this corridor page"
+    if (!effectiveOrigin || !effectiveDestination) {
+      return "Select both origin and destination airports to swap"
+    }
+    return null
+  }, [effectiveDestination, effectiveOrigin, isCorridorLocked])
+
+  const lockedOriginLabel = useMemo(
+    () =>
+      normalizedLockedOrigin
+        ? resolveAirportOptionDisplay(normalizedLockedOrigin).label
+        : undefined,
+    [normalizedLockedOrigin]
+  )
+  const lockedDestinationLabel = useMemo(
+    () =>
+      normalizedLockedDest
+        ? resolveAirportOptionDisplay(normalizedLockedDest).label
+        : undefined,
+    [normalizedLockedDest]
+  )
+
+  const matchesStopsChoice = useCallback(
+    (item: DerivedGroupTicketItem, choice: GroupTicketStopsFilterKey) => {
+      if (choice === "any") return true
+      if (choice === "direct") return item.effectiveOffer.isDirect
+      if (choice === "one_stop") {
+        return (
+          !item.effectiveOffer.isDirect && item.effectiveOffer.stopsCount === 1
+        )
       }
-      if (normalizedQuery && !hay.includes(normalizedQuery)) {
+      return (
+        !item.effectiveOffer.isDirect && item.effectiveOffer.stopsCount >= 2
+      )
+    },
+    []
+  )
+
+  const matchesCoreWithoutDate = useCallback(
+    (
+      item: DerivedGroupTicketItem,
+      options?: {
+        skipAirline?: boolean
+        skipMaxPrice?: boolean
+        skipStops?: boolean
+        skipTime?: boolean
+      }
+    ): boolean => {
+      if (
+        legacySectorConstraint &&
+        !matchesSectorPreset(item.ticket.category, legacySectorConstraint)
+      ) {
+        return false
+      }
+      if (!legacyAllowBothDirections) {
+        if (tripMode === "return" && !item.ticket.isRoundTrip) return false
+        if (tripMode === "oneway" && item.ticket.isRoundTrip) return false
+      }
+      if (effectiveOrigin && item.originCode !== effectiveOrigin) return false
+      if (
+        effectiveDestination &&
+        item.destinationCode !== effectiveDestination
+      ) {
+        return false
+      }
+      if (!options?.skipStops && !matchesStopsChoice(item, stopsFilter)) {
+        return false
+      }
+      if (
+        !options?.skipTime &&
+        selectedTimeWindows.length > 0 &&
+        (!item.outboundTimeWindow ||
+          !selectedTimeWindows.includes(item.outboundTimeWindow))
+      ) {
+        return false
+      }
+      if (
+        !options?.skipAirline &&
+        deferredAirlinesFilter.length > 0 &&
+        !deferredAirlinesFilter.includes(item.carrierKey)
+      ) {
+        return false
+      }
+      if (
+        !options?.skipMaxPrice &&
+        maxPriceFilter !== null &&
+        (item.effectiveOffer.adultPricePkr <= 0 ||
+          item.effectiveOffer.adultPricePkr > maxPriceFilter)
+      ) {
+        return false
+      }
+      return true
+    },
+    [
+      deferredAirlinesFilter,
+      effectiveDestination,
+      effectiveOrigin,
+      legacyAllowBothDirections,
+      legacySectorConstraint,
+      matchesStopsChoice,
+      maxPriceFilter,
+      selectedTimeWindows,
+      stopsFilter,
+      tripMode,
+    ]
+  )
+
+  const matchesReturnDate = useCallback(
+    (item: DerivedGroupTicketItem): boolean => {
+      if (tripMode !== "return" || !selectedReturnDate) return true
+      return item.ticket.returnDate === selectedReturnDate
+    },
+    [selectedReturnDate, tripMode]
+  )
+
+  const showDatePrices = useMemo(
+    () =>
+      shouldDisplayDatePrices({
+        preset: legacyAllowBothDirections ? "all" : undefined,
+        tripMode: legacyAllowBothDirections ? undefined : tripMode,
+        selectedOrigin,
+        selectedDestination,
+        lockedOrigin: normalizedLockedOrigin,
+        lockedDestination: normalizedLockedDest,
+      }),
+    [
+      legacyAllowBothDirections,
+      normalizedLockedDest,
+      normalizedLockedOrigin,
+      selectedDestination,
+      selectedOrigin,
+      tripMode,
+    ]
+  )
+
+  // Departure date strip & calendar day meta
+  const dateStripOptions = useMemo(() => {
+    const map = new Map<string, { count: number; lowestPkr: number }>()
+    for (const item of derivedItems) {
+      if (!item.eligible) continue
+      if (!item.ticket.outboundDate || item.ticket.outboundDate < todayPkt) {
         continue
       }
-      if (!ticket.outboundDate || ticket.outboundDate < todayPkt) {
-        continue
-      }
-      const existing = map.get(ticket.outboundDate)
+      if (!matchesCoreWithoutDate(item)) continue
+      if (!matchesReturnDate(item)) continue
+
+      const existing = map.get(item.ticket.outboundDate)
       const price =
-        ticket.adultPricePkr > 0
-          ? ticket.adultPricePkr
+        item.effectiveOffer.adultPricePkr > 0
+          ? item.effectiveOffer.adultPricePkr
           : Number.MAX_SAFE_INTEGER
       if (existing) {
         existing.count += 1
         if (price < existing.lowestPkr) existing.lowestPkr = price
       } else {
-        map.set(ticket.outboundDate, { count: 1, lowestPkr: price })
+        map.set(item.ticket.outboundDate, { count: 1, lowestPkr: price })
       }
     }
     return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]))
-  }, [
-    searchableTickets,
-    categoryFilter,
-    tripTypeFilter,
-    normalizedLockedOrigin,
-    normalizedLockedDest,
-    selectedOrigins,
-    selectedDestinations,
-    selectedAirlines,
-    baggageOnly,
-    mealOnly,
-    familyFriendlyOnly,
-    deferredRequestedPassengers.hasUrlOverride,
-    deferredRequestedPassengers.children,
-    deferredRequestedPassengers.infants,
-    deferredRequestedSeatCount,
-    searchQuery,
-    todayPkt,
-  ])
+  }, [derivedItems, matchesCoreWithoutDate, matchesReturnDate, todayPkt])
 
   const dateStripItems = useMemo(
     () =>
@@ -960,6 +1180,7 @@ export function GroupTicketsExplorer({
   )
 
   const minRibbonPkr = useMemo(() => {
+    if (!showDatePrices) return null
     let min = Number.MAX_SAFE_INTEGER
     for (const item of dateStripItems) {
       if (
@@ -971,7 +1192,7 @@ export function GroupTicketsExplorer({
       }
     }
     return min < Number.MAX_SAFE_INTEGER ? min : null
-  }, [dateStripItems])
+  }, [dateStripItems, showDatePrices])
 
   const availableRibbonDateSet = useMemo(
     () => new Set(dateStripItems.map((item) => item.isoDate)),
@@ -980,29 +1201,32 @@ export function GroupTicketsExplorer({
 
   const { calendarDayMeta, nextAvailableIso } = useMemo(() => {
     let globalLowestPkr = Number.MAX_SAFE_INTEGER
-    for (const item of dateStripItems) {
-      if (
-        item.lowestPkr !== null &&
-        item.lowestPkr > 0 &&
-        item.lowestPkr < globalLowestPkr
-      ) {
-        globalLowestPkr = item.lowestPkr
+    if (showDatePrices) {
+      for (const item of dateStripItems) {
+        if (
+          item.lowestPkr !== null &&
+          item.lowestPkr > 0 &&
+          item.lowestPkr < globalLowestPkr
+        ) {
+          globalLowestPkr = item.lowestPkr
+        }
       }
     }
-    const hasGlobalLowest = globalLowestPkr < Number.MAX_SAFE_INTEGER
+    const hasGlobalLowest =
+      showDatePrices && globalLowestPkr < Number.MAX_SAFE_INTEGER
     const meta: Record<string, CalendarDayMeta> = {}
     for (const item of dateStripItems) {
       const isLowest = Boolean(
         hasGlobalLowest &&
-        item.lowestPkr !== null &&
-        item.lowestPkr === globalLowestPkr
+          item.lowestPkr !== null &&
+          item.lowestPkr === globalLowestPkr
       )
       const compactLabel =
-        item.lowestPkr !== null && item.lowestPkr > 0
+        showDatePrices && item.lowestPkr !== null && item.lowestPkr > 0
           ? formatCompactPkrFare(item.lowestPkr)
           : undefined
       const fareHint =
-        item.lowestPkr !== null && item.lowestPkr > 0
+        showDatePrices && item.lowestPkr !== null && item.lowestPkr > 0
           ? `${isLowest ? "lowest fare from" : "from"} ${formatPkr(item.lowestPkr)}`
           : undefined
       const countHint = `${item.count} ${item.count === 1 ? "departure" : "departures"}`
@@ -1018,7 +1242,53 @@ export function GroupTicketsExplorer({
       calendarDayMeta: meta,
       nextAvailableIso: dateStripItems[0]?.isoDate ?? null,
     }
-  }, [dateStripItems])
+  }, [dateStripItems, showDatePrices])
+
+  // Return calendar day meta highlighting matching group return dates
+  const { returnCalendarDayMeta, nextAvailableReturnIso } = useMemo(() => {
+    const map = new Map<string, { count: number; lowestPkr: number }>()
+    for (const item of derivedItems) {
+      if (!item.eligible || !item.ticket.isRoundTrip || !item.ticket.returnDate)
+        continue
+      if (selectedDate && item.ticket.outboundDate !== selectedDate) continue
+      if (
+        selectedDate &&
+        item.ticket.returnDate < selectedDate
+      ) {
+        continue
+      }
+      if (!matchesCoreWithoutDate(item)) continue
+
+      const existing = map.get(item.ticket.returnDate)
+      const price =
+        item.effectiveOffer.adultPricePkr > 0
+          ? item.effectiveOffer.adultPricePkr
+          : Number.MAX_SAFE_INTEGER
+      if (existing) {
+        existing.count += 1
+        if (price < existing.lowestPkr) existing.lowestPkr = price
+      } else {
+        map.set(item.ticket.returnDate, { count: 1, lowestPkr: price })
+      }
+    }
+    const sorted = Array.from(map.entries()).sort((a, b) =>
+      a[0].localeCompare(b[0])
+    )
+    const meta: Record<string, CalendarDayMeta> = {}
+    for (const [iso, info] of sorted) {
+      const hasPrice = showDatePrices && info.lowestPkr < Number.MAX_SAFE_INTEGER
+      meta[iso] = {
+        label: hasPrice ? formatCompactPkrFare(info.lowestPkr) : undefined,
+        count: info.count,
+        dot: !hasPrice,
+        ariaHint: `${info.count} matching group return ${info.count === 1 ? "block" : "blocks"}`,
+      }
+    }
+    return {
+      returnCalendarDayMeta: meta,
+      nextAvailableReturnIso: sorted[0]?.[0] ?? null,
+    }
+  }, [derivedItems, matchesCoreWithoutDate, selectedDate, showDatePrices])
 
   const defaultCalendarMonth = useMemo(
     () =>
@@ -1028,54 +1298,33 @@ export function GroupTicketsExplorer({
     [nextAvailableIso, selectedDateObj, todayPktDate]
   )
 
-  const ribbonMonths = useMemo(() => {
-    const months = new Map<
-      string,
-      { key: string; label: string; dateCount: number; flightCount: number }
-    >()
-    for (const item of dateStripItems) {
-      const existing = months.get(item.monthKey)
-      if (existing) {
-        existing.dateCount += 1
-        existing.flightCount += item.count
-      } else {
-        months.set(item.monthKey, {
-          key: item.monthKey,
-          label: item.monthLabel,
-          dateCount: 1,
-          flightCount: item.count,
-        })
-      }
-    }
-    return Array.from(months.values())
-  }, [dateStripItems])
-
-  const effectiveRibbonMonth =
-    activeRibbonMonth && ribbonMonths.some((m) => m.key === activeRibbonMonth)
-      ? activeRibbonMonth
-      : null
-
-  const visibleDateStripItems = useMemo(
+  const defaultReturnCalendarMonth = useMemo(
     () =>
-      effectiveRibbonMonth
-        ? dateStripItems.filter(
-            (item) => item.monthKey === effectiveRibbonMonth
-          )
-        : dateStripItems,
-    [dateStripItems, effectiveRibbonMonth]
+      selectedReturnDateObj ??
+      (nextAvailableReturnIso
+        ? parseIsoCalendarDate(nextAvailableReturnIso)
+        : undefined) ??
+      selectedDateObj ??
+      todayPktDate,
+    [
+      nextAvailableReturnIso,
+      selectedDateObj,
+      selectedReturnDateObj,
+      todayPktDate,
+    ]
   )
 
-  const selectedRibbonItem = useMemo(
-    () =>
-      selectedDate
-        ? (dateStripItems.find((item) => item.isoDate === selectedDate) ?? null)
-        : null,
-    [dateStripItems, selectedDate]
+  const [ribbonCalendarMonth, setRibbonCalendarMonth] = useState<Date>(
+    () => defaultCalendarMonth
+  )
+  const [returnCalendarMonth, setReturnCalendarMonth] = useState<Date>(
+    () => defaultReturnCalendarMonth
   )
 
   const cheapestRibbonMaxPkr = useMemo(() => {
+    if (!showDatePrices) return null
     const prices: number[] = []
-    for (const item of visibleDateStripItems) {
+    for (const item of dateStripItems) {
       if (item.lowestPkr !== null && item.lowestPkr > 0) {
         prices.push(item.lowestPkr)
       }
@@ -1085,11 +1334,7 @@ export function GroupTicketsExplorer({
     const max = Math.max(...prices)
     if (max <= min) return null
     return min * 1.05
-  }, [visibleDateStripItems])
-
-  const [ribbonCalendarMonth, setRibbonCalendarMonth] = useState<Date>(
-    () => defaultCalendarMonth
-  )
+  }, [dateStripItems, showDatePrices])
 
   const updateStripScrollState = useCallback(() => {
     const el = dateStripRef.current
@@ -1120,13 +1365,9 @@ export function GroupTicketsExplorer({
       ro?.disconnect()
       window.removeEventListener("resize", updateStripScrollState)
     }
-  }, [
-    updateStripScrollState,
-    visibleDateStripItems.length,
-    effectiveRibbonMonth,
-  ])
+  }, [dateStripItems.length, updateStripScrollState])
 
-  const scrollDateStrip = (direction: -1 | 1) => {
+  const scrollDateStrip = useCallback((direction: -1 | 1) => {
     const el = dateStripRef.current
     if (!el) return
     const step = Math.max(240, Math.round(el.clientWidth * 0.65))
@@ -1134,7 +1375,7 @@ export function GroupTicketsExplorer({
       left: direction * step,
       behavior: "smooth",
     })
-  }
+  }, [])
 
   const scrollDateCardIntoView = useCallback((isoDate: string) => {
     window.requestAnimationFrame(() => {
@@ -1152,317 +1393,273 @@ export function GroupTicketsExplorer({
   }, [])
 
   const selectRibbonDate = useCallback(
-    (iso: string, closePopover: () => void) => {
-      if (!iso || iso < todayPkt || !availableRibbonDateSet.has(iso)) return
+    (iso: string, options?: { readonly advance?: boolean }) => {
+      if (!iso || iso < todayPkt) return
       const parsed = parseIsoCalendarDate(iso)
       if (parsed) {
         setRibbonCalendarMonth(parsed)
       }
-      const pickedMonth = iso.slice(0, 7)
       React.startTransition(() => {
-        if (
-          effectiveRibbonMonth !== null &&
-          effectiveRibbonMonth !== pickedMonth
-        ) {
-          setActiveRibbonMonth(pickedMonth)
-        }
         setSelectedDate(iso)
+        if (selectedReturnDate && selectedReturnDate < iso) {
+          setSelectedReturnDate("")
+        }
         setVisibleLimit(PAGE_BATCH_SIZE)
       })
-      closePopover()
+      if (options?.advance) {
+        if (tripMode === "return") {
+          setReturnCalendarMonth(parsed ?? defaultReturnCalendarMonth)
+          advanceSearchStep("return")
+        } else {
+          advanceSearchStep("passengers")
+        }
+      } else {
+        closeSearchStep("departure")
+      }
       scrollDateCardIntoView(iso)
     },
     [
-      availableRibbonDateSet,
-      effectiveRibbonMonth,
+      advanceSearchStep,
+      closeSearchStep,
+      defaultReturnCalendarMonth,
       scrollDateCardIntoView,
+      selectedReturnDate,
       todayPkt,
+      tripMode,
     ]
   )
 
-  const clearRibbonDate = useCallback((closePopover?: () => void) => {
+  const clearRibbonDate = useCallback(() => {
     React.startTransition(() => {
       setSelectedDate("")
       setVisibleLimit(PAGE_BATCH_SIZE)
     })
-    closePopover?.()
-  }, [])
+    closeSearchStep("departure")
+  }, [closeSearchStep])
 
   const isCalendarDayDisabled = useCallback(
     (date: Date) => {
       const iso = toIsoCalendarDate(date)
-      return !iso || iso < todayPkt || !availableRibbonDateSet.has(iso)
+      if (!iso || iso < todayPkt) return true
+      if (cabinClass === "economy" && availableRibbonDateSet.size > 0) {
+        return !availableRibbonDateSet.has(iso)
+      }
+      return false
     },
-    [availableRibbonDateSet, todayPkt]
+    [availableRibbonDateSet, cabinClass, todayPkt]
   )
 
-  const matchingTickets = useMemo(() => {
-    const normalizedQuery = deferredSearchQuery.trim().toLowerCase()
-    const matching: PublicGroupTicketDto[] = []
-    for (const item of searchableTickets) {
-      const { ticket, originCode, destCode, carrier, hasBaggage, hay } = item
-      if (
-        deferredCategoryFilter !== "all" &&
-        ticket.category !== deferredCategoryFilter
-      ) {
-        continue
+  // Dynamic Filter Rail facet counts & bounds
+  const priceBounds = useMemo(() => {
+    let min = Number.MAX_SAFE_INTEGER
+    let max = 0
+    for (const item of derivedItems) {
+      if (!item.eligible) continue
+      if (selectedDate && item.ticket.outboundDate !== selectedDate) continue
+      if (!matchesReturnDate(item)) continue
+      if (!matchesCoreWithoutDate(item, { skipMaxPrice: true })) continue
+      const p = item.effectiveOffer.adultPricePkr
+      if (p > 0) {
+        if (p < min) min = p
+        if (p > max) max = p
       }
-      if (deferredTripTypeFilter === "return" && !ticket.isRoundTrip) {
-        continue
-      }
-      if (deferredTripTypeFilter === "oneway" && ticket.isRoundTrip) {
-        continue
-      }
-      if (normalizedLockedOrigin && originCode !== normalizedLockedOrigin) {
-        continue
-      }
-      if (
-        !normalizedLockedOrigin &&
-        deferredSelectedOrigins.length > 0 &&
-        !deferredSelectedOrigins.includes(originCode)
-      ) {
-        continue
-      }
-      if (normalizedLockedDest && destCode !== normalizedLockedDest) {
-        continue
-      }
-      if (
-        !normalizedLockedDest &&
-        deferredSelectedDestinations.length > 0 &&
-        !deferredSelectedDestinations.includes(destCode)
-      ) {
-        continue
-      }
-      if (
-        deferredSelectedDate &&
-        ticket.outboundDate !== deferredSelectedDate
-      ) {
-        continue
-      }
-      if (
-        deferredSelectedAirlines.length > 0 &&
-        !deferredSelectedAirlines.includes(carrier)
-      ) {
-        continue
-      }
-      if (deferredBaggageOnly && !hasBaggage) {
-        continue
-      }
-      if (deferredMealOnly && ticket.mealIncluded !== true) {
-        continue
-      }
-      if (deferredFamilyFriendlyOnly && !isTicketFamilyEligible(ticket)) {
-        continue
-      }
-      if (deferredRequestedPassengers.hasUrlOverride) {
-        const matched = resolveMatchedTicketOffer(
-          ticket,
-          Math.max(1, deferredRequestedSeatCount),
-          {
-            children: deferredRequestedPassengers.children,
-            infants: deferredRequestedPassengers.infants,
-          }
-        )
-        if (!matched.eligible) {
-          continue
-        }
-      }
-      if (normalizedQuery && !hay.includes(normalizedQuery)) {
-        continue
-      }
-      matching.push(ticket)
     }
-    return matching
+    if (min === Number.MAX_SAFE_INTEGER || max <= 0) {
+      return { min: 0, max: 0 }
+    }
+    return {
+      min: Math.floor(min / 1000) * 1000,
+      max: Math.ceil(max / 1000) * 1000,
+    }
+  }, [derivedItems, matchesCoreWithoutDate, matchesReturnDate, selectedDate])
+
+  const stopsCounts = useMemo(() => {
+    const counts: Record<GroupTicketStopsFilterKey, number> = {
+      any: 0,
+      direct: 0,
+      one_stop: 0,
+      two_plus: 0,
+    }
+    for (const item of derivedItems) {
+      if (!item.eligible) continue
+      if (selectedDate && item.ticket.outboundDate !== selectedDate) continue
+      if (!matchesReturnDate(item)) continue
+      if (!matchesCoreWithoutDate(item, { skipStops: true })) continue
+      counts.any += 1
+      if (item.effectiveOffer.isDirect) counts.direct += 1
+      else if (item.effectiveOffer.stopsCount === 1) counts.one_stop += 1
+      else counts.two_plus += 1
+    }
+    return counts
+  }, [derivedItems, matchesCoreWithoutDate, matchesReturnDate, selectedDate])
+
+  const timeWindowCounts = useMemo(() => {
+    const counts: Record<DepartureTimeWindowKey, number> = {
+      early_morning: 0,
+      morning: 0,
+      afternoon: 0,
+      evening: 0,
+    }
+    for (const item of derivedItems) {
+      if (!item.eligible) continue
+      if (selectedDate && item.ticket.outboundDate !== selectedDate) continue
+      if (!matchesReturnDate(item)) continue
+      if (!matchesCoreWithoutDate(item, { skipTime: true })) continue
+      if (item.outboundTimeWindow) {
+        counts[item.outboundTimeWindow] += 1
+      }
+    }
+    return counts
+  }, [derivedItems, matchesCoreWithoutDate, matchesReturnDate, selectedDate])
+
+  const poolWithoutAirlineFilter = useMemo(
+    () =>
+      derivedItems.filter((item) => {
+        if (selectedDate && item.ticket.outboundDate !== selectedDate) {
+          return false
+        }
+        if (!matchesReturnDate(item)) return false
+        return matchesCoreWithoutDate(item, { skipAirline: true })
+      }),
+    [derivedItems, matchesCoreWithoutDate, matchesReturnDate, selectedDate]
+  )
+
+  const airlineInsights = useMemo(
+    () => buildAirlineInsights(poolWithoutAirlineFilter),
+    [poolWithoutAirlineFilter]
+  )
+
+  const filterRailAirlines = useMemo<FilterRailAirlineOption[]>(
+    () =>
+      airlineInsights.map((insight) => ({
+        carrierKey: insight.carrierKey,
+        shortName: insight.shortName,
+        iataCode: insight.iataCode,
+        logoUrl: insight.logoUrl,
+        count: insight.flightCount,
+        lowestAdultPkr: insight.lowestAdultPkr,
+      })),
+    [airlineInsights]
+  )
+
+  // Final filtered eligible & unavailable lists (AC-8)
+  const { eligibleItems, unavailableItems } = useMemo(() => {
+    const eligible: DerivedGroupTicketItem[] = []
+    const unavailable: DerivedGroupTicketItem[] = []
+    for (const item of derivedItems) {
+      if (selectedDate && item.ticket.outboundDate !== selectedDate) continue
+      if (!matchesReturnDate(item)) continue
+      if (!matchesCoreWithoutDate(item)) continue
+      if (item.eligible) {
+        eligible.push(item)
+      } else {
+        unavailable.push(item)
+      }
+    }
+    return {
+      eligibleItems: sortGroupTickets(eligible, sortBy),
+      unavailableItems: sortGroupTickets(unavailable, "lowest_fare"),
+    }
   }, [
-    searchableTickets,
-    deferredSearchQuery,
-    deferredCategoryFilter,
-    deferredTripTypeFilter,
-    normalizedLockedOrigin,
-    normalizedLockedDest,
-    deferredSelectedOrigins,
-    deferredSelectedDestinations,
-    deferredSelectedDate,
-    deferredSelectedAirlines,
-    deferredBaggageOnly,
-    deferredMealOnly,
-    deferredFamilyFriendlyOnly,
-    deferredRequestedPassengers.hasUrlOverride,
-    deferredRequestedPassengers.children,
-    deferredRequestedPassengers.infants,
-    deferredRequestedSeatCount,
+    derivedItems,
+    matchesCoreWithoutDate,
+    matchesReturnDate,
+    selectedDate,
+    sortBy,
   ])
 
-  const filteredTickets = useMemo(() => {
-    const sorted = [...matchingTickets]
-    if (deferredSortBy === "earliest") {
-      sorted.sort(
-        (a, b) =>
-          compareAsciiAsc(a.outboundDate, b.outboundDate) ||
-          compareAsciiAsc(a.outboundTime ?? "", b.outboundTime ?? "")
-      )
-    } else if (deferredSortBy === "most_seats") {
-      sorted.sort((a, b) => b.seatsRemaining - a.seatsRemaining)
-    } else {
-      sorted.sort((a, b) => {
-        const priceA =
-          a.adultPricePkr > 0 ? a.adultPricePkr : Number.MAX_SAFE_INTEGER
-        const priceB =
-          b.adultPricePkr > 0 ? b.adultPricePkr : Number.MAX_SAFE_INTEGER
-        return (
-          priceA - priceB || compareAsciiAsc(a.outboundDate, b.outboundDate)
-        )
-      })
+  // Nearby Economy group alternatives on the same route (for custom_dates or premium_cabin switch)
+  const routeEconomyAlternatives = useMemo(() => {
+    const matches: DerivedGroupTicketItem[] = []
+    for (const item of derivedItems) {
+      if (!item.eligible) continue
+      if (tripMode === "return" && !item.ticket.isRoundTrip) continue
+      if (tripMode === "oneway" && item.ticket.isRoundTrip) continue
+      if (effectiveOrigin && item.originCode !== effectiveOrigin) continue
+      if (
+        effectiveDestination &&
+        item.destinationCode !== effectiveDestination
+      ) {
+        continue
+      }
+      matches.push(item)
     }
-    return sorted
-  }, [matchingTickets, deferredSortBy])
+    return sortGroupTickets(matches, "best_value")
+  }, [derivedItems, effectiveDestination, effectiveOrigin, tripMode])
 
-  const lowestFilteredAdultPkr = useMemo(() => {
+  const routeEconomyLowestPkr = useMemo(() => {
     let min = Number.MAX_SAFE_INTEGER
-    for (const t of filteredTickets) {
-      if (t.adultPricePkr > 0 && t.adultPricePkr < min) {
-        min = t.adultPricePkr
+    for (const item of routeEconomyAlternatives) {
+      if (
+        item.effectiveOffer.adultPricePkr > 0 &&
+        item.effectiveOffer.adultPricePkr < min
+      ) {
+        min = item.effectiveOffer.adultPricePkr
       }
     }
     return min < Number.MAX_SAFE_INTEGER ? min : null
-  }, [filteredTickets])
+  }, [routeEconomyAlternatives])
 
-  const earliestDateSummary = useMemo(() => {
-    if (filteredTickets.length === 0) return null
-    let min = filteredTickets[0]?.outboundDate ?? ""
-    for (const t of filteredTickets) {
-      if (t.outboundDate && t.outboundDate < min) {
-        min = t.outboundDate
+  const sortTabSummaries = useMemo(
+    () => buildSortTabSummaries(eligibleItems),
+    [eligibleItems]
+  )
+
+  const lowestEligibleAdultPkr = useMemo(() => {
+    let min = Number.MAX_SAFE_INTEGER
+    for (const item of eligibleItems) {
+      if (
+        item.effectiveOffer.adultPricePkr > 0 &&
+        item.effectiveOffer.adultPricePkr < min
+      ) {
+        min = item.effectiveOffer.adultPricePkr
       }
     }
-    return min || null
-  }, [filteredTickets])
+    return min < Number.MAX_SAFE_INTEGER ? min : null
+  }, [eligibleItems])
 
-  const mostSeatsCount = useMemo(() => {
-    let max = 0
-    for (const t of filteredTickets) {
-      if (t.seatsRemaining > max) max = t.seatsRemaining
-    }
-    return max
-  }, [filteredTickets])
+  const visibleEligibleCards = useMemo(
+    () => eligibleItems.slice(0, visibleLimit),
+    [eligibleItems, visibleLimit]
+  )
 
-  const activeFiltersCount = useMemo(() => {
-    let count = 0
-    if (categoryFilter !== "all") count += 1
-    if (tripTypeFilter !== "all") count += 1
-    if (!normalizedLockedOrigin && selectedOrigins.length > 0) count += 1
-    if (!normalizedLockedDest && selectedDestinations.length > 0) count += 1
-    if (selectedDate) count += 1
-    if (searchQuery.trim()) count += 1
-    if (selectedAirlines.length > 0) count += 1
-    if (baggageOnly) count += 1
-    if (mealOnly) count += 1
-    if (familyFriendlyOnly) count += 1
-    if (requestedPassengers.hasUrlOverride && requestedSeatCount > 1) {
-      count += 1
-    }
-    return count
-  }, [
-    categoryFilter,
-    tripTypeFilter,
-    normalizedLockedOrigin,
-    normalizedLockedDest,
-    selectedOrigins,
-    selectedDestinations,
-    selectedDate,
-    searchQuery,
-    selectedAirlines,
-    baggageOnly,
-    mealOnly,
-    familyFriendlyOnly,
-    requestedPassengers.hasUrlOverride,
-    requestedSeatCount,
-  ])
+  const scheduleTableData = useMemo(
+    () => buildGroupedScheduleTableSlices(eligibleItems, visibleLimit),
+    [eligibleItems, visibleLimit]
+  )
 
-  const hasActiveFilters = activeFiltersCount > 0 || sortBy !== "lowest_fare"
-
-  const resetFilters = () => {
-    React.startTransition(() => {
-      setCategoryFilter("all")
-      setTripTypeFilter("all")
-      if (!normalizedLockedOrigin) setSelectedOrigins([])
-      if (!normalizedLockedDest) setSelectedDestinations([])
-      setSelectedDate("")
-      setActiveRibbonMonth(null)
-      setSearchQuery("")
-      setSelectedAirlines([])
-      setBaggageOnly(false)
-      setMealOnly(false)
-      setFamilyFriendlyOnly(false)
-      setRequestedPassengers({
-        adults: 1,
-        children: 0,
-        infants: 0,
-        hasUrlOverride: false,
-      })
-      setSortBy("lowest_fare")
-      setVisibleLimit(PAGE_BATCH_SIZE)
-    })
-  }
+  const remainingCount = Math.max(0, eligibleItems.length - visibleLimit)
 
   const activeFilterChips = useMemo<ActiveFilterChip[]>(() => {
     const chips: ActiveFilterChip[] = []
-    if (categoryFilter !== "all") {
+    if (!normalizedLockedOrigin && selectedOrigin) {
+      const label = resolveAirportOptionDisplay(selectedOrigin).label
       chips.push({
-        key: `cat:${categoryFilter}`,
-        label: CATEGORY_BADGE_LABELS[categoryFilter],
+        key: `origin-${selectedOrigin}`,
+        label: `From: ${label}`,
         onRemove: () =>
           React.startTransition(() => {
-            setCategoryFilter("all")
+            setSelectedOrigin(null)
             setVisibleLimit(PAGE_BATCH_SIZE)
           }),
       })
     }
-    if (tripTypeFilter !== "all") {
+    if (!normalizedLockedDest && selectedDestination) {
+      const label = resolveAirportOptionDisplay(selectedDestination).label
       chips.push({
-        key: `trip:${tripTypeFilter}`,
-        label: tripTypeFilter === "return" ? "Return" : "One-Way",
+        key: `dest-${selectedDestination}`,
+        label: `To: ${label}`,
         onRemove: () =>
           React.startTransition(() => {
-            setTripTypeFilter("all")
+            setSelectedDestination(null)
             setVisibleLimit(PAGE_BATCH_SIZE)
           }),
       })
-    }
-    if (!normalizedLockedOrigin) {
-      for (const code of selectedOrigins) {
-        const entry = resolveAirportDirectoryEntry(code)
-        chips.push({
-          key: `orig:${code}`,
-          label: entry ? `From ${entry.cityName} (${code})` : `From ${code}`,
-          onRemove: () =>
-            React.startTransition(() => {
-              setSelectedOrigins((prev) => prev.filter((item) => item !== code))
-              setVisibleLimit(PAGE_BATCH_SIZE)
-            }),
-        })
-      }
-    }
-    if (!normalizedLockedDest) {
-      for (const code of selectedDestinations) {
-        const entry = resolveAirportDirectoryEntry(code)
-        chips.push({
-          key: `dest:${code}`,
-          label: entry ? `To ${entry.cityName} (${code})` : `To ${code}`,
-          onRemove: () =>
-            React.startTransition(() => {
-              setSelectedDestinations((prev) =>
-                prev.filter((item) => item !== code)
-              )
-              setVisibleLimit(PAGE_BATCH_SIZE)
-            }),
-        })
-      }
     }
     if (selectedDate) {
       chips.push({
-        key: `date:${selectedDate}`,
-        label: formatDisplayDate(selectedDate, selectedDate),
+        key: `date-${selectedDate}`,
+        label: `Depart: ${formatFlightDate(selectedDate)}`,
         onRemove: () =>
           React.startTransition(() => {
             setSelectedDate("")
@@ -1470,1748 +1667,1188 @@ export function GroupTicketsExplorer({
           }),
       })
     }
-    for (const airline of selectedAirlines) {
+    if (tripMode === "return" && selectedReturnDate) {
       chips.push({
-        key: `air:${airline}`,
-        label: formatAirlineShortName(airline),
+        key: `ret-${selectedReturnDate}`,
+        label: `Return: ${formatFlightDate(selectedReturnDate)}`,
+        onRemove: () =>
+          React.startTransition(() => {
+            setSelectedReturnDate("")
+            setVisibleLimit(PAGE_BATCH_SIZE)
+          }),
+      })
+    }
+    if (stopsFilter !== "any") {
+      const labels: Record<GroupTicketStopsFilterKey, string> = {
+        any: "Any stops",
+        direct: "Non-stop",
+        one_stop: "1 Stop",
+        two_plus: "2+ Stops",
+      }
+      chips.push({
+        key: `stops-${stopsFilter}`,
+        label: labels[stopsFilter],
+        onRemove: () =>
+          React.startTransition(() => {
+            setStopsFilter("any")
+            setVisibleLimit(PAGE_BATCH_SIZE)
+          }),
+      })
+    }
+    if (maxPriceFilter !== null) {
+      chips.push({
+        key: "max-price",
+        label: `Up to ${formatPkr(maxPriceFilter)}`,
+        onRemove: () =>
+          React.startTransition(() => {
+            setMaxPriceFilter(null)
+            setVisibleLimit(PAGE_BATCH_SIZE)
+          }),
+      })
+    }
+    for (const winKey of selectedTimeWindows) {
+      const winDef = DEPARTURE_TIME_WINDOW_DEFINITIONS.find(
+        (d) => d.key === winKey
+      )
+      if (winDef) {
+        chips.push({
+          key: `time-${winKey}`,
+          label: `${winDef.label}`,
+          onRemove: () =>
+            React.startTransition(() => {
+              setSelectedTimeWindows((prev) =>
+                prev.filter((k) => k !== winKey)
+              )
+              setVisibleLimit(PAGE_BATCH_SIZE)
+            }),
+        })
+      }
+    }
+    for (const carrierKey of selectedAirlines) {
+      const found = airlineInsights.find((a) => a.carrierKey === carrierKey)
+      chips.push({
+        key: `airline-${carrierKey}`,
+        label: found?.shortName ?? carrierKey,
         onRemove: () =>
           React.startTransition(() => {
             setSelectedAirlines((prev) =>
-              prev.filter((item) => item !== airline)
+              prev.filter((k) => k !== carrierKey)
             )
-            setVisibleLimit(PAGE_BATCH_SIZE)
-          }),
-      })
-    }
-    if (baggageOnly) {
-      chips.push({
-        key: "baggage",
-        label: "Checked Baggage",
-        onRemove: () =>
-          React.startTransition(() => {
-            setBaggageOnly(false)
-            setVisibleLimit(PAGE_BATCH_SIZE)
-          }),
-      })
-    }
-    if (mealOnly) {
-      chips.push({
-        key: "meal",
-        label: "Meal Included",
-        onRemove: () =>
-          React.startTransition(() => {
-            setMealOnly(false)
-            setVisibleLimit(PAGE_BATCH_SIZE)
-          }),
-      })
-    }
-    if (familyFriendlyOnly) {
-      chips.push({
-        key: "family",
-        label: "Family-Friendly (Children & Infants)",
-        onRemove: () =>
-          React.startTransition(() => {
-            setFamilyFriendlyOnly(false)
-            setVisibleLimit(PAGE_BATCH_SIZE)
-          }),
-      })
-    }
-    if (searchQuery.trim()) {
-      chips.push({
-        key: "query",
-        label: `Search: "${searchQuery.trim()}"`,
-        onRemove: () =>
-          React.startTransition(() => {
-            setSearchQuery("")
-            setVisibleLimit(PAGE_BATCH_SIZE)
-          }),
-      })
-    }
-    if (requestedPassengers.hasUrlOverride && requestedSeatCount > 1) {
-      chips.push({
-        key: "pax",
-        label: `${requestedSeatCount} seats requested`,
-        onRemove: () =>
-          React.startTransition(() => {
-            setRequestedPassengers({
-              adults: 1,
-              children: 0,
-              infants: 0,
-              hasUrlOverride: false,
-            })
             setVisibleLimit(PAGE_BATCH_SIZE)
           }),
       })
     }
     return chips
   }, [
-    baggageOnly,
-    categoryFilter,
-    familyFriendlyOnly,
-    mealOnly,
+    airlineInsights,
+    maxPriceFilter,
     normalizedLockedDest,
     normalizedLockedOrigin,
-    requestedPassengers.hasUrlOverride,
-    requestedSeatCount,
-    searchQuery,
     selectedAirlines,
     selectedDate,
-    selectedDestinations,
-    selectedOrigins,
-    tripTypeFilter,
+    selectedDestination,
+    selectedOrigin,
+    selectedReturnDate,
+    selectedTimeWindows,
+    stopsFilter,
+    tripMode,
   ])
 
-  const visibleCards = useMemo(
-    () => filteredTickets.slice(0, deferredVisibleLimit),
-    [filteredTickets, deferredVisibleLimit]
+  const hasActiveFilters =
+    activeFilterChips.length > 0 ||
+    tripMode !== defaultTripMode ||
+    cabinClass !== "economy" ||
+    travelers.adults > 1 ||
+    travelers.children > 0 ||
+    travelers.infants > 0
+
+  const activeFiltersCount = activeFilterChips.length
+
+  const resetFilters = useCallback(() => {
+    React.startTransition(() => {
+      setTripMode(defaultTripMode)
+      setLegacyAllowBothDirections(false)
+      setLegacySectorConstraint(null)
+      setActiveStep(null)
+      if (!normalizedLockedOrigin) setSelectedOrigin(null)
+      if (!normalizedLockedDest) setSelectedDestination(null)
+      setSelectedDate("")
+      setSelectedReturnDate("")
+      setTravelers({ adults: 1, children: 0, infants: 0 })
+      setCabinClass("economy")
+      setHasUrlPassengerOverride(false)
+      setStopsFilter("any")
+      setMaxPriceFilter(null)
+      setSelectedTimeWindows([])
+      setSelectedAirlines([])
+      setSortBy("best_value")
+      setShowUnavailable(false)
+      setVisibleLimit(PAGE_BATCH_SIZE)
+    })
+  }, [defaultTripMode, normalizedLockedDest, normalizedLockedOrigin])
+
+  const handleOriginChange = useCallback(
+    (code: string | null, opts?: { readonly advance?: boolean }) => {
+      React.startTransition(() => {
+        setSelectedOrigin(code)
+        if (code && selectedDestination && code === selectedDestination) {
+          setSelectedDestination(null)
+        }
+        setVisibleLimit(PAGE_BATCH_SIZE)
+      })
+      if (opts?.advance && code) {
+        advanceSearchStep(normalizedLockedDest ? "departure" : "destination")
+      }
+    },
+    [advanceSearchStep, normalizedLockedDest, selectedDestination]
   )
-  const remainingCount = Math.max(
-    0,
-    filteredTickets.length - visibleCards.length
+
+  const handleDestinationChange = useCallback(
+    (code: string | null, opts?: { readonly advance?: boolean }) => {
+      React.startTransition(() => {
+        setSelectedDestination(code)
+        setVisibleLimit(PAGE_BATCH_SIZE)
+      })
+      if (opts?.advance && code) {
+        advanceSearchStep("departure")
+      }
+    },
+    [advanceSearchStep]
   )
+
+  const handleSwapRoute = useCallback(() => {
+    if (!canSwapRoute || !selectedOrigin || !selectedDestination) return
+    React.startTransition(() => {
+      setSelectedOrigin(selectedDestination)
+      setSelectedDestination(selectedOrigin)
+      setVisibleLimit(PAGE_BATCH_SIZE)
+    })
+  }, [canSwapRoute, selectedDestination, selectedOrigin])
+
+  const handleUpdateMultiCityLeg = useCallback(
+    (
+      index: number,
+      patch: Partial<Omit<FlightMultiCityLeg, "id">>,
+      opts?: { readonly advanceFrom?: "origin" | "destination" | "departure" }
+    ) => {
+      setMultiCityLegs((prev) => {
+        const next = prev.map((leg, idx) =>
+          idx === index ? { ...leg, ...patch } : leg
+        )
+        // Auto-chain next leg origin from this leg's destination (Emirates open-jaw UX)
+        if (
+          patch.destinationCode &&
+          index + 1 < next.length &&
+          !next[index + 1]!.originCode
+        ) {
+          next[index + 1] = {
+            ...next[index + 1]!,
+            originCode: patch.destinationCode,
+          }
+        }
+        if (patch.departureDate) {
+          for (let j = index + 1; j < next.length; j++) {
+            const later = next[j]!
+            if (later.departureDate && later.departureDate < patch.departureDate) {
+              next[j] = { ...later, departureDate: patch.departureDate }
+            }
+          }
+        }
+        return next
+      })
+
+      if (opts?.advanceFrom === "origin" && patch.originCode) {
+        advanceSearchStep(`leg-${index}-destination`)
+      } else if (
+        opts?.advanceFrom === "destination" &&
+        patch.destinationCode
+      ) {
+        advanceSearchStep(`leg-${index}-departure`)
+      } else if (opts?.advanceFrom === "departure" && patch.departureDate) {
+        if (index + 1 < multiCityLegs.length) {
+          const nextLeg = multiCityLegs[index + 1]
+          const willHaveOrigin = Boolean(
+            nextLeg?.originCode || patch.destinationCode
+          )
+          advanceSearchStep(
+            willHaveOrigin
+              ? `leg-${index + 1}-destination`
+              : `leg-${index + 1}-origin`
+          )
+        } else {
+          advanceSearchStep("passengers")
+        }
+      }
+    },
+    [advanceSearchStep, multiCityLegs]
+  )
+
+  const handleAddMultiCityLeg = useCallback(() => {
+    setMultiCityLegs((prev) => {
+      if (prev.length >= 5) return prev
+      const last = prev[prev.length - 1]
+      const baseDate = last?.departureDate || addDaysIso(todayPkt, 21)
+      return [
+        ...prev,
+        {
+          id: `mc-leg-${Date.now()}-${prev.length + 1}`,
+          originCode: last?.destinationCode ?? null,
+          destinationCode: null,
+          departureDate: addDaysIso(baseDate, 7),
+        },
+      ]
+    })
+  }, [todayPkt])
+
+  const handleRemoveMultiCityLeg = useCallback((index: number) => {
+    setMultiCityLegs((prev) =>
+      prev.length <= 2 ? prev : prev.filter((_, idx) => idx !== index)
+    )
+  }, [])
+
+  const handleToggleExpand = useCallback((ticketId: string) => {
+    setExpandedTicketIds((prev) => ({
+      ...prev,
+      [ticketId]: !prev[ticketId],
+    }))
+  }, [])
+
+  const handleBookSeats = useCallback((ticket: PublicGroupTicketDto) => {
+    setSelectedTicket(ticket)
+    setModalOpen(true)
+  }, [])
 
   const waUrl = useTrackedWaMeUrl(
     agencyWhatsapp,
-    requestedPassengers.hasUrlOverride
-      ? `Assalam-o-Alaikum Al Ramlah Travels, please share confirmed group air ticket fares for ${requestedPassengers.adults} Adults${requestedPassengers.children > 0 ? `, ${requestedPassengers.children} Children` : ""}${requestedPassengers.infants > 0 ? `, ${requestedPassengers.infants} Infants` : ""}.`
-      : "Assalam-o-Alaikum Al Ramlah Travels, please share today's confirmed group air ticket inventory and PKR seat fares."
+    "Assalam o Alaikum Al Ramlah Ticketing Desk, please share live confirmed group flight options for my travel dates."
   )
 
-  const renderSidebarFilters = (idPrefix: string) => (
-    <div className="flex flex-col gap-5">
-      {/* Sector Category */}
-      <div className="flex flex-col gap-2">
-        <span
-          id={`${idPrefix}-sector-category-heading`}
-          className="text-xs font-bold text-foreground"
-        >
-          Sector Category
-        </span>
-        <ToggleGroup
-          multiple={false}
-          orientation="vertical"
-          spacing={1}
-          value={[categoryFilter]}
-          onValueChange={(vals) => {
-            const next = vals[0] as CategoryFilterKey | undefined
-            if (next) {
-              React.startTransition(() => {
-                setCategoryFilter(next)
-                setVisibleLimit(PAGE_BATCH_SIZE)
-              })
-            }
-          }}
-          aria-labelledby={`${idPrefix}-sector-category-heading`}
-          className="w-full"
-        >
-          {CATEGORY_FILTERS.map((cat) => (
-            <ToggleGroupItem
-              key={cat.key}
-              value={cat.key}
-              className="flex min-h-9 w-full items-center justify-between rounded-xl px-3 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary aria-pressed:bg-primary aria-pressed:font-semibold aria-pressed:text-primary-foreground data-pressed:bg-primary data-pressed:font-semibold data-pressed:text-primary-foreground motion-reduce:transition-none"
-            >
-              <span>{cat.label}</span>
-              <span className="text-xs font-bold tabular-nums opacity-85">
-                {categoryCounts[cat.key]}
-              </span>
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-      </div>
+  const departureOpen = activeStep === "departure"
+  const returnOpen = activeStep === "return"
 
-      {/* Trip Type */}
-      <div className="flex flex-col gap-2 border-t border-border pt-4">
-        <span
-          id={`${idPrefix}-trip-type-heading`}
-          className="text-xs font-bold text-foreground"
-        >
-          Trip Type
-        </span>
-        <ToggleGroup
-          multiple={false}
-          spacing={1}
-          value={[tripTypeFilter]}
-          onValueChange={(vals) => {
-            const next = vals[0] as TripTypeFilterKey | undefined
-            if (next) {
-              React.startTransition(() => {
-                setTripTypeFilter(next)
-                setVisibleLimit(PAGE_BATCH_SIZE)
-              })
-            }
-          }}
-          aria-labelledby={`${idPrefix}-trip-type-heading`}
-          className="inline-grid w-full auto-cols-fr grid-flow-col rounded-xl bg-secondary/70 p-1"
-        >
-          <ToggleGroupItem
-            value="all"
-            className="min-h-8 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary aria-pressed:bg-primary aria-pressed:font-semibold aria-pressed:text-primary-foreground data-pressed:bg-primary data-pressed:font-semibold data-pressed:text-primary-foreground motion-reduce:transition-none"
-          >
-            All Trips
-          </ToggleGroupItem>
-          <ToggleGroupItem
-            value="return"
-            className="min-h-8 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary aria-pressed:bg-primary aria-pressed:font-semibold aria-pressed:text-primary-foreground data-pressed:bg-primary data-pressed:font-semibold data-pressed:text-primary-foreground motion-reduce:transition-none"
-          >
-            Return
-          </ToggleGroupItem>
-          <ToggleGroupItem
-            value="oneway"
-            className="min-h-8 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary aria-pressed:bg-primary aria-pressed:font-semibold aria-pressed:text-primary-foreground data-pressed:bg-primary data-pressed:font-semibold data-pressed:text-primary-foreground motion-reduce:transition-none"
-          >
-            One-Way
-          </ToggleGroupItem>
-        </ToggleGroup>
-      </div>
-
-      {/* Departing From (mobile sheet only — desktop uses the top Origin dropdown) */}
-      {idPrefix === "mobile" &&
-      !normalizedLockedOrigin &&
-      originFacets.length > 0 ? (
-        <div className="flex flex-col gap-2 border-t border-border pt-4">
-          <span className="text-xs font-bold text-foreground">
-            Departing From
+  const departureDatePopoverNode = (
+    <Popover
+      open={departureOpen}
+      onOpenChange={(open) => {
+        if (open) {
+          setRibbonCalendarMonth(defaultCalendarMonth)
+          openSearchStep("departure")
+        } else {
+          closeSearchStep("departure")
+        }
+      }}
+    >
+      <PopoverTrigger
+        render={
+          <Button
+            id="explorer-quick-date"
+            type="button"
+            variant="outline"
+            className={cn(
+              "min-h-11 w-full justify-between rounded-xl border px-3 text-left text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none sm:text-sm",
+              selectedDate
+                ? "border-primary/60 bg-accent/45 text-foreground"
+                : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
+            )}
+          />
+        }
+      >
+        <span className="flex min-w-0 items-center gap-2 truncate tabular-nums">
+          <CalendarDays
+            className="size-4 shrink-0 text-gold-text"
+            aria-hidden="true"
+          />
+          <span className="truncate">
+            {selectedDate ? formatFlightDate(selectedDate) : "Select date"}
           </span>
-          <div className="flex flex-col gap-2">
-            {originFacets.map(([code, count]) => {
-              const entry = resolveAirportDirectoryEntry(code)
-              const checkboxId = `${idPrefix}-origin-${code}`
-              const checked = selectedOrigins.includes(code)
-              return (
-                <label
-                  key={code}
-                  htmlFor={checkboxId}
-                  className="flex cursor-pointer items-center justify-between gap-2 text-xs text-foreground"
-                >
-                  <span className="flex items-center gap-2">
-                    <Checkbox
-                      id={checkboxId}
-                      checked={checked}
-                      onCheckedChange={() => {
-                        React.startTransition(() => {
-                          setSelectedOrigins((prev) => toggleCode(prev, code))
-                          setVisibleLimit(PAGE_BATCH_SIZE)
-                        })
-                      }}
-                    />
-                    <span className="font-medium">
-                      {entry ? `${entry.cityName} (${code})` : code}
-                    </span>
-                  </span>
-                  <span className="text-xs text-muted-foreground tabular-nums">
-                    {count}
-                  </span>
-                </label>
-              )
-            })}
-          </div>
-        </div>
-      ) : null}
+        </span>
+      </PopoverTrigger>
 
-      {/* Destination (mobile sheet only — desktop uses the top Destination dropdown) */}
-      {idPrefix === "mobile" &&
-      !normalizedLockedDest &&
-      destinationFacets.length > 0 ? (
-        <details
-          open={selectedDestinations.length > 0}
-          className="group border-t border-border pt-4"
-        >
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-bold text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
-            <span className="inline-flex items-center gap-1.5">
-              <span>Destination</span>
-              {selectedDestinations.length > 0 ? (
-                <span className="rounded-full bg-primary px-1.5 py-0.5 font-mono text-xs leading-none font-bold text-primary-foreground tabular-nums">
-                  {selectedDestinations.length}
-                </span>
-              ) : null}
-            </span>
-            <ChevronDown
-              className="size-3.5 text-muted-foreground transition-transform group-open:rotate-180 motion-reduce:transition-none"
-              aria-hidden="true"
-            />
-          </summary>
-          <div className="mt-2.5 flex flex-col gap-2">
-            {destinationFacets.map(([code, count]) => {
-              const entry = resolveAirportDirectoryEntry(code)
-              const checkboxId = `${idPrefix}-dest-${code}`
-              const checked = selectedDestinations.includes(code)
-              return (
-                <label
-                  key={code}
-                  htmlFor={checkboxId}
-                  className="flex cursor-pointer items-center justify-between gap-2 text-xs text-foreground"
-                >
-                  <span className="flex items-center gap-2">
-                    <Checkbox
-                      id={checkboxId}
-                      checked={checked}
-                      onCheckedChange={() => {
-                        React.startTransition(() => {
-                          setSelectedDestinations((prev) =>
-                            toggleCode(prev, code)
-                          )
-                          setVisibleLimit(PAGE_BATCH_SIZE)
-                        })
-                      }}
-                    />
-                    <span className="font-medium">
-                      {entry ? `${entry.cityName} (${code})` : code}
-                    </span>
-                  </span>
-                  <span className="text-xs text-muted-foreground tabular-nums">
-                    {count}
-                  </span>
-                </label>
-              )
-            })}
-          </div>
-        </details>
-      ) : null}
-
-      {/* Fare Includes */}
-      <div className="flex flex-col gap-2 border-t border-border pt-4">
-        <span className="text-xs font-bold text-foreground">Fare Includes</span>
-        <div className="flex flex-col gap-2">
-          <label
-            htmlFor={`${idPrefix}-baggage-only`}
-            className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
-          >
-            <Checkbox
-              id={`${idPrefix}-baggage-only`}
-              checked={baggageOnly}
-              onCheckedChange={(checked) => {
-                React.startTransition(() => {
-                  setBaggageOnly(checked === true)
-                  setVisibleLimit(PAGE_BATCH_SIZE)
-                })
-              }}
-            />
-            <span className="font-medium">Checked Baggage</span>
-          </label>
-          <label
-            htmlFor={`${idPrefix}-meal-only`}
-            className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
-          >
-            <Checkbox
-              id={`${idPrefix}-meal-only`}
-              checked={mealOnly}
-              onCheckedChange={(checked) => {
-                React.startTransition(() => {
-                  setMealOnly(checked === true)
-                  setVisibleLimit(PAGE_BATCH_SIZE)
-                })
-              }}
-            />
-            <span className="font-medium">Meal Included</span>
-          </label>
-          <label
-            htmlFor={`${idPrefix}-family-only`}
-            className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
-          >
-            <Checkbox
-              id={`${idPrefix}-family-only`}
-              checked={familyFriendlyOnly}
-              onCheckedChange={(checked) => {
-                React.startTransition(() => {
-                  setFamilyFriendlyOnly(checked === true)
-                  setVisibleLimit(PAGE_BATCH_SIZE)
-                })
-              }}
-            />
-            <span className="font-medium">
-              Family-Friendly (Children &amp; Infants)
-            </span>
-          </label>
-        </div>
-      </div>
-
-      {/* Airlines (collapsible when > 5 carriers so sticky sidebar stays compact) */}
-      {airlineFacets.length > 0 ? (
-        <details
-          open={airlineFacets.length <= 6 || selectedAirlines.length > 0}
-          className="group border-t border-border pt-4"
-        >
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-bold text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
-            <span className="inline-flex items-center gap-1.5">
-              <span>Airlines</span>
-              {selectedAirlines.length > 0 ? (
-                <span className="rounded-full bg-primary px-1.5 py-0.5 font-mono text-xs leading-none font-bold text-primary-foreground tabular-nums">
-                  {selectedAirlines.length}
-                </span>
-              ) : null}
-            </span>
-            <ChevronDown
-              className="size-3.5 text-muted-foreground transition-transform group-open:rotate-180 motion-reduce:transition-none"
-              aria-hidden="true"
-            />
-          </summary>
-          <div className="mt-2.5 flex flex-col gap-2">
-            {airlineFacets.map(([carrier, info]) => {
-              const checkboxId = `${idPrefix}-air-${carrier.replace(/\s+/g, "-")}`
-              const checked = selectedAirlines.includes(carrier)
-              return (
-                <label
-                  key={carrier}
-                  htmlFor={checkboxId}
-                  className="flex cursor-pointer items-center justify-between gap-2 text-xs text-foreground"
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <Checkbox
-                      id={checkboxId}
-                      checked={checked}
-                      onCheckedChange={() => {
-                        React.startTransition(() => {
-                          setSelectedAirlines((prev) =>
-                            toggleCode(prev, carrier)
-                          )
-                          setVisibleLimit(PAGE_BATCH_SIZE)
-                        })
-                      }}
-                    />
-                    <AirlineLogo
-                      iataCode={info.iataCode}
-                      airlineName={info.label}
-                      logoUrl={info.logoUrl}
-                      size="xs"
-                    />
-                    <span className="truncate font-medium">{info.label}</span>
-                  </span>
-                  <span className="shrink-0 text-xs font-semibold text-primary tabular-nums">
-                    {info.lowestPkr < Number.MAX_SAFE_INTEGER
-                      ? formatPkr(info.lowestPkr)
-                      : String(info.count)}
-                  </span>
-                </label>
-              )
-            })}
-          </div>
-        </details>
-      ) : null}
-    </div>
+      <PopoverContent align="start" className="w-auto p-3">
+        {departureOpen ? (
+          <LazyCalendar
+            mode="single"
+            density="fares"
+            dayMeta={calendarDayMeta}
+            numberOfMonths={isDesktopCalendar ? 2 : 1}
+            today={todayPktDate}
+            month={ribbonCalendarMonth}
+            defaultMonth={defaultCalendarMonth}
+            onMonthChange={setRibbonCalendarMonth}
+            selected={selectedDateObj}
+            disabled={isCalendarDayDisabled}
+            onSelect={(day) => {
+              if (!day) {
+                clearRibbonDate()
+                return
+              }
+              selectRibbonDate(toIsoCalendarDate(day), { advance: true })
+            }}
+            footer={
+              nextAvailableIso || selectedDate ? (
+                <CalendarFooterBar
+                  nextAvailableIso={nextAvailableIso}
+                  onJumpToNextAvailable={(iso) =>
+                    selectRibbonDate(iso, { advance: true })
+                  }
+                  clearable
+                  hasValue={Boolean(selectedDate)}
+                  clearLabel="Any departure date"
+                  onClear={clearRibbonDate}
+                  className="border-t-0 p-0"
+                />
+              ) : undefined
+            }
+          />
+        ) : null}
+      </PopoverContent>
+    </Popover>
   )
+
+  const returnDatePopoverNode = (
+    <Popover
+      open={returnOpen}
+      onOpenChange={(open) => {
+        if (open) {
+          setReturnCalendarMonth(defaultReturnCalendarMonth)
+          openSearchStep("return")
+        } else {
+          closeSearchStep("return")
+        }
+      }}
+    >
+      <PopoverTrigger
+        render={
+          <Button
+            id="explorer-return-date"
+            type="button"
+            variant="outline"
+            className={cn(
+              "min-h-11 w-full justify-between rounded-xl border px-3 text-left text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none sm:text-sm",
+              selectedReturnDate
+                ? "border-primary/60 bg-accent/45 text-foreground"
+                : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
+            )}
+          />
+        }
+      >
+        <span className="flex min-w-0 items-center gap-2 truncate tabular-nums">
+          <CalendarDays
+            className="size-4 shrink-0 text-gold-text"
+            aria-hidden="true"
+          />
+          <span className="truncate">
+            {selectedReturnDate
+              ? formatFlightDate(selectedReturnDate)
+              : "Select date"}
+          </span>
+        </span>
+      </PopoverTrigger>
+
+      <PopoverContent align="start" className="w-auto p-3">
+        {returnOpen ? (
+          <LazyCalendar
+            mode="single"
+            density="fares"
+            dayMeta={returnCalendarDayMeta}
+            numberOfMonths={isDesktopCalendar ? 2 : 1}
+            today={todayPktDate}
+            month={returnCalendarMonth}
+            defaultMonth={defaultReturnCalendarMonth}
+            onMonthChange={setReturnCalendarMonth}
+            selected={selectedReturnDateObj}
+            disabled={(date) => {
+              const iso = toIsoCalendarDate(date)
+              const floor = selectedDate || todayPkt
+              return !iso || iso < floor
+            }}
+            onSelect={(day) => {
+              if (!day) {
+                React.startTransition(() => {
+                  setSelectedReturnDate("")
+                })
+                setActiveStep(null)
+                return
+              }
+              const iso = toIsoCalendarDate(day)
+              React.startTransition(() => {
+                setSelectedReturnDate(iso)
+                setVisibleLimit(PAGE_BATCH_SIZE)
+              })
+              advanceSearchStep("passengers")
+            }}
+            footer={
+              nextAvailableReturnIso || selectedReturnDate ? (
+                <CalendarFooterBar
+                  nextAvailableIso={nextAvailableReturnIso}
+                  onJumpToNextAvailable={(iso) => {
+                    React.startTransition(() => {
+                      setSelectedReturnDate(iso)
+                      setVisibleLimit(PAGE_BATCH_SIZE)
+                    })
+                    advanceSearchStep("passengers")
+                  }}
+                  clearable
+                  hasValue={Boolean(selectedReturnDate)}
+                  clearLabel="Any return date"
+                  onClear={() => {
+                    React.startTransition(() => {
+                      setSelectedReturnDate("")
+                      setVisibleLimit(PAGE_BATCH_SIZE)
+                    })
+                    closeSearchStep("return")
+                  }}
+                  className="border-t-0 p-0"
+                />
+              ) : undefined
+            }
+          />
+        ) : null}
+      </PopoverContent>
+    </Popover>
+  )
+
+  const renderMultiCityDateSlot = useCallback(
+    (leg: FlightMultiCityLeg, index: number) => {
+      const stepKey = `leg-${index}-departure` as const
+      const isOpen = activeStep === stepKey
+      const legDateObj = leg.departureDate
+        ? parseIsoCalendarDate(leg.departureDate)
+        : undefined
+      const prevFloor =
+        index > 0
+          ? multiCityLegs[index - 1]?.departureDate || todayPkt
+          : todayPkt
+
+      return (
+        <Popover
+          open={isOpen}
+          onOpenChange={(open) =>
+            open ? openSearchStep(stepKey) : closeSearchStep(stepKey)
+          }
+        >
+          <PopoverTrigger
+            render={
+              <Button
+                id={`multicity-leg-${index}-date`}
+                type="button"
+                variant="outline"
+                className="min-h-11 w-full justify-between rounded-xl border border-border bg-background px-3 text-left text-xs font-semibold text-foreground sm:text-sm"
+              />
+            }
+          >
+            <span className="flex min-w-0 items-center gap-2 truncate tabular-nums">
+              <CalendarDays
+                className="size-4 shrink-0 text-gold-text"
+                aria-hidden="true"
+              />
+              <span className="truncate">
+                {leg.departureDate
+                  ? formatFlightDate(leg.departureDate)
+                  : "Select date"}
+              </span>
+            </span>
+          </PopoverTrigger>
+          <PopoverContent align="start" className="w-auto p-3">
+            {isOpen ? (
+              <LazyCalendar
+                mode="single"
+                numberOfMonths={isDesktopCalendar ? 2 : 1}
+                today={todayPktDate}
+                defaultMonth={legDateObj ?? todayPktDate}
+                selected={legDateObj}
+                disabled={(d) => toIsoCalendarDate(d) < prevFloor}
+                onSelect={(day) => {
+                  if (!day) return
+                  handleUpdateMultiCityLeg(
+                    index,
+                    { departureDate: toIsoCalendarDate(day) },
+                    { advanceFrom: "departure" }
+                  )
+                }}
+              />
+            ) : null}
+          </PopoverContent>
+        </Popover>
+      )
+    },
+    [
+      activeStep,
+      closeSearchStep,
+      handleUpdateMultiCityLeg,
+      isDesktopCalendar,
+      multiCityLegs,
+      openSearchStep,
+      todayPkt,
+      todayPktDate,
+    ]
+  )
+
+  const isCustomQuotePrimaryMode =
+    tripMode === "multicity" || cabinClass !== "economy"
+
+  const showExactDateCustomQuoteFallback =
+    !isCustomQuotePrimaryMode &&
+    eligibleItems.length === 0 &&
+    Boolean(
+      effectiveOrigin &&
+        effectiveDestination &&
+        (selectedDate || selectedReturnDate || routeEconomyAlternatives.length === 0)
+    )
+
+  const filterRailProps = {
+    stopsFilter,
+    stopsCounts,
+    onStopsFilterChange: (next: GroupTicketStopsFilterKey) =>
+      React.startTransition(() => {
+        setStopsFilter(next)
+        setVisibleLimit(PAGE_BATCH_SIZE)
+      }),
+    priceBounds,
+    maxPriceFilter,
+    onMaxPriceFilterChange: (next: number | null) =>
+      React.startTransition(() => {
+        setMaxPriceFilter(next)
+        setVisibleLimit(PAGE_BATCH_SIZE)
+      }),
+    selectedTimeWindows,
+    timeWindowCounts,
+    onToggleTimeWindow: (key: DepartureTimeWindowKey) =>
+      React.startTransition(() => {
+        setSelectedTimeWindows((prev) => toggleItem(prev, key))
+        setVisibleLimit(PAGE_BATCH_SIZE)
+      }),
+    airlineOptions: filterRailAirlines,
+    selectedAirlines,
+    onToggleAirline: (carrierKey: string) =>
+      React.startTransition(() => {
+        setSelectedAirlines((prev) => toggleItem(prev, carrierKey))
+        setVisibleLimit(PAGE_BATCH_SIZE)
+      }),
+    onSelectOnlyAirline: (carrierKey: string) =>
+      React.startTransition(() => {
+        setSelectedAirlines([carrierKey])
+        setVisibleLimit(PAGE_BATCH_SIZE)
+      }),
+    onClearAirlines: () =>
+      React.startTransition(() => {
+        setSelectedAirlines([])
+        setVisibleLimit(PAGE_BATCH_SIZE)
+      }),
+    hasActiveFilters,
+    onResetAllFilters: resetFilters,
+  }
 
   return (
     <section
-      aria-label="Confirmed group flight schedule and PKR fares"
-      className="flex flex-col gap-4 pb-16 lg:pb-0"
+      aria-label="Confirmed group air tickets search and results"
+      className="flex w-full max-w-full min-w-0 flex-col gap-4"
     >
       <Suspense fallback={null}>
         <GroupTicketsUrlHydrator onHydrate={handleHydrateFromUrl} />
       </Suspense>
 
-      {/* Direct Route & Date Ribbon Card (2 clean non-duplicated rows) */}
-      <div className="overflow-hidden rounded-2xl border border-border bg-card">
-        {/* Row 1: Direct Origin / Destination (or Quick Route Switcher) + Airline Search */}
-        <div
-          className={cn(
-            "bg-secondary/30 px-3.5 py-2.5 sm:px-4",
-            dateStripItems.length > 0 && "border-b border-border/80"
-          )}
-        >
-          {!isCorridorLocked ? (
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-1 sm:items-center sm:gap-2">
-                {!normalizedLockedOrigin ? (
-                  <Select
-                    items={originSelectItems}
-                    value={selectedOrigins[0] ?? "ALL"}
-                    onValueChange={(v) => {
-                      if (v !== null) {
-                        React.startTransition(() => {
-                          setSelectedOrigins(v === "ALL" ? [] : [v])
-                          setVisibleLimit(PAGE_BATCH_SIZE)
-                        })
-                      }
-                    }}
-                  >
-                    <SelectTrigger
-                      aria-label="Origin airport"
-                      className="h-10 w-full rounded-xl bg-background px-3 text-xs font-semibold text-foreground data-[size=default]:h-10 sm:max-w-[230px]"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent alignItemWithTrigger={false}>
-                      <SelectGroup>
-                        {originSelectItems.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                ) : null}
+      {/* 1. Single Emirates-Style Guided Flight Search Bar */}
+      <GroupTicketsSearchBar
+        tripMode={tripMode}
+        onTripModeChange={(next) => {
+          React.startTransition(() => {
+            setTripMode(next)
+            setLegacyAllowBothDirections(false)
+            setLegacySectorConstraint(null)
+            if (next !== "return") {
+              setSelectedReturnDate("")
+            }
+            setVisibleLimit(PAGE_BATCH_SIZE)
+          })
+            closeSearchStep()
+        }}
+        activeStep={activeStep}
+        onOpenStep={openSearchStep}
+        onCloseStep={closeSearchStep}
+        originOptions={originOptions}
+        destinationOptions={destinationOptions}
+        allAirportOptions={allAirportOptions}
+        selectedOrigin={selectedOrigin}
+        selectedDestination={selectedDestination}
+        lockedOrigin={normalizedLockedOrigin}
+        lockedDestination={normalizedLockedDest}
+        lockedOriginLabel={lockedOriginLabel}
+        lockedDestinationLabel={lockedDestinationLabel}
+        canSwapRoute={canSwapRoute}
+        swapDisabledReason={swapDisabledReason}
+        onOriginChange={handleOriginChange}
+        onDestinationChange={handleDestinationChange}
+        onSwapRoute={handleSwapRoute}
+        departureDateSlot={departureDatePopoverNode}
+        returnDateSlot={returnDatePopoverNode}
+        multiCityLegs={multiCityLegs}
+        onUpdateMultiCityLeg={handleUpdateMultiCityLeg}
+        onAddMultiCityLeg={handleAddMultiCityLeg}
+        onRemoveMultiCityLeg={handleRemoveMultiCityLeg}
+        renderMultiCityDateSlot={renderMultiCityDateSlot}
+        travelers={travelers}
+        onTravelersChange={(next) =>
+          React.startTransition(() => {
+            setTravelers(next)
+            setVisibleLimit(PAGE_BATCH_SIZE)
+          })
+        }
+        cabinClass={cabinClass}
+        onCabinClassChange={(next) =>
+          React.startTransition(() => {
+            setCabinClass(next)
+            setVisibleLimit(PAGE_BATCH_SIZE)
+          })
+        }
+        onSearchSubmit={() => {
+          cardsContainerRef.current?.scrollIntoView({
+            behavior: "smooth",
+            block: "nearest",
+          })
+        }}
+      />
 
-                {!normalizedLockedOrigin && !normalizedLockedDest ? (
-                  <ArrowRight
-                    className="hidden size-4 shrink-0 self-center text-gold-text sm:block"
-                    aria-hidden="true"
-                  />
-                ) : null}
-
-                {!normalizedLockedDest ? (
-                  <Select
-                    items={destSelectItems}
-                    value={selectedDestinations[0] ?? "ALL"}
-                    onValueChange={(v) => {
-                      if (v !== null) {
-                        React.startTransition(() => {
-                          setSelectedDestinations(v === "ALL" ? [] : [v])
-                          setVisibleLimit(PAGE_BATCH_SIZE)
-                        })
-                      }
-                    }}
-                  >
-                    <SelectTrigger
-                      aria-label="Destination airport"
-                      className="h-10 w-full rounded-xl bg-background px-3 text-xs font-semibold text-foreground data-[size=default]:h-10 sm:max-w-[230px]"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent alignItemWithTrigger={false}>
-                      <SelectGroup>
-                        {destSelectItems.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                ) : null}
-              </div>
-
-              <InputGroup className="h-10 w-full rounded-xl bg-background sm:w-64">
-                <InputGroupAddon align="inline-start">
-                  <Search aria-hidden="true" />
-                </InputGroupAddon>
-                <InputGroupInput
-                  aria-label="Search airline, flight code, or airport"
-                  value={searchQuery}
-                  onChange={(e) => {
-                    const val = e.target.value
-                    setSearchQuery(val)
-                    React.startTransition(() => {
-                      setVisibleLimit(PAGE_BATCH_SIZE)
-                    })
-                  }}
-                  placeholder="Search airline or flight code…"
-                  className="text-xs"
-                />
-                {searchQuery ? (
-                  <InputGroupAddon align="inline-end">
-                    <InputGroupButton
-                      aria-label="Clear flight search"
-                      onClick={() => {
-                        setSearchQuery("")
-                        React.startTransition(() => {
-                          setVisibleLimit(PAGE_BATCH_SIZE)
-                        })
-                      }}
-                    >
-                      <X aria-hidden="true" />
-                    </InputGroupButton>
-                  </InputGroupAddon>
-                ) : null}
-              </InputGroup>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              {quickCorridors && quickCorridors.length > 0 ? (
-                <nav
-                  aria-label="Switch flight route"
-                  className="flex min-w-0 [scrollbar-width:none] items-center gap-1.5 overflow-x-auto [&::-webkit-scrollbar]:hidden"
-                >
-                  <span className="shrink-0 text-xs font-medium text-muted-foreground">
-                    Switch route:
-                  </span>
-                  {quickCorridors.slice(0, 4).map((corridor) => (
-                    <Link
-                      key={corridor.routeSlug}
-                      href={`/group-tickets/${corridor.routeSlug}`}
-                      className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full border border-border bg-background px-3 py-1 font-mono text-xs font-semibold whitespace-nowrap text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
-                    >
-                      <span>{corridor.originCode}</span>
-                      <ArrowRight
-                        className="size-3 text-gold-text"
-                        aria-hidden="true"
-                      />
-                      <span>{corridor.destCode}</span>
-                    </Link>
-                  ))}
-                  <Link
-                    href="/group-tickets"
-                    className="inline-flex min-h-8 shrink-0 items-center rounded-full border border-border bg-background px-3 py-1 text-xs font-semibold whitespace-nowrap text-muted-foreground transition-colors hover:border-primary hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
-                  >
-                    All Routes
-                  </Link>
-                </nav>
-              ) : (
-                <Link
-                  href="/group-tickets"
-                  className="inline-flex min-h-8 w-fit items-center rounded-full border border-border bg-background px-3 py-1 text-xs font-semibold whitespace-nowrap text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
-                >
-                  Browse all flight routes
-                </Link>
-              )}
-
-              <InputGroup className="h-10 w-full rounded-xl bg-background sm:w-64">
-                <InputGroupAddon align="inline-start">
-                  <Search aria-hidden="true" />
-                </InputGroupAddon>
-                <InputGroupInput
-                  aria-label="Search airline, flight code, or airport"
-                  value={searchQuery}
-                  onChange={(e) => {
-                    const val = e.target.value
-                    setSearchQuery(val)
-                    React.startTransition(() => {
-                      setVisibleLimit(PAGE_BATCH_SIZE)
-                    })
-                  }}
-                  placeholder="Search airline or flight code…"
-                  className="text-xs"
-                />
-                {searchQuery ? (
-                  <InputGroupAddon align="inline-end">
-                    <InputGroupButton
-                      aria-label="Clear flight search"
-                      onClick={() => {
-                        setSearchQuery("")
-                        React.startTransition(() => {
-                          setVisibleLimit(PAGE_BATCH_SIZE)
-                        })
-                      }}
-                    >
-                      <X aria-hidden="true" />
-                    </InputGroupButton>
-                  </InputGroupAddon>
-                ) : null}
-              </InputGroup>
-            </div>
-          )}
+      {isCustomQuotePrimaryMode ? (
+        /* Hybrid Mode A: Multi-city OR Premium Cabin (Business / First / Premium Economy) */
+        <div ref={cardsContainerRef} className="flex flex-col gap-4">
+          <CustomFlightQuoteCard
+            key={`${tripMode}:${cabinClass}:${effectiveOrigin ?? ""}:${effectiveDestination ?? ""}:${selectedDate}:${selectedReturnDate}:${multiCityLegs.map((l) => `${l.originCode ?? ""}-${l.destinationCode ?? ""}-${l.departureDate}`).join(",")}`}
+            tripMode={tripMode}
+            cabinClass={cabinClass}
+            selectedOrigin={effectiveOrigin ?? null}
+            selectedDestination={effectiveDestination ?? null}
+            selectedDate={selectedDate}
+            selectedReturnDate={selectedReturnDate}
+            multiCityLegs={multiCityLegs}
+            travelers={travelers}
+            reason={tripMode === "multicity" ? "multicity" : "premium_cabin"}
+            economyAlternativeCount={
+              tripMode !== "multicity" ? routeEconomyAlternatives.length : 0
+            }
+            economyLowestPkr={routeEconomyLowestPkr}
+            onSwitchToEconomy={() =>
+              React.startTransition(() => {
+                setCabinClass("economy")
+              })
+            }
+            onRequestSelectAirports={() =>
+              openSearchStep(
+                tripMode === "multicity"
+                  ? "leg-0-origin"
+                  : !effectiveOrigin
+                    ? "origin"
+                    : "destination"
+              )
+            }
+          />
         </div>
+      ) : (
+        /* Hybrid Mode B: Instant PKR Economy Group Flights (Decluttered Above-the-Fold Layout) */
+        <>
+          {/* 2. Slim Borderless Single-Row Date Strip */}
+          <WeeklyFareStrip
+            items={dateStripItems}
+            totalFlightsCount={dateStripTotalFlights}
+            minOverallPkr={minRibbonPkr}
+            cheapestVisibleThresholdPkr={cheapestRibbonMaxPkr}
+            selectedDate={selectedDate}
+            showPrices={showDatePrices}
+            canScrollLeft={stripScrollState.left}
+            canScrollRight={stripScrollState.right}
+            dateStripRef={dateStripRef}
+            onStripScroll={updateStripScrollState}
+            onScrollByDirection={scrollDateStrip}
+            onSelectDate={(iso) => selectRibbonDate(iso)}
+            onClearDate={clearRibbonDate}
+          />
 
-        {/* Row 2: Month Pills + Single Pick Date 2-Month Calendar + Date Fare Cards Strip */}
-        {dateStripItems.length > 0 ? (
-          <div className="flex flex-col gap-2.5 p-3 sm:p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="relative min-w-0 flex-1">
-                <div
-                  role="group"
-                  aria-label="Jump to departure month"
-                  className="flex min-w-0 flex-1 [scrollbar-width:none] items-center gap-1.5 overflow-x-auto pr-7 [&::-webkit-scrollbar]:hidden"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={effectiveRibbonMonth === null}
-                    onClick={() => {
-                      setActiveRibbonMonth(null)
-                      dateStripRef.current?.scrollTo({
-                        left: 0,
-                        behavior: "smooth",
-                      })
-                    }}
-                    className={cn(
-                      "inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none",
-                      effectiveRibbonMonth === null
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-secondary/70 text-foreground hover:bg-secondary"
-                    )}
-                  >
-                    <span>All Months</span>
-                    <span className="text-xs tabular-nums opacity-80">
-                      ({dateStripItems.length})
-                    </span>
-                  </button>
+          {/* 3. Pared-Down 2-Column Workspace (Flight Card #1 Immediately Above the Fold) */}
+          <div className="flex flex-col items-start gap-6 lg:flex-row">
+            {/* Borderless Sticky Desktop Filter Column (4 High-Signal Controls Only) */}
+            <aside
+              aria-label="Flight filters"
+              className="hidden w-64 shrink-0 lg:sticky lg:top-24 lg:block"
+            >
+              <GroupTicketsFilterRail {...filterRailProps} idPrefix="desktop" />
+            </aside>
 
-                  {ribbonMonths.map((month) => {
-                    const isMonthActive = effectiveRibbonMonth === month.key
-                    return (
-                      <button
-                        key={month.key}
-                        type="button"
-                        aria-pressed={isMonthActive}
-                        onClick={() => {
-                          setActiveRibbonMonth(month.key)
-                          dateStripRef.current?.scrollTo({
-                            left: 0,
-                            behavior: "smooth",
-                          })
-                        }}
-                        className={cn(
-                          "inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none",
-                          isMonthActive
-                            ? "bg-primary text-primary-foreground"
-                            : "bg-secondary/70 text-foreground hover:bg-secondary"
-                        )}
-                      >
-                        <span>{month.label}</span>
-                        <span className="text-xs tabular-nums opacity-80">
-                          ({month.dateCount})
-                        </span>
-                      </button>
-                    )
-                  })}
-                </div>
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-card via-card/85 to-transparent"
-                />
-              </div>
-
-              <div className="flex shrink-0 items-center justify-end gap-1.5 border-l border-border/75 pl-2 sm:pl-2.5">
-                <Popover
-                  open={ribbonDatePopoverOpen}
-                  onOpenChange={(nextOpen) => {
-                    if (nextOpen) {
-                      const targetIso =
-                        selectedDate ||
-                        visibleDateStripItems[0]?.isoDate ||
-                        nextAvailableIso ||
-                        todayPkt
-                      const parsed = parseIsoCalendarDate(targetIso)
-                      if (parsed) {
-                        setRibbonCalendarMonth(parsed)
-                      }
-                    }
-                    setRibbonDatePopoverOpen(nextOpen)
-                  }}
-                >
-                  <PopoverTrigger
-                    render={
-                      <Button
-                        id="explorer-quick-date"
-                        type="button"
-                        variant={selectedDate ? "default" : "outline"}
-                        size="sm"
-                        aria-label={
-                          selectedDate
-                            ? `Selected departure date ${selectedRibbonItem ? selectedRibbonItem.dayMonthLabel : formatFlightDate(selectedDate)}`
-                            : "Pick Date — choose departure date from calendar"
-                        }
-                        className={cn(
-                          "min-h-8 rounded-full px-3 text-xs font-semibold whitespace-nowrap",
-                          selectedDate
-                            ? "bg-primary text-primary-foreground hover:bg-primary/90"
-                            : "border-border bg-background text-foreground hover:bg-secondary"
-                        )}
-                      />
-                    }
-                  >
-                    <CalendarDays
-                      data-icon="inline-start"
-                      className={selectedDate ? undefined : "text-gold-text"}
-                      aria-hidden="true"
-                    />
-                    <span className="tabular-nums">
-                      {selectedRibbonItem
-                        ? selectedRibbonItem.dayMonthLabel
-                        : selectedDate
-                          ? formatFlightDate(selectedDate)
-                          : "Pick Date"}
-                    </span>
-                  </PopoverTrigger>
-                  <PopoverContent
-                    side="bottom"
-                    align="end"
-                    className="w-auto rounded-2xl bg-popover p-0 shadow-2xl"
-                  >
-                    {/* satisfies AC-8: single unified fares calendar with disabled past/empty dates and Jump to next available */}
-                    <Calendar
-                      mode="single"
-                      density="fares"
-                      dayMeta={calendarDayMeta}
-                      numberOfMonths={isDesktopCalendar ? 2 : 1}
-                      today={todayPktDate}
-                      month={ribbonCalendarMonth}
-                      defaultMonth={defaultCalendarMonth}
-                      onMonthChange={setRibbonCalendarMonth}
-                      selected={selectedDateObj}
-                      disabled={isCalendarDayDisabled}
-                      onSelect={(day) => {
-                        if (!day) {
-                          clearRibbonDate(() => setRibbonDatePopoverOpen(false))
-                          return
-                        }
-                        selectRibbonDate(toIsoCalendarDate(day), () =>
-                          setRibbonDatePopoverOpen(false)
-                        )
-                      }}
-                      footer={
-                        nextAvailableIso || selectedDate ? (
-                          <CalendarFooterBar
-                            nextAvailableIso={nextAvailableIso}
-                            onJumpToNextAvailable={(iso) =>
-                              selectRibbonDate(iso, () =>
-                                setRibbonDatePopoverOpen(false)
-                              )
-                            }
-                            clearable
-                            hasValue={Boolean(selectedDate)}
-                            clearLabel="Clear date filter"
-                            onClear={() =>
-                              clearRibbonDate(() =>
-                                setRibbonDatePopoverOpen(false)
-                              )
-                            }
-                            className="border-t-0 p-0"
-                          />
-                        ) : undefined
-                      }
-                    />
-                  </PopoverContent>
-                </Popover>
-
-                {selectedDate ? (
-                  <button
-                    type="button"
-                    aria-label="Clear selected date"
-                    onClick={() => {
-                      React.startTransition(() => {
-                        setSelectedDate("")
-                        setVisibleLimit(PAGE_BATCH_SIZE)
-                      })
-                    }}
-                    className="flex size-8 items-center justify-center rounded-full border border-border bg-background text-muted-foreground transition-colors hover:border-primary/40 hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-80 motion-reduce:transition-none"
-                  >
-                    <X className="size-3.5" aria-hidden="true" />
-                  </button>
-                ) : null}
-              </div>
-            </div>
-
-            {/* Scrollbar-Free Fare Cards Track */}
-            <div className="flex items-center gap-1.5">
-              {stripScrollState.left ? (
-                <button
-                  type="button"
-                  aria-label="Scroll dates left"
-                  onClick={() => scrollDateStrip(-1)}
-                  className="flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-background text-foreground transition-colors hover:border-primary/40 hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-80 motion-reduce:transition-none"
-                >
-                  <ChevronLeft className="size-4" aria-hidden="true" />
-                </button>
-              ) : null}
-
-              <div
-                ref={dateStripRef}
-                onScroll={updateStripScrollState}
-                className="min-w-0 flex-1 snap-x snap-mandatory [scrollbar-width:none] overflow-x-auto scroll-smooth py-0.5 [&::-webkit-scrollbar]:hidden"
+            {/* Mobile Bottom Filter Sheet */}
+            <Sheet open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
+              <SheetContent
+                side="bottom"
+                className="max-h-[85vh] overflow-y-auto rounded-t-3xl p-5"
               >
+                <SheetHeader className="border-b border-border pb-3 text-left">
+                  <SheetTitle className="text-base font-bold text-foreground">
+                    Filter Flights
+                  </SheetTitle>
+                  <SheetDescription className="text-xs text-muted-foreground">
+                    {eligibleItems.length}{" "}
+                    {eligibleItems.length === 1 ? "flight" : "flights"}{" "}
+                    available
+                  </SheetDescription>
+                </SheetHeader>
+
+                <div className="py-4">
+                  <GroupTicketsFilterRail
+                    {...filterRailProps}
+                    idPrefix="mobile"
+                  />
+                </div>
+
+                <div className="sticky bottom-0 border-t border-border bg-card pt-3">
+                  <Button
+                    type="button"
+                    onClick={() => setMobileFiltersOpen(false)}
+                    className="min-h-11 w-full rounded-xl bg-primary text-xs font-bold text-primary-foreground hover:bg-primary-hover"
+                  >
+                    Show {eligibleItems.length}{" "}
+                    {eligibleItems.length === 1 ? "flight" : "flights"}
+                  </Button>
+                </div>
+              </SheetContent>
+            </Sheet>
+
+            {/* Right Results Column */}
+            <div className="flex w-full min-w-0 flex-1 flex-col gap-3">
+              {/* Compact Results Count + View Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="text-xs font-semibold text-muted-foreground sm:text-sm"
+                >
+                  <span className="font-bold text-foreground tabular-nums">
+                    {eligibleItems.length}
+                  </span>{" "}
+                  {tripMode === "return" && !legacyAllowBothDirections
+                    ? eligibleItems.length === 1
+                      ? "return flight"
+                      : "return flights"
+                    : tripMode === "oneway" && !legacyAllowBothDirections
+                      ? eligibleItems.length === 1
+                        ? "one-way flight"
+                        : "one-way flights"
+                      : eligibleItems.length === 1
+                        ? "available flight"
+                        : "available flights"}
+                  {unavailableItems.length > 0 ? (
+                    <span className="ml-1 text-xs text-muted-foreground tabular-nums">
+                      ({unavailableItems.length} unavailable hidden)
+                    </span>
+                  ) : null}
+                </div>
+
                 <ToggleGroup
-                  multiple={false}
-                  spacing={2}
-                  value={[selectedDate || "__ALL__"]}
+                  value={[viewMode]}
                   onValueChange={(vals) => {
-                    const next = vals[0]
-                    React.startTransition(() => {
-                      if (vals.length === 0 || next === "__ALL__") {
-                        setSelectedDate("")
-                      } else if (next) {
-                        setSelectedDate(next)
-                      }
-                      setVisibleLimit(PAGE_BATCH_SIZE)
-                    })
+                    const picked = vals[0] as GroupTicketViewMode | undefined
+                    if (picked) {
+                      React.startTransition(() => {
+                        setViewMode(picked)
+                      })
+                    }
                   }}
-                  aria-label="Filter departure dates"
-                  className="flex w-max items-stretch gap-2"
+                  aria-label="Switch results view mode"
+                  className="rounded-xl border border-border bg-card p-1"
                 >
                   <ToggleGroupItem
-                    value="__ALL__"
+                    value="cards"
                     className={cn(
-                      "flex h-auto min-w-[116px] shrink-0 snap-start flex-col items-stretch justify-between gap-0.5 rounded-xl border px-3 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 motion-reduce:transition-none",
-                      selectedDate === ""
-                        ? "border-primary bg-primary text-primary-foreground hover:bg-primary hover:text-primary-foreground aria-pressed:bg-primary aria-pressed:text-primary-foreground data-pressed:bg-primary data-pressed:text-primary-foreground"
-                        : "border-border/80 bg-background text-foreground hover:border-primary/40 hover:bg-secondary/50 hover:text-foreground"
+                      "min-h-8 gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none",
+                      viewMode === "cards"
+                        ? "border-primary bg-accent/65 font-bold text-primary hover:bg-accent/75 hover:text-primary aria-pressed:bg-accent/65 aria-pressed:text-primary data-pressed:bg-accent/65 data-pressed:text-primary"
+                        : "border-transparent text-muted-foreground hover:bg-secondary hover:text-foreground"
                     )}
                   >
-                    <span className="text-xs font-bold whitespace-nowrap">
-                      All dates
-                    </span>
-                    <span
-                      className={cn(
-                        "font-mono text-xs font-bold whitespace-nowrap tabular-nums sm:text-sm",
-                        selectedDate === ""
-                          ? "text-primary-foreground"
-                          : "text-primary"
-                      )}
-                    >
-                      {minRibbonPkr !== null
-                        ? formatPkr(minRibbonPkr)
-                        : `${dateStripTotalFlights} ${dateStripTotalFlights === 1 ? "flight" : "flights"}`}
-                    </span>
-                    <span
-                      className={cn(
-                        "text-xs whitespace-nowrap tabular-nums",
-                        selectedDate === ""
-                          ? "text-primary-foreground/80"
-                          : "text-muted-foreground"
-                      )}
-                    >
-                      {dateStripItems.length}{" "}
-                      {dateStripItems.length === 1 ? "date" : "dates"}
-                    </span>
+                    <LayoutList className="size-3.5" aria-hidden="true" />
+                    <span>Cards</span>
                   </ToggleGroupItem>
+                  <ToggleGroupItem
+                    value="table"
+                    className={cn(
+                      "min-h-8 gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none",
+                      viewMode === "table"
+                        ? "border-primary bg-accent/65 font-bold text-primary hover:bg-accent/75 hover:text-primary aria-pressed:bg-accent/65 aria-pressed:text-primary data-pressed:bg-accent/65 data-pressed:text-primary"
+                        : "border-transparent text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    )}
+                  >
+                    <Table2 className="size-3.5" aria-hidden="true" />
+                    <span>Schedule Table</span>
+                  </ToggleGroupItem>
+                </ToggleGroup>
+              </div>
 
-                  {visibleDateStripItems.map((item) => {
-                    const isSelected = selectedDate === item.isoDate
-                    const isBestFare =
-                      cheapestRibbonMaxPkr !== null &&
-                      item.lowestPkr !== null &&
-                      item.lowestPkr > 0 &&
-                      item.lowestPkr <= cheapestRibbonMaxPkr
-
+              {/* 4-Tab Sort Bar */}
+              {eligibleItems.length > 0 ? (
+                <ToggleGroup
+                  value={[sortBy]}
+                  onValueChange={(vals) => {
+                    const picked = vals[0] as GroupTicketSortKey | undefined
+                    if (picked) {
+                      React.startTransition(() => {
+                        setSortBy(picked)
+                        setVisibleLimit(PAGE_BATCH_SIZE)
+                      })
+                    }
+                  }}
+                  aria-label="Sort flights"
+                  className="grid w-full grid-cols-2 gap-1.5 rounded-2xl border border-border bg-card p-1.5 sm:grid-cols-4"
+                >
+                  {(
+                    [
+                      {
+                        key: "best_value",
+                        label: "Best Value",
+                        summary: sortTabSummaries.best_value,
+                      },
+                      {
+                        key: "lowest_fare",
+                        label: "Lowest Fare",
+                        summary: sortTabSummaries.lowest_fare,
+                      },
+                      {
+                        key: "earliest",
+                        label: "Earliest",
+                        summary: sortTabSummaries.earliest,
+                      },
+                      {
+                        key: "direct_first",
+                        label: "Direct First",
+                        summary: sortTabSummaries.direct_first,
+                      },
+                    ] as const
+                  ).map((option) => {
+                    const isSelected = sortBy === option.key
                     return (
                       <ToggleGroupItem
-                        key={item.isoDate}
-                        value={item.isoDate}
-                        data-date-card={item.isoDate}
+                        key={option.key}
+                        value={option.key}
                         className={cn(
-                          "flex h-auto min-w-[132px] shrink-0 snap-start flex-col items-stretch justify-between gap-0.5 rounded-xl border px-3 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 motion-reduce:transition-none",
+                          "flex h-auto min-h-11 min-w-0 flex-col items-start justify-center gap-0.5 rounded-xl border px-3 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none",
                           isSelected
-                            ? "border-primary bg-primary text-primary-foreground hover:bg-primary hover:text-primary-foreground aria-pressed:bg-primary aria-pressed:text-primary-foreground data-pressed:bg-primary data-pressed:text-primary-foreground"
-                            : "border-border/80 bg-background text-foreground hover:border-primary/40 hover:bg-secondary/50 hover:text-foreground"
+                            ? "border-primary bg-accent/65 text-primary hover:bg-accent/75 hover:text-primary aria-pressed:bg-accent/65 aria-pressed:text-primary data-pressed:bg-accent/65 data-pressed:text-primary"
+                            : "border-transparent text-foreground hover:bg-secondary/70"
                         )}
                       >
-                        <span className="text-xs font-semibold whitespace-nowrap">
-                          {item.weekdayShort
-                            ? `${item.weekdayShort}, ${item.dayMonthLabel}`
-                            : item.dayMonthLabel}
+                        <span className="w-full truncate text-xs font-bold whitespace-nowrap">
+                          {option.label}
                         </span>
-
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span
-                            className={cn(
-                              "font-mono text-xs font-bold whitespace-nowrap tabular-nums sm:text-sm",
-                              isSelected
-                                ? "text-primary-foreground"
-                                : isBestFare
-                                  ? "text-status-success"
-                                  : "text-foreground"
-                            )}
-                          >
-                            {item.lowestPkr !== null
-                              ? formatPkr(item.lowestPkr)
-                              : "Check fares"}
-                          </span>
-                          {isBestFare ? (
-                            <span
-                              className={cn(
-                                "rounded px-1 py-0.5 text-xs leading-none font-semibold whitespace-nowrap",
-                                isSelected
-                                  ? "bg-gold/20 text-gold"
-                                  : "bg-status-success-bg text-status-success"
-                              )}
-                            >
-                              Best
-                            </span>
-                          ) : null}
-                        </div>
-
                         <span
                           className={cn(
-                            "text-xs whitespace-nowrap tabular-nums",
+                            "w-full truncate text-xs tabular-nums",
                             isSelected
-                              ? "text-primary-foreground/80"
+                              ? "font-semibold text-primary"
                               : "text-muted-foreground"
                           )}
                         >
-                          {item.count} {item.count === 1 ? "flight" : "flights"}
+                          {option.summary}
                         </span>
                       </ToggleGroupItem>
                     )
                   })}
                 </ToggleGroup>
-              </div>
-
-              {stripScrollState.right ? (
-                <button
-                  type="button"
-                  aria-label="Scroll dates right"
-                  onClick={() => scrollDateStrip(1)}
-                  className="flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-background text-foreground transition-colors hover:border-primary/40 hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-80 motion-reduce:transition-none"
-                >
-                  <ChevronRight className="size-4" aria-hidden="true" />
-                </button>
               ) : null}
-            </div>
-          </div>
-        ) : null}
-      </div>
 
-      {/* Main Split Workspace: Sticky Left Faceted Sidebar + Right Schedule Feed */}
-      <div className="flex flex-col items-start gap-5 lg:flex-row">
-        {/* Desktop Sticky Faceted Sidebar */}
-        <aside
-          aria-label="Filter confirmed flights"
-          data-lenis-prevent
-          className="hidden w-[272px] shrink-0 rounded-2xl border border-border bg-card p-4 lg:sticky lg:top-24 lg:block lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto"
-        >
-          <div className="mb-4 flex items-center justify-between gap-2 border-b border-border pb-3">
-            <span className="inline-flex items-center gap-1.5 text-sm font-bold text-primary">
-              <SlidersHorizontal
-                className="size-4 text-gold-text"
-                aria-hidden="true"
-              />
-              <span>Filter Flights</span>
-            </span>
-            {hasActiveFilters ? (
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                onClick={resetFilters}
-                className="h-auto px-1 py-0 text-xs font-semibold text-primary"
-              >
-                Reset all
-              </Button>
-            ) : null}
-          </div>
-          {renderSidebarFilters("desktop")}
-        </aside>
-
-        {/* Mobile & Tablet Rounded Bottom Filter Sheet */}
-        <Sheet open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
-          <SheetContent
-            side="bottom"
-            showCloseButton={false}
-            className="flex max-h-[85dvh] flex-col gap-0 rounded-t-3xl border-t border-border bg-card p-0 lg:hidden"
-          >
-            <div
-              aria-hidden="true"
-              className="mx-auto mt-3 h-1.5 w-12 shrink-0 rounded-full bg-border"
-            />
-            <SheetHeader className="flex flex-row items-center justify-between gap-3 border-b border-border px-5 py-4 text-left">
-              <div className="min-w-0">
-                <SheetTitle className="text-base font-bold tracking-[-0.02em] text-foreground">
-                  Filter Flights
-                </SheetTitle>
-                <SheetDescription className="sr-only">
-                  Filter group air tickets by sector, airport, baggage, meal, or
-                  airline.
-                </SheetDescription>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                {hasActiveFilters ? (
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    onClick={resetFilters}
-                    className="h-auto px-1.5 py-1 text-xs font-semibold text-primary"
-                  >
-                    Reset all
-                  </Button>
-                ) : null}
-                <SheetClose
-                  render={
-                    <Button
+              {/* Active Filter Chips */}
+              {activeFilterChips.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {activeFilterChips.map((chip) => (
+                    <button
+                      key={chip.key}
                       type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label="Close filters"
-                      className="text-muted-foreground hover:text-foreground"
-                    />
-                  }
-                >
-                  <X className="size-4" aria-hidden="true" />
-                </SheetClose>
-              </div>
-            </SheetHeader>
-            <div className="flex-1 overflow-y-auto px-5 py-4">
-              {mobileFiltersOpen ? renderSidebarFilters("mobile") : null}
-            </div>
-            <div className="border-t border-border bg-card px-5 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
-              <Button
-                type="button"
-                onClick={() => setMobileFiltersOpen(false)}
-                className="min-h-11 w-full rounded-xl bg-primary text-sm font-bold text-primary-foreground hover:bg-primary-hover"
-              >
-                Show {filteredTickets.length}{" "}
-                {filteredTickets.length === 1 ? "Flight" : "Flights"}
-              </Button>
-            </div>
-          </SheetContent>
-        </Sheet>
-
-        {/* Right Feed: Count, Active Chips, 3-Tab Sort Bar & Schedule Cards */}
-        <div className="flex w-full min-w-0 flex-1 flex-col gap-3.5">
-          {/* Live Route-Scoped Results Summary */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-            <span
-              aria-live="polite"
-              className="text-sm font-bold text-foreground tabular-nums"
-            >
-              {activeFiltersCount > 0
-                ? `${filteredTickets.length} of ${tickets.length} ${tickets.length === 1 ? "flight" : "flights"}`
-                : `${tickets.length} confirmed ${tickets.length === 1 ? "flight" : "flights"}`}
-            </span>
-            {hasActiveFilters ? (
-              <button
-                type="button"
-                onClick={resetFilters}
-                className="inline-flex min-h-8 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold text-primary underline-offset-4 transition-colors hover:bg-secondary/60 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
-              >
-                <RotateCcw className="size-3" aria-hidden="true" />
-                <span>Reset all</span>
-              </button>
-            ) : null}
-          </div>
-
-          {/* Dismissible Active Filter Chips */}
-          {activeFilterChips.length > 0 ? (
-            <div
-              aria-label="Active filters"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              {activeFilterChips.map((chip) => (
-                <button
-                  key={chip.key}
-                  type="button"
-                  onClick={chip.onRemove}
-                  aria-label={`Remove ${chip.label} filter`}
-                  className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-primary/45 hover:bg-secondary/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
-                >
-                  <span>{chip.label}</span>
-                  <X
-                    className="size-3 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                </button>
-              ))}
-            </div>
-          ) : null}
-
-          {/* 3-Tab Quick Sort Bar */}
-          <ToggleGroup
-            multiple={false}
-            spacing={2}
-            value={[sortBy]}
-            onValueChange={(vals) => {
-              const next = vals[0] as SortKey | undefined
-              if (!next || next === sortBy) {
-                cardsContainerRef.current?.scrollIntoView({
-                  behavior: "smooth",
-                  block: "nearest",
-                })
-                return
-              }
-              React.startTransition(() => {
-                setSortBy(next)
-                setVisibleLimit(PAGE_BATCH_SIZE)
-              })
-            }}
-            aria-label="Sort confirmed group air tickets"
-            className="grid w-full grid-cols-3 gap-1 rounded-2xl border border-border bg-card p-1 sm:gap-1.5 sm:p-1.5"
-          >
-            {(
-              [
-                {
-                  key: "lowest_fare",
-                  label: "Lowest Fare",
-                  summary:
-                    lowestFilteredAdultPkr !== null
-                      ? formatPkr(lowestFilteredAdultPkr)
-                      : "On Request",
-                },
-                {
-                  key: "earliest",
-                  label: "Earliest",
-                  summary: earliestDateSummary
-                    ? formatFlightDate(earliestDateSummary)
-                    : "Any Date",
-                },
-                {
-                  key: "most_seats",
-                  label: "Most Seats",
-                  summary:
-                    mostSeatsCount > 0 ? `${mostSeatsCount} seats` : "Check",
-                },
-              ] as const
-            ).map((option) => {
-              const isSelected = sortBy === option.key
-              return (
-                <ToggleGroupItem
-                  key={option.key}
-                  value={option.key}
-                  className={cn(
-                    "flex h-auto min-h-11 min-w-0 flex-col items-start justify-center gap-0.5 rounded-xl border px-2.5 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none sm:px-3.5",
-                    isSelected
-                      ? "border-primary bg-primary text-primary-foreground hover:bg-primary hover:text-primary-foreground aria-pressed:bg-primary aria-pressed:text-primary-foreground data-pressed:bg-primary data-pressed:text-primary-foreground"
-                      : "border-transparent text-foreground hover:bg-secondary/70"
-                  )}
-                >
-                  <span className="w-full truncate text-xs font-bold whitespace-nowrap">
-                    {option.label}
-                  </span>
-                  <span
-                    className={cn(
-                      "w-full truncate text-xs tabular-nums",
-                      isSelected
-                        ? "text-primary-foreground/85"
-                        : "text-muted-foreground"
-                    )}
-                  >
-                    {option.summary}
-                  </span>
-                </ToggleGroupItem>
-              )
-            })}
-          </ToggleGroup>
-
-          <div ref={cardsContainerRef} className="flex flex-col gap-3.5">
-            {visibleCards.length > 0 ? (
-              <>
-                {visibleCards.map((ticket) => {
-                  const carrierName =
-                    ticket.airline?.name ?? ticket.airlineNameSnapshot
-                  const shortCarrier = formatAirlineShortName(
-                    carrierName,
-                    ticket.airline?.iataCode
-                  )
-                  const isSoldOut =
-                    ticket.seatsRemaining <= 0 || ticket.status === "sold_out"
-                  const isFillingFast =
-                    !isSoldOut &&
-                    (ticket.status === "filling_fast" ||
-                      ticket.seatsRemaining <= 5)
-                  const adultRateText =
-                    ticket.adultPricePkr > 0
-                      ? formatPkr(ticket.adultPricePkr)
-                      : "On Request"
-                  const primaryAdultsOnly =
-                    ticket.allowsChildren === false ||
-                    ticket.allowsInfants === false
-                  const hasFamilyBackup = Boolean(
-                    ticket.hasChildFriendlyBackup ||
-                    (ticket.backupOffers ?? []).some(
-                      (b) =>
-                        b.allowsChildren !== false && b.allowsInfants !== false
-                    )
-                  )
-                  const childRate =
-                    ticket.allowsChildren === false
-                      ? 0
-                      : ticket.childPricePkr > 0
-                        ? ticket.childPricePkr
-                        : ticket.adultPricePkr
-                  const childRateText =
-                    ticket.allowsChildren === false
-                      ? hasFamilyBackup
-                        ? "Available on Family Block"
-                        : "Not Eligible (Adults Only)"
-                      : childRate > 0
-                        ? formatPkr(childRate)
-                        : "On Request"
-                  const infantRateText =
-                    ticket.allowsInfants === false
-                      ? hasFamilyBackup
-                        ? "Available on Family Block"
-                        : "Not Eligible (Adults Only)"
-                      : ticket.infantPricePkr > 0
-                        ? formatPkr(ticket.infantPricePkr)
-                        : "On Request"
-                  const stopInfo = formatFlightStopSummary({
-                    isDirect: ticket.isDirect,
-                    stopsCount: ticket.stopsCount,
-                    viaAirportCode: ticket.viaAirportCode,
-                    segments: ticket.segments,
-                  })
-                  const canBook = !isSoldOut && ticket.adultPricePkr > 0
-                  const isCheapest =
-                    lowestFilteredAdultPkr !== null &&
-                    ticket.adultPricePkr === lowestFilteredAdultPkr
-                  const isExpanded = Boolean(expandedTicketIds[ticket.id])
-                  // satisfies AC-5
-                  const corridorSlug = buildValidCorridorRouteSlug(
-                    ticket.originCode,
-                    ticket.destinationCode
-                  )
-                  const outboundTimeLabel = formatFlightTime(
-                    ticket.outboundTime
-                  )
-                  const returnTimeLabel = formatFlightTime(ticket.returnTime)
-                  const estimatedGroupTotalPkr =
-                    requestedPassengers.hasUrlOverride &&
-                    ticket.adultPricePkr > 0
-                      ? ticket.adultPricePkr * requestedPassengers.adults +
-                        childRate * requestedPassengers.children +
-                        (ticket.infantPricePkr > 0
-                          ? ticket.infantPricePkr
-                          : 0) *
-                          requestedPassengers.infants
-                      : 0
-
-                  return (
-                    <article
-                      key={ticket.id}
-                      className="overflow-hidden rounded-2xl border border-border bg-card transition-colors hover:border-primary/40 motion-reduce:transition-none"
+                      onClick={chip.onRemove}
+                      className="inline-flex min-h-7 items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs font-semibold text-foreground transition-colors hover:border-primary/50 hover:bg-accent/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 disabled:opacity-50 motion-reduce:transition-none"
                     >
-                      <div className="grid grid-cols-1 items-center gap-4 p-4 sm:p-5 md:grid-cols-12">
-                        {/* Col 1: Carrier, Flight Number & Sector Badges */}
-                        <div className="flex min-w-0 flex-col gap-1.5 md:col-span-3">
-                          <div className="flex items-center gap-2.5">
-                            <AirlineLogo
-                              iataCode={ticket.airline?.iataCode}
-                              airlineName={shortCarrier}
-                              logoUrl={ticket.airline?.logoUrl}
-                              size="sm"
-                            />
-                            <div className="flex min-w-0 flex-col">
-                              <span className="truncate text-sm font-bold text-foreground">
-                                {shortCarrier}
-                              </span>
-                              <span className="truncate font-mono text-xs font-semibold text-primary tabular-nums">
-                                {ticket.outboundFlightNumber}
-                                {ticket.isRoundTrip && ticket.returnFlightNumber
-                                  ? ` / ${ticket.returnFlightNumber}`
-                                  : ""}
-                              </span>
-                            </div>
-                          </div>
+                      <span>{chip.label}</span>
+                      <X
+                        className="size-3 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="px-2 py-1 text-xs font-semibold text-gold-text hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 disabled:opacity-50"
+                  >
+                    Clear all
+                  </button>
+                </div>
+              ) : null}
 
-                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                            <Badge variant="secondary">
-                              {CATEGORY_BADGE_LABELS[ticket.category]}
-                            </Badge>
-                            {isCheapest ? (
-                              <Badge className="bg-status-success-bg text-status-success">
-                                Lowest Fare
-                              </Badge>
-                            ) : null}
-                            {primaryAdultsOnly ? (
-                              <Badge
-                                variant="outline"
-                                className="border-status-warning-border bg-status-warning-bg text-status-warning"
-                              >
-                                Adults Only (12+)
-                              </Badge>
-                            ) : null}
-                          </div>
-                          {primaryAdultsOnly && hasFamilyBackup ? (
-                            <span className="text-xs font-medium text-gold-text">
-                              Family-eligible block available in checkout
-                            </span>
-                          ) : null}
+              {/* Results Stream: Stacked Cards, Grouped Schedule Table, OR Exact-Date GDS Quote Fallback */}
+              <div ref={cardsContainerRef} className="flex flex-col gap-3">
+                {eligibleItems.length > 0 ? (
+                  <>
+                    {viewMode === "cards" ? (
+                      visibleEligibleCards.map((item) => (
+                        <GroupTicketFlightCard
+                          key={item.ticket.id}
+                          item={item}
+                          party={travelers}
+                          isLowestFare={
+                            lowestEligibleAdultPkr !== null &&
+                            item.effectiveOffer.adultPricePkr ===
+                              lowestEligibleAdultPkr
+                          }
+                          isExpanded={Boolean(expandedTicketIds[item.ticket.id])}
+                          hideCorridorLink={isCorridorLocked}
+                          onToggleExpand={handleToggleExpand}
+                          onBookSeats={handleBookSeats}
+                        />
+                      ))
+                    ) : (
+                      <GroupTicketsScheduleTable
+                        groups={scheduleTableData.groups}
+                        party={travelers}
+                        lockedOrigin={normalizedLockedOrigin}
+                        lockedDestination={normalizedLockedDest}
+                        onBookSeats={handleBookSeats}
+                      />
+                    )}
+
+                    {remainingCount > 0 ? (
+                      <div className="flex justify-center pt-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() =>
+                            React.startTransition(() => {
+                              setVisibleLimit((prev) => prev + PAGE_BATCH_SIZE)
+                            })
+                          }
+                          className="min-h-11 rounded-xl px-6 text-xs font-semibold text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                        >
+                          Show more flights ({remainingCount} more)
+                        </Button>
+                      </div>
+                    ) : null}
+                  </>
+                ) : showExactDateCustomQuoteFallback ? (
+                  <div className="flex flex-col gap-4">
+                    <CustomFlightQuoteCard
+                      key={`fallback:${tripMode}:${effectiveOrigin ?? ""}:${effectiveDestination ?? ""}:${selectedDate}:${selectedReturnDate}`}
+                      tripMode={tripMode}
+                      cabinClass={cabinClass}
+                      selectedOrigin={effectiveOrigin ?? null}
+                      selectedDestination={effectiveDestination ?? null}
+                      selectedDate={selectedDate}
+                      selectedReturnDate={selectedReturnDate}
+                      multiCityLegs={multiCityLegs}
+                      travelers={travelers}
+                      reason="custom_dates"
+                      economyAlternativeCount={routeEconomyAlternatives.length}
+                      economyLowestPkr={routeEconomyLowestPkr}
+                      onSwitchToEconomy={
+                        routeEconomyAlternatives.length > 0
+                          ? () =>
+                              React.startTransition(() => {
+                                setSelectedDate("")
+                                setSelectedReturnDate("")
+                              })
+                          : undefined
+                      }
+                    />
+
+                    {routeEconomyAlternatives.length > 0 ? (
+                      <div className="flex flex-col gap-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-bold text-foreground">
+                            Closest confirmed Economy group dates on this route
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              React.startTransition(() => {
+                                setSelectedDate("")
+                                setSelectedReturnDate("")
+                              })
+                            }
+                            className="text-xs font-semibold text-primary underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 disabled:opacity-50"
+                          >
+                            Show all {routeEconomyAlternatives.length} group
+                            dates
+                          </button>
                         </div>
-
-                        {/* Col 2: Visual Route Timeline, Seats & Inclusions */}
-                        <div className="flex min-w-0 flex-col gap-2.5 md:col-span-6 md:border-x md:border-border md:px-5">
-                          <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2 sm:gap-3">
-                            <div className="flex min-w-[76px] flex-col">
-                              <span className="font-mono text-base font-bold text-primary tabular-nums sm:text-lg">
-                                {ticket.originCode}
-                              </span>
-                              <span className="text-xs font-medium text-foreground tabular-nums">
-                                {formatFlightDate(ticket.outboundDate)}
-                              </span>
-                              {outboundTimeLabel ? (
-                                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                                  {outboundTimeLabel}
-                                </span>
-                              ) : null}
-                            </div>
-
-                            <div className="flex min-w-0 flex-col items-center gap-1 px-1 text-center">
-                              <span className="text-xs font-medium text-muted-foreground">
-                                {ticket.isRoundTrip ? "Return" : "One-Way"}
-                              </span>
-                              <div className="flex w-full items-center gap-1.5">
-                                <span className="h-px flex-1 bg-border" />
-                                {ticket.isRoundTrip ? (
-                                  <ArrowLeftRight
-                                    className="size-3.5 shrink-0 text-gold-text"
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <Plane
-                                    className="size-3.5 shrink-0 text-gold-text"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                                <span className="h-px flex-1 bg-border" />
-                              </div>
-                              {!stopInfo.isDirect ? (
-                                <span className="rounded-md border border-gold-border/60 bg-accent/55 px-1.5 py-0.5 font-mono text-xs font-semibold text-primary tabular-nums">
-                                  {stopInfo.badgeLabel}
-                                </span>
-                              ) : (
-                                <span className="text-xs text-muted-foreground">
-                                  Non-stop
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="flex min-w-[76px] flex-col items-end text-right">
-                              <span className="font-mono text-base font-bold text-primary tabular-nums sm:text-lg">
-                                {ticket.destinationCode}
-                              </span>
-                              {ticket.isRoundTrip ? (
-                                <>
-                                  <span className="text-xs font-medium text-foreground tabular-nums">
-                                    {formatFlightDate(ticket.returnDate)}
-                                  </span>
-                                  {returnTimeLabel ? (
-                                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                                      {returnTimeLabel}
-                                    </span>
-                                  ) : null}
-                                </>
-                              ) : (
-                                <span className="text-xs text-muted-foreground">
-                                  Single sector
-                                </span>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                            {isSoldOut ? (
-                              <span className="rounded-full bg-status-danger-bg px-2.5 py-0.5 font-bold text-status-danger">
-                                Sold Out
-                              </span>
-                            ) : isFillingFast ? (
-                              <span className="rounded-full bg-status-warning-bg px-2.5 py-0.5 font-bold text-status-warning tabular-nums">
-                                {ticket.seatsRemaining}{" "}
-                                {ticket.seatsRemaining === 1 ? "Seat" : "Seats"}{" "}
-                                Left
-                              </span>
-                            ) : (
-                              <span className="rounded-full bg-status-success-bg px-2.5 py-0.5 font-bold text-status-success tabular-nums">
-                                {ticket.seatsRemaining}{" "}
-                                {ticket.seatsRemaining === 1 ? "Seat" : "Seats"}{" "}
-                                Open
-                              </span>
+                        {routeEconomyAlternatives.slice(0, 4).map((item) => (
+                          <GroupTicketFlightCard
+                            key={item.ticket.id}
+                            item={item}
+                            party={travelers}
+                            isLowestFare={false}
+                            isExpanded={Boolean(
+                              expandedTicketIds[item.ticket.id]
                             )}
-
-                            <span className="inline-flex items-center gap-1.5 rounded-lg bg-secondary/75 px-2.5 py-1 font-medium text-foreground">
-                              <Luggage
-                                className="size-3.5 text-gold-text"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {formatTicketBaggageLabel(
-                                  ticket.baggageAllowance
-                                )}
-                              </span>
-                            </span>
-
-                            <span className="inline-flex items-center gap-1.5 rounded-lg bg-secondary/75 px-2.5 py-1 font-medium text-foreground">
-                              <Utensils
-                                className="size-3.5 text-gold-text"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {formatTriStateMealLabel(ticket.mealIncluded)}
-                              </span>
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Col 3: Adult PKR Fare & Primary CTA */}
-                        <div className="flex flex-row items-center justify-between gap-3 border-t border-border pt-3 md:col-span-3 md:flex-col md:items-end md:border-t-0 md:pt-0">
-                          <div className="flex flex-col md:items-end">
-                            <span className="font-mono text-lg font-bold text-primary tabular-nums sm:text-xl">
-                              {adultRateText}
-                            </span>
-                            <span className="text-xs text-muted-foreground">
-                              per adult
-                            </span>
-                            {estimatedGroupTotalPkr > 0 ? (
-                              <span className="text-xs font-semibold text-gold-text tabular-nums">
-                                Est. {formatPkr(estimatedGroupTotalPkr)} total
-                              </span>
-                            ) : null}
-                          </div>
-
+                            hideCorridorLink={isCorridorLocked}
+                            onToggleExpand={handleToggleExpand}
+                            onBookSeats={handleBookSeats}
+                          />
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  <Empty className="border bg-card p-7 sm:p-9">
+                    <EmptyHeader className="max-w-xl">
+                      <EmptyMedia variant="icon">
+                        <Compass aria-hidden="true" />
+                      </EmptyMedia>
+                      <ArabicText className="text-lg font-semibold text-gold-text">
+                        بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
+                      </ArabicText>
+                      <EmptyTitle className="text-xl font-bold tracking-[-0.02em] text-foreground sm:text-2xl">
+                        {tickets.length === 0
+                          ? "Confirmed Group Flights Updating Shortly"
+                          : "No Group Tickets Match Your Current Filters"}
+                      </EmptyTitle>
+                      <EmptyDescription>
+                        {tickets.length === 0
+                          ? "Our Askari 10, Lahore Cantt ticketing desk is confirming fresh Umrah, KSA, UAE, Gulf, and UK seat allotments."
+                          : "Reset your filters below to view active departures, switch trip type, or message our ticketing desk directly on WhatsApp."}
+                      </EmptyDescription>
+                    </EmptyHeader>
+                    <EmptyContent className="max-w-xl">
+                      <div className="flex flex-wrap items-center justify-center gap-2.5">
+                        {hasActiveFilters ? (
                           <Button
                             type="button"
-                            disabled={!canBook}
-                            onClick={() => {
-                              setSelectedTicket(ticket)
-                              setModalOpen(true)
-                            }}
-                            className="min-h-10 rounded-xl bg-primary px-4 text-xs font-bold text-primary-foreground transition-colors hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
+                            variant="outline"
+                            onClick={resetFilters}
+                            className="min-h-11 border-primary bg-accent/55 px-4 text-xs font-bold text-primary hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm"
                           >
-                            <Ticket
+                            <RotateCcw
                               data-icon="inline-start"
                               aria-hidden="true"
                             />
-                            <span>{isSoldOut ? "Sold Out" : "Book Seats"}</span>
+                            <span>Reset Filters</span>
                           </Button>
-                        </div>
-                      </div>
+                        ) : null}
 
-                      {/* Expandable Bottom Details via Collapsible */}
-                      <Collapsible
-                        open={isExpanded}
-                        onOpenChange={(nextOpen) =>
-                          setExpandedTicketIds((prev) => ({
-                            ...prev,
-                            [ticket.id]: nextOpen,
-                          }))
-                        }
-                        className="border-t border-border bg-secondary/45 px-4 py-2.5 sm:px-5"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <CollapsibleTrigger
-                            render={
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                className="min-h-8 px-1 text-xs font-semibold text-primary hover:bg-transparent hover:underline"
-                              />
-                            }
+                        {selectedDate || selectedReturnDate ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => {
+                              clearRibbonDate()
+                              setSelectedReturnDate("")
+                            }}
+                            className="min-h-11 px-4 text-xs font-semibold text-foreground hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm"
                           >
-                            <span>Flight details</span>
-                            {isExpanded ? (
-                              <ChevronUp
-                                data-icon="inline-end"
-                                aria-hidden="true"
-                              />
-                            ) : (
-                              <ChevronDown
-                                data-icon="inline-end"
-                                aria-hidden="true"
-                              />
-                            )}
-                          </CollapsibleTrigger>
+                            <span>Show All Dates</span>
+                          </Button>
+                        ) : null}
 
-                          {isCorridorLocked &&
-                          normalizedLockedOrigin ===
-                            ticket.originCode.trim().toUpperCase() &&
-                          normalizedLockedDest ===
-                            ticket.destinationCode.trim().toUpperCase() ? (
-                            <span className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
-                              {ticket.ticketCode}
-                            </span>
-                          ) : corridorSlug ? (
-                            <Link
-                              href={`/group-tickets/${corridorSlug}`}
-                              className="inline-flex items-center gap-1 text-xs font-semibold text-gold-text hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-80"
-                            >
-                              <span>
-                                All {ticket.originCode} to{" "}
-                                {ticket.destinationCode} flights
-                              </span>
-                              <ArrowRight
-                                className="size-3"
-                                aria-hidden="true"
-                              />
-                            </Link>
-                          ) : (
-                            <span className="text-xs font-medium text-muted-foreground">
-                              {ticket.originCode} to {ticket.destinationCode}{" "}
-                              flights
-                            </span>
-                          )}
-                        </div>
-
-                        <CollapsibleContent
-                          keepMounted
-                          className="mt-3 grid grid-cols-1 gap-2.5 border-t border-border pt-3 text-xs data-[closed]:hidden sm:grid-cols-3"
+                        <Button
+                          nativeButton={false}
+                          variant="secondary"
+                          render={
+                            <a
+                              href={waUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              data-wa-surface="group_tickets_empty_state"
+                            />
+                          }
+                          className="min-h-11 border border-border px-5 text-xs font-semibold text-primary hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm"
                         >
-                          <div className="px-1 py-1">
-                            <span className="block text-muted-foreground">
-                              Child Fare (2 to 11 yrs)
-                            </span>
-                            <span className="font-bold text-foreground tabular-nums">
-                              {childRateText}
-                            </span>
-                          </div>
-                          <div className="px-1 py-1">
-                            <span className="block text-muted-foreground">
-                              Infant Fare (&lt;2 yrs, 0 seat)
-                            </span>
-                            <span className="font-bold text-foreground tabular-nums">
-                              {infantRateText}
-                            </span>
-                          </div>
-                          <div className="px-1 py-1">
-                            <span className="block text-muted-foreground">
-                              Reference &amp; Sector
-                            </span>
-                            <span className="font-semibold text-primary">
-                              <span className="font-mono tabular-nums">
-                                {ticket.ticketCode}
-                              </span>{" "}
-                              ({ticket.sector})
-                            </span>
-                          </div>
-                          {!stopInfo.isDirect &&
-                          (stopInfo.outboundLegs.length > 0 ||
-                            stopInfo.viaCode) ? (
-                            <div className="rounded-lg bg-background/80 px-2.5 py-2 sm:col-span-3">
-                              <span className="block text-xs font-semibold text-primary">
-                                Connecting Flight Routing ({stopInfo.badgeLabel})
-                              </span>
-                              {stopInfo.outboundLegs.length > 0 ? (
-                                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
-                                  {stopInfo.outboundLegs.map((leg, legIdx) => (
-                                    <span
-                                      key={`${ticket.id}-out-${legIdx}`}
-                                    >
-                                      Leg {legIdx + 1}:{" "}
-                                      <span className="font-mono font-semibold text-foreground">
-                                        {leg.from} → {leg.to}
-                                      </span>
-                                      {leg.flightNumber ? (
-                                        <>
-                                          {" "}
-                                          (
-                                          <span className="font-mono">
-                                            {leg.flightNumber}
-                                          </span>
-                                          )
-                                        </>
-                                      ) : null}
-                                      {leg.departureTime && leg.arrivalTime ? (
-                                        <>
-                                          {" "}
-                                          <span className="font-mono">
-                                            {leg.departureTime}
-                                          </span>{" "}
-                                          to{" "}
-                                          <span className="font-mono">
-                                            {leg.arrivalTime}
-                                          </span>
-                                        </>
-                                      ) : null}
-                                    </span>
-                                  ))}
-                                </div>
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </CollapsibleContent>
-                      </Collapsible>
-                    </article>
-                  )
-                })}
+                          <MessageCircle
+                            data-icon="inline-start"
+                            aria-hidden="true"
+                          />
+                          <span>WhatsApp Ticketing Desk</span>
+                        </Button>
+                      </div>
+                    </EmptyContent>
+                  </Empty>
+                )}
 
-                {remainingCount > 0 ? (
-                  <div className="flex justify-center pt-2">
+                {/* Opt-In Unavailable Flights Disclosure */}
+                {unavailableItems.length > 0 ? (
+                  <div className="mt-2 flex flex-col gap-3 border-t border-border pt-4">
                     <Button
                       type="button"
                       variant="outline"
-                      onClick={() =>
-                        React.startTransition(() => {
-                          setVisibleLimit((prev) => prev + PAGE_BATCH_SIZE)
-                        })
-                      }
-                      className="min-h-11 rounded-xl px-6 text-xs font-semibold text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                      aria-expanded={showUnavailable}
+                      onClick={() => setShowUnavailable((prev) => !prev)}
+                      className="min-h-10 w-fit rounded-xl border-border bg-card px-4 text-xs font-semibold text-muted-foreground hover:border-primary/40 hover:text-foreground"
                     >
-                      Show more flights ({remainingCount} more)
-                    </Button>
-                  </div>
-                ) : null}
-              </>
-            ) : (
-              <Empty className="border bg-card p-7 sm:p-9">
-                <EmptyHeader className="max-w-xl">
-                  <EmptyMedia variant="icon">
-                    <Plane aria-hidden="true" />
-                  </EmptyMedia>
-                  <ArabicText className="text-lg font-semibold text-gold-text">
-                    بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
-                  </ArabicText>
-                  <EmptyTitle className="text-xl font-bold tracking-[-0.02em] text-foreground sm:text-2xl">
-                    {tickets.length === 0
-                      ? "Confirmed Group Flights Updating Shortly"
-                      : "No Group Tickets Match Your Selected Filters"}
-                  </EmptyTitle>
-                  <EmptyDescription>
-                    {tickets.length === 0
-                      ? "Our Askari 10, Lahore Cantt ticketing desk is currently confirming fresh Umrah, KSA, UAE, Gulf, and UK seat allotments. Request bespoke fares via the Custom Umrah Builder or message our ticketing team on WhatsApp."
-                      : "Clear one or more sector, airport, or airline filters to view all active departures, or message our ticketing desk directly on WhatsApp."}
-                  </EmptyDescription>
-                </EmptyHeader>
-                <EmptyContent className="max-w-xl">
-                  <div className="flex flex-wrap items-center justify-center gap-3">
-                    {hasActiveFilters ? (
-                      <Button
-                        type="button"
-                        onClick={resetFilters}
-                        className="min-h-11 bg-primary px-5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm"
-                      >
-                        <RotateCcw
-                          data-icon="inline-start"
+                      <span>
+                        {showUnavailable
+                          ? `Hide ${unavailableItems.length} unavailable ${unavailableItems.length === 1 ? "flight" : "flights"}`
+                          : `Show ${unavailableItems.length} unavailable ${unavailableItems.length === 1 ? "flight" : "flights"}`}
+                      </span>
+                      {showUnavailable ? (
+                        <ChevronUp data-icon="inline-end" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown
+                          data-icon="inline-end"
                           aria-hidden="true"
                         />
-                        <span>Reset Filters</span>
-                      </Button>
+                      )}
+                    </Button>
+
+                    {showUnavailable ? (
+                      <div className="flex flex-col gap-3">
+                        {unavailableItems
+                          .slice(0, PAGE_BATCH_SIZE)
+                          .map((item) => (
+                            <GroupTicketFlightCard
+                              key={item.ticket.id}
+                              item={item}
+                              party={travelers}
+                              isLowestFare={false}
+                              isExpanded={Boolean(
+                                expandedTicketIds[item.ticket.id]
+                              )}
+                              dimmedUnavailable
+                              hideCorridorLink={isCorridorLocked}
+                              onToggleExpand={handleToggleExpand}
+                              onBookSeats={handleBookSeats}
+                            />
+                          ))}
+                      </div>
                     ) : null}
-                    <Button
-                      nativeButton={false}
-                      render={<Link href="/custom-umrah" />}
-                      className="min-h-11 border border-primary/30 bg-primary px-5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm"
-                    >
-                      <Compass data-icon="inline-start" aria-hidden="true" />
-                      <span>Request Custom Flight Quote</span>
-                    </Button>
-                    <Button
-                      nativeButton={false}
-                      variant="secondary"
-                      render={
-                        <a
-                          href={waUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          data-wa-surface="group_tickets_empty_state"
-                        />
-                      }
-                      className="min-h-11 border border-border px-5 text-xs font-semibold text-primary hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm"
-                    >
-                      <MessageCircle
-                        data-icon="inline-start"
-                        aria-hidden="true"
-                      />
-                      <span>WhatsApp Ticketing Desk</span>
-                    </Button>
                   </div>
-                </EmptyContent>
-              </Empty>
-            )}
+                ) : null}
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
 
-      {/* Mobile & Tablet Floating Filter Pill */}
-      <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-40 -translate-x-1/2 lg:hidden print:hidden">
-        <button
-          type="button"
-          onClick={() => setMobileFiltersOpen(true)}
-          aria-label={
-            activeFiltersCount > 0
-              ? `Open filters (${activeFiltersCount} active)`
-              : "Open filters"
-          }
-          className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-xs font-bold whitespace-nowrap text-primary-foreground shadow-xl transition-transform hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:scale-95 motion-reduce:transform-none motion-reduce:transition-none sm:text-sm"
-        >
-          <SlidersHorizontal className="size-4 text-gold" aria-hidden="true" />
-          <span>Filters</span>
-          {activeFiltersCount > 0 ? (
-            <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-gold px-1.5 py-0.5 font-mono text-xs leading-none font-bold text-primary tabular-nums">
-              {activeFiltersCount}
-            </span>
-          ) : null}
-        </button>
-      </div>
+          {/* Mobile Floating Filter Button */}
+          <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-40 -translate-x-1/2 lg:hidden print:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen(true)}
+              className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-xs font-bold whitespace-nowrap text-primary-foreground shadow-lg transition-transform hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:scale-95 disabled:opacity-50 motion-reduce:transform-none motion-reduce:transition-none sm:text-sm"
+            >
+              <SlidersHorizontal
+                className="size-4 text-gold"
+                aria-hidden="true"
+              />
+              <span>Filters</span>
+              {activeFiltersCount > 0 ? (
+                <span className="inline-flex size-5 items-center justify-center rounded-full bg-gold text-xs font-extrabold text-primary tabular-nums">
+                  {activeFiltersCount}
+                </span>
+              ) : null}
+            </button>
+          </div>
+        </>
+      )}
 
+      {/* Lazy-Loaded Booking Modal (Zero Hidden DOM Before Click) */}
       {selectedTicket ? (
         <LazyGroupTicketBookingModal
-          key={selectedTicket.id}
           ticket={selectedTicket}
-          initialPassengers={{
-            adults: requestedPassengers.adults,
-            children: requestedPassengers.children,
-            infants: requestedPassengers.infants,
+          open={modalOpen}
+          onOpenChange={(open) => {
+            setModalOpen(open)
+            if (!open) setSelectedTicket(null)
           }}
           agencyWhatsapp={agencyWhatsapp}
-          open={modalOpen}
-          onOpenChange={setModalOpen}
+          initialPassengers={travelers}
           hideTrigger
         />
       ) : null}

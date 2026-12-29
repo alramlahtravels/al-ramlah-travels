@@ -3,9 +3,11 @@ import { Suspense } from "react"
 import type { Metadata } from "next"
 import { asc, eq } from "drizzle-orm"
 import { CustomJourneyBuilder } from "@/components/planner/custom-journey-builder"
+import { PublicPageHeader } from "@/components/public/public-page-header"
 import { sanitizeHomePlannerCatalog } from "@/components/seo/trust-home-overview"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
+import { BRAND_ARABIC_NAME } from "@/lib/constants/brand"
 import {
   buildBreadcrumbJsonLd,
   buildTravelAgencyJsonLd,
@@ -32,8 +34,17 @@ function BuilderLoadingFallback(): React.ReactElement {
   return (
     <div
       aria-hidden="true"
-      className="mx-auto my-10 min-h-[540px] w-full max-w-7xl rounded-2xl border border-border bg-card px-4 sm:px-6 lg:px-8"
-    />
+      className="mx-auto grid w-full max-w-7xl grid-cols-1 gap-6 px-4 pt-6 pb-24 sm:px-6 sm:gap-8 lg:grid-cols-12 lg:px-8 lg:pb-12"
+    >
+      <div className="flex flex-col gap-6 lg:col-span-8">
+        <div className="h-16 w-full rounded-2xl border border-border bg-card/80 motion-safe:animate-pulse" />
+        <div className="h-44 w-full rounded-2xl border border-border bg-card/80 motion-safe:animate-pulse" />
+        <div className="h-64 w-full rounded-2xl border border-border bg-card/80 motion-safe:animate-pulse" />
+      </div>
+      <div className="hidden lg:col-span-4 lg:block">
+        <div className="h-80 w-full rounded-2xl border border-border bg-card/80 motion-safe:animate-pulse" />
+      </div>
+    </div>
   )
 }
 
@@ -121,7 +132,10 @@ export default async function CustomUmrahBuilderPage(): Promise<React.ReactEleme
 
   const sanitizedPlannerProps = sanitizeHomePlannerCatalog({
     visaRates: rawVisaRates,
-    hotels: orderedPublicHotels,
+    hotels: orderedPublicHotels.map((hotel) => ({
+      ...hotel,
+      galleryUrls: [],
+    })),
     vehicles: publicVehicles,
     transportSectors: rawTransportSectors,
     ziyaratPlaces: publicZiyaratPlaces,
@@ -139,10 +153,19 @@ export default async function CustomUmrahBuilderPage(): Promise<React.ReactEleme
       <JsonLd data={buildTravelAgencyJsonLd(companyInfo)} />
       <JsonLd data={breadcrumbJsonLd} />
 
+      <PublicPageHeader
+        container="page"
+        headingLevel="h1"
+        title="Design Your Custom Umrah Pilgrimage"
+        description="Configure your bespoke sacred journey step-by-step across visas, flights, Haram courtyard hotels, private transport fleets, and Ziyarat sanctuaries."
+        arabicText={BRAND_ARABIC_NAME}
+      />
+
       <div id="journey-builder" className="scroll-mt-20">
         <Suspense fallback={<BuilderLoadingFallback />}>
           <CustomJourneyBuilder
             headingLevel="h1"
+            hideHeader
             visaRates={sanitizedPlannerProps.visaRates}
             hotels={sanitizedPlannerProps.hotels}
             vehicles={sanitizedPlannerProps.vehicles}

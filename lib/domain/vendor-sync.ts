@@ -3510,34 +3510,32 @@ async function syncCanonicalHotelsAndCatalogRatesTx(
       sql`SELECT pg_advisory_xact_lock(hashtext('alramlah:vendor-sync:hotels'))`
     )
 
-    const [existingHotelsRows, existingAliasesRows] = await Promise.all([
-      tx
-        .select({
-          id: schema.hotels.id,
-          city: schema.hotels.city,
-          name: schema.hotels.name,
-          canonicalKey: schema.hotels.canonicalKey,
-          starRating: schema.hotels.starRating,
-          distanceMeters: schema.hotels.distanceMeters,
-          distanceLabel: schema.hotels.distanceLabel,
-          accessType: schema.hotels.accessType,
-          locationNotes: schema.hotels.locationNotes,
-          googleMapsUrl: schema.hotels.googleMapsUrl,
-          latitude: schema.hotels.latitude,
-          longitude: schema.hotels.longitude,
-          isVerified: schema.hotels.isVerified,
-        })
-        .from(schema.hotels),
-      tx
-        .select({
-          hotelId: schema.hotelAliases.hotelId,
-          city: schema.hotelAliases.city,
-          normalizedAlias: schema.hotelAliases.normalizedAlias,
-          supplierId: schema.hotelAliases.supplierId,
-          vendorHotelRef: schema.hotelAliases.vendorHotelRef,
-        })
-        .from(schema.hotelAliases),
-    ])
+    const existingHotelsRows = await tx
+      .select({
+        id: schema.hotels.id,
+        city: schema.hotels.city,
+        name: schema.hotels.name,
+        canonicalKey: schema.hotels.canonicalKey,
+        starRating: schema.hotels.starRating,
+        distanceMeters: schema.hotels.distanceMeters,
+        distanceLabel: schema.hotels.distanceLabel,
+        accessType: schema.hotels.accessType,
+        locationNotes: schema.hotels.locationNotes,
+        googleMapsUrl: schema.hotels.googleMapsUrl,
+        latitude: schema.hotels.latitude,
+        longitude: schema.hotels.longitude,
+        isVerified: schema.hotels.isVerified,
+      })
+      .from(schema.hotels)
+    const existingAliasesRows = await tx
+      .select({
+        hotelId: schema.hotelAliases.hotelId,
+        city: schema.hotelAliases.city,
+        normalizedAlias: schema.hotelAliases.normalizedAlias,
+        supplierId: schema.hotelAliases.supplierId,
+        vendorHotelRef: schema.hotelAliases.vendorHotelRef,
+      })
+      .from(schema.hotelAliases)
 
     const hotelsList: CanonicalHotelRecord[] = existingHotelsRows.map((h) => ({
       id: h.id,
@@ -5058,18 +5056,12 @@ export async function ingestVendorSyncPayloadTx(
     payload.reconciliation?.activeTicketRefs
   )
 
-  const [
-    existingSyncRowsRaw,
-    existingCitiesRows,
-    existingAirlinesRows,
-    existingGroupPackages,
-    existingTickets,
-  ] = await Promise.all([
+  const existingSyncRowsRaw =
     hasPackages ||
     hasTickets ||
     hasQuarantinedItems ||
     Boolean(payload.reconciliation)
-      ? tx
+      ? await tx
           .select({
             id: schema.vendorSyncItems.id,
             itemKind: schema.vendorSyncItems.itemKind,
@@ -5083,26 +5075,29 @@ export async function ingestVendorSyncPayloadTx(
           })
           .from(schema.vendorSyncItems)
           .where(eq(schema.vendorSyncItems.supplierId, supplier.id))
-      : Promise.resolve([]),
+      : []
+  const existingCitiesRows =
     anyAutoPublish && (hasPackages || hasTickets)
-      ? tx.select().from(schema.departureCities)
-      : Promise.resolve([]),
+      ? await tx.select().from(schema.departureCities)
+      : []
+  const existingAirlinesRows =
     anyAutoPublish && (hasPackages || hasTickets)
-      ? tx.select().from(schema.airlines)
-      : Promise.resolve([]),
+      ? await tx.select().from(schema.airlines)
+      : []
+  const existingGroupPackages =
     hasPackages || hasPackageReconciliation
-      ? tx
+      ? await tx
           .select()
           .from(schema.groupPackages)
           .where(eq(schema.groupPackages.supplierId, supplier.id))
-      : Promise.resolve([]),
+      : []
+  const existingTickets =
     hasTickets || hasTicketReconciliation
-      ? tx
+      ? await tx
           .select()
           .from(schema.groupTickets)
           .where(eq(schema.groupTickets.supplierId, supplier.id))
-      : Promise.resolve([]),
-  ])
+      : []
 
   const existingSyncRows: ExistingSyncMeta[] = existingSyncRowsRaw.map(
     (row) => ({
@@ -5327,14 +5322,9 @@ export async function ingestVendorSyncPayloadTx(
     }
   }
 
-  const [
-    collidingPkgSlugs,
-    collidingBatchCodes,
-    collidingTktSlugs,
-    collidingTktCodes,
-  ] = await Promise.all([
+  const collidingPkgSlugs =
     candidatePkgSlugsToCheck.size > 0
-      ? tx
+      ? await tx
           .select({ slug: schema.groupPackages.slug })
           .from(schema.groupPackages)
           .where(
@@ -5343,9 +5333,10 @@ export async function ingestVendorSyncPayloadTx(
               Array.from(candidatePkgSlugsToCheck)
             )
           )
-      : Promise.resolve([]),
+      : []
+  const collidingBatchCodes =
     candidateBatchCodesToCheck.size > 0
-      ? tx
+      ? await tx
           .select({ batchCode: schema.groupDepartures.batchCode })
           .from(schema.groupDepartures)
           .where(
@@ -5354,9 +5345,10 @@ export async function ingestVendorSyncPayloadTx(
               Array.from(candidateBatchCodesToCheck)
             )
           )
-      : Promise.resolve([]),
+      : []
+  const collidingTktSlugs =
     candidateTicketSlugsToCheck.size > 0
-      ? tx
+      ? await tx
           .select({ slug: schema.groupTickets.slug })
           .from(schema.groupTickets)
           .where(
@@ -5365,9 +5357,10 @@ export async function ingestVendorSyncPayloadTx(
               Array.from(candidateTicketSlugsToCheck)
             )
           )
-      : Promise.resolve([]),
+      : []
+  const collidingTktCodes =
     candidateTicketCodesToCheck.size > 0
-      ? tx
+      ? await tx
           .select({ ticketCode: schema.groupTickets.ticketCode })
           .from(schema.groupTickets)
           .where(
@@ -5376,8 +5369,7 @@ export async function ingestVendorSyncPayloadTx(
               Array.from(candidateTicketCodesToCheck)
             )
           )
-      : Promise.resolve([]),
-  ])
+      : []
   for (const r of collidingPkgSlugs) usedPackageSlugs.add(r.slug)
   for (const r of collidingBatchCodes) usedBatchCodes.add(r.batchCode)
   for (const r of collidingTktSlugs) usedTicketSlugs.add(r.slug)
@@ -7891,10 +7883,8 @@ export async function autoPublishStagedSyncItemsTx(
   }
 
   // Load small reference catalogs (`departure_cities`, `airlines`)
-  const [cityRows, airlineRows] = await Promise.all([
-    tx.select().from(schema.departureCities),
-    tx.select().from(schema.airlines),
-  ])
+  const cityRows = await tx.select().from(schema.departureCities)
+  const airlineRows = await tx.select().from(schema.airlines)
 
   const cityByCode = new Map(
     cityRows.map((c) => [c.airportCode.trim().toUpperCase(), c])
@@ -8225,47 +8215,48 @@ export async function autoPublishStagedSyncItemsTx(
       )
     }
 
-    const [collidingPkgSlugs, collidingBatchCodes, collidingTktSlugs, collidingTktCodes] =
-      await Promise.all([
-        candidatePkgSlugs.size > 0
-          ? tx
-              .select({ slug: schema.groupPackages.slug })
-              .from(schema.groupPackages)
-              .where(
-                inArray(schema.groupPackages.slug, Array.from(candidatePkgSlugs))
+    const collidingPkgSlugs =
+      candidatePkgSlugs.size > 0
+        ? await tx
+            .select({ slug: schema.groupPackages.slug })
+            .from(schema.groupPackages)
+            .where(
+              inArray(schema.groupPackages.slug, Array.from(candidatePkgSlugs))
+            )
+        : []
+    const collidingBatchCodes =
+      candidateBatchCodes.size > 0
+        ? await tx
+            .select({ batchCode: schema.groupDepartures.batchCode })
+            .from(schema.groupDepartures)
+            .where(
+              inArray(
+                schema.groupDepartures.batchCode,
+                Array.from(candidateBatchCodes)
               )
-          : Promise.resolve([]),
-        candidateBatchCodes.size > 0
-          ? tx
-              .select({ batchCode: schema.groupDepartures.batchCode })
-              .from(schema.groupDepartures)
-              .where(
-                inArray(
-                  schema.groupDepartures.batchCode,
-                  Array.from(candidateBatchCodes)
-                )
+            )
+        : []
+    const collidingTktSlugs =
+      candidateTktSlugs.size > 0
+        ? await tx
+            .select({ slug: schema.groupTickets.slug })
+            .from(schema.groupTickets)
+            .where(
+              inArray(schema.groupTickets.slug, Array.from(candidateTktSlugs))
+            )
+        : []
+    const collidingTktCodes =
+      candidateTktCodes.size > 0
+        ? await tx
+            .select({ ticketCode: schema.groupTickets.ticketCode })
+            .from(schema.groupTickets)
+            .where(
+              inArray(
+                schema.groupTickets.ticketCode,
+                Array.from(candidateTktCodes)
               )
-          : Promise.resolve([]),
-        candidateTktSlugs.size > 0
-          ? tx
-              .select({ slug: schema.groupTickets.slug })
-              .from(schema.groupTickets)
-              .where(
-                inArray(schema.groupTickets.slug, Array.from(candidateTktSlugs))
-              )
-          : Promise.resolve([]),
-        candidateTktCodes.size > 0
-          ? tx
-              .select({ ticketCode: schema.groupTickets.ticketCode })
-              .from(schema.groupTickets)
-              .where(
-                inArray(
-                  schema.groupTickets.ticketCode,
-                  Array.from(candidateTktCodes)
-                )
-              )
-          : Promise.resolve([]),
-      ])
+            )
+        : []
 
     const usedPackageSlugs = new Set<string>(
       collidingPkgSlugs.map((r) => r.slug)
@@ -9048,40 +9039,37 @@ export async function autoPublishStagedSyncItemsTx(
 
   // 4. Normalize legacy vendor prefixes / brand names ONLY on first batch when `normalizeExistingPrefixes` is true
   if (shouldRunPrefixCleanup) {
-    const [packageIndexRows, departureIndexRows, ticketIndexRows] =
-      await Promise.all([
-        tx
-          .select({
-            id: schema.groupPackages.id,
-            supplierId: schema.groupPackages.supplierId,
-            vendorExternalRef: schema.groupPackages.vendorExternalRef,
-            slug: schema.groupPackages.slug,
-            title: schema.groupPackages.title,
-            durationDays: schema.groupPackages.durationDays,
-          })
-          .from(schema.groupPackages),
-        tx
-          .select({
-            id: schema.groupDepartures.id,
-            packageId: schema.groupDepartures.packageId,
-            batchCode: schema.groupDepartures.batchCode,
-            vendorExternalRef: schema.groupDepartures.vendorExternalRef,
-          })
-          .from(schema.groupDepartures),
-        tx
-          .select({
-            id: schema.groupTickets.id,
-            supplierId: schema.groupTickets.supplierId,
-            vendorExternalRef: schema.groupTickets.vendorExternalRef,
-            slug: schema.groupTickets.slug,
-            ticketCode: schema.groupTickets.ticketCode,
-            originCode: schema.groupTickets.originCode,
-            destinationCode: schema.groupTickets.destinationCode,
-            outboundFlightNumber: schema.groupTickets.outboundFlightNumber,
-            outboundDate: schema.groupTickets.outboundDate,
-          })
-          .from(schema.groupTickets),
-      ])
+    const packageIndexRows = await tx
+      .select({
+        id: schema.groupPackages.id,
+        supplierId: schema.groupPackages.supplierId,
+        vendorExternalRef: schema.groupPackages.vendorExternalRef,
+        slug: schema.groupPackages.slug,
+        title: schema.groupPackages.title,
+        durationDays: schema.groupPackages.durationDays,
+      })
+      .from(schema.groupPackages)
+    const departureIndexRows = await tx
+      .select({
+        id: schema.groupDepartures.id,
+        packageId: schema.groupDepartures.packageId,
+        batchCode: schema.groupDepartures.batchCode,
+        vendorExternalRef: schema.groupDepartures.vendorExternalRef,
+      })
+      .from(schema.groupDepartures)
+    const ticketIndexRows = await tx
+      .select({
+        id: schema.groupTickets.id,
+        supplierId: schema.groupTickets.supplierId,
+        vendorExternalRef: schema.groupTickets.vendorExternalRef,
+        slug: schema.groupTickets.slug,
+        ticketCode: schema.groupTickets.ticketCode,
+        originCode: schema.groupTickets.originCode,
+        destinationCode: schema.groupTickets.destinationCode,
+        outboundFlightNumber: schema.groupTickets.outboundFlightNumber,
+        outboundDate: schema.groupTickets.outboundDate,
+      })
+      .from(schema.groupTickets)
 
     const usedPkgSlugsClean = new Set(packageIndexRows.map((p) => p.slug))
     const usedDepCodesClean = new Set(departureIndexRows.map((d) => d.batchCode))

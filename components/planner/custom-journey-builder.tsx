@@ -91,6 +91,7 @@ export interface CustomJourneyBuilderProps {
   departureCities: PlannerDepartureCityItem[]
   sarToPkrRate?: number
   headingLevel?: "h1" | "h2"
+  hideHeader?: boolean
 }
 
 function formatPresetModeLabel(mode: PlannerPresetMode): string {
@@ -112,8 +113,10 @@ function formatPresetModeLabel(mode: PlannerPresetMode): string {
 
 function CustomJourneyWizardLayout({
   headingLevel = "h2",
+  hideHeader = false,
 }: {
   headingLevel?: "h1" | "h2"
+  hideHeader?: boolean
 }) {
   const {
     wizardSteps,
@@ -141,14 +144,16 @@ function CustomJourneyWizardLayout({
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         {/* Section Header */}
-        <PublicPageHeader
-          container="inline"
-          className="mb-6"
-          headingLevel={headingLevel}
-          title="Design Your Custom Umrah Pilgrimage"
-          description="Configure your bespoke sacred journey step-by-step across visas, flights, Haram courtyard hotels, private transport fleets, and Ziyarat sanctuaries."
-          arabicText={BRAND_ARABIC_NAME}
-        />
+        {!hideHeader ? (
+          <PublicPageHeader
+            container="inline"
+            className="mb-6"
+            headingLevel={headingLevel}
+            title="Design Your Custom Umrah Pilgrimage"
+            description="Configure your bespoke sacred journey step-by-step across visas, flights, Haram courtyard hotels, private transport fleets, and Ziyarat sanctuaries."
+            arabicText={BRAND_ARABIC_NAME}
+          />
+        ) : null}
 
         {/* Main 2-Column Responsive Layout */}
         <div className="grid grid-cols-1 items-start gap-6 sm:gap-8 lg:grid-cols-12">
@@ -273,7 +278,10 @@ export function CustomJourneyBuilder(props: CustomJourneyBuilderProps) {
 
   return (
     <PlannerProvider catalog={catalog}>
-      <CustomJourneyWizardLayout headingLevel={props.headingLevel} />
+      <CustomJourneyWizardLayout
+        headingLevel={props.headingLevel}
+        hideHeader={props.hideHeader}
+      />
     </PlannerProvider>
   )
 }

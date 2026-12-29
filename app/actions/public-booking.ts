@@ -22,6 +22,7 @@ import {
   inferCitySequenceFromStays,
 } from "@/lib/domain/date-chaining"
 import {
+  buildCustomInquirySnapshot,
   captureGroupPackageSnapshotTx,
   captureGroupTicketSnapshotTx,
 } from "@/lib/domain/inquiry-snapshot"
@@ -410,10 +411,51 @@ const groupTicketInstantSchema = z.object({
   ...sharedBookingFields,
 })
 
+const customFlightLegSchema = z.object({
+  originCode: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{3}$/, "Select a valid 3-letter origin airport code"),
+  destinationCode: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{3}$/, "Select a valid 3-letter destination airport code"),
+  departureDate: z
+    .string()
+    .trim()
+    .refine((val) => isStrictIsoCalendarDate(val), {
+      message: "Select a valid departure date (YYYY-MM-DD)",
+    }),
+})
+
+const customFlightQuoteSchema = z.object({
+  kind: z.literal("custom_flight_quote"),
+  tripMode: z.enum(["return", "oneway", "multicity"]),
+  cabinClass: z.enum(["economy", "premium_economy", "business", "first"]),
+  legs: z
+    .array(customFlightLegSchema)
+    .min(1, "At least one flight leg is required")
+    .max(5, "Maximum 5 multi-city flight legs"),
+  returnDate: z
+    .union([z.string().trim(), z.null(), z.undefined()])
+    .optional()
+    .refine(
+      (val) => !val || !val.trim() || isStrictIsoCalendarDate(val.trim()),
+      {
+        message: "Select a valid return date (YYYY-MM-DD)",
+      }
+    ),
+  preferredAirline: optionalStringField,
+  ...sharedBookingFields,
+})
+
 const instantCatalogBookingSchema = z
   .discriminatedUnion("kind", [
     umrahPackageInstantSchema,
     groupTicketInstantSchema,
+    customFlightQuoteSchema,
   ])
   .refine((data) => data.infants <= data.adults, {
     message: "Number of infants (<2 yrs) cannot exceed accompanying adults",
@@ -428,6 +470,55 @@ const instantCatalogBookingSchema = z
       path: ["childrenWithoutBed"],
     }
   )
+  .superRefine((data, ctx) => {
+    if (data.kind !== "custom_flight_quote") return
+
+    if (data.tripMode === "multicity" && data.legs.length < 2) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["legs"],
+        message: "Multi-city requests require at least 2 flight legs",
+      })
+    }
+
+    for (let i = 0; i < data.legs.length; i++) {
+      const leg = data.legs[i]!
+      if (leg.originCode === leg.destinationCode) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["legs", i, "destinationCode"],
+          message: "Destination airport must differ from origin airport",
+        })
+      }
+      if (
+        i > 0 &&
+        leg.departureDate < data.legs[i - 1]!.departureDate
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["legs", i, "departureDate"],
+          message: `Flight ${i + 1} departure must be on or after Flight ${i}`,
+        })
+      }
+    }
+
+    if (data.tripMode === "return") {
+      const ret = typeof data.returnDate === "string" ? data.returnDate.trim() : ""
+      if (!ret) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["returnDate"],
+          message: "Select a return date for a round-trip flight quote",
+        })
+      } else if (data.legs[0] && ret < data.legs[0].departureDate) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["returnDate"],
+          message: "Return date must be on or after departure date",
+        })
+      }
+    }
+  })
 
 /**
  * Authoritative instant catalog reservation action (`Spec 0032` / `OD-12` / `Spec 0034`):
@@ -972,6 +1063,239 @@ export async function createInstantCatalogBookingAction(
         summaryLabel: txResult.summaryLabel,
         statusPath: `/track?trackRef=${encodeURIComponent(txResult.insertedApp.referenceNumber)}`,
         documentPortalPath: txResult.documentPortalPath,
+        whatsappHref: toWaMeUrl(agencyWhatsapp, waMessage),
+      }
+    }
+
+    if (data.kind === "custom_flight_quote") {
+      for (let i = 0; i < data.legs.length; i++) {
+        const leg = data.legs[i]!
+        if (leg.departureDate < todayPktIso) {
+          const msg = `Flight ${i + 1} departure date must be today or an upcoming date.`
+          return {
+            success: false,
+            error: msg,
+            fieldErrors: { [`legs.${i}.departureDate`]: msg },
+          }
+        }
+      }
+
+      const cleanReturnDate =
+        data.tripMode === "return" &&
+        typeof data.returnDate === "string" &&
+        data.returnDate.trim().length > 0
+          ? data.returnDate.trim()
+          : null
+
+      if (cleanReturnDate && cleanReturnDate < todayPktIso) {
+        return {
+          success: false,
+          error: "Return date must be today or an upcoming date.",
+          fieldErrors: {
+            returnDate: "Return date must be today or an upcoming date.",
+          },
+        }
+      }
+
+      const cabinLabelMap: Record<typeof data.cabinClass, string> = {
+        economy: "Economy",
+        premium_economy: "Premium Economy",
+        business: "Business Class",
+        first: "First Class",
+      }
+      const tripLabelMap: Record<typeof data.tripMode, string> = {
+        return: "Return",
+        oneway: "One-Way",
+        multicity: "Multi-City",
+      }
+      const cabinLabel = cabinLabelMap[data.cabinClass]
+      const tripLabel = tripLabelMap[data.tripMode]
+      const firstLeg = data.legs[0]!
+      const lastLeg = data.legs[data.legs.length - 1]!
+
+      const legsSummary =
+        data.tripMode === "multicity"
+          ? data.legs
+              .map(
+                (leg, idx) =>
+                  `Flight ${idx + 1}: ${leg.originCode} -> ${leg.destinationCode} (${leg.departureDate})`
+              )
+              .join(" | ")
+          : data.tripMode === "return" && cleanReturnDate
+            ? `${firstLeg.originCode} <-> ${firstLeg.destinationCode} (${firstLeg.departureDate} to ${cleanReturnDate})`
+            : `${firstLeg.originCode} -> ${firstLeg.destinationCode} (${firstLeg.departureDate})`
+
+      const preferredAirlineClean =
+        typeof data.preferredAirline === "string" &&
+        data.preferredAirline.trim().length > 0
+          ? data.preferredAirline.trim().slice(0, 120)
+          : null
+
+      const combinedRequests = [
+        preferredAirlineClean
+          ? `Preferred Airline: ${preferredAirlineClean}`
+          : null,
+        `Requested Cabin: ${cabinLabel} (${tripLabel})`,
+        `Itinerary: ${legsSummary}`,
+        specialReqTrimmed,
+      ]
+        .filter((s): s is string => Boolean(s))
+        .join("\n")
+        .slice(0, 1500)
+
+      const summaryLabel = `${cabinLabel} ${tripLabel} · ${legsSummary}`
+      const customerPriceNotes = `Live GDS Flight Quote (${cabinLabel} · ${tripLabel}): ${legsSummary} — ${adults} Adult(s)${children > 0 ? `, ${children} Child(ren)` : ""}${infants > 0 ? `, ${infants} Infant(s)` : ""}. Live Rate — Confirmed upon flight desk verification.`
+
+      const touchesSaudi = data.legs.some(
+        (leg) =>
+          leg.destinationCode === "JED" ||
+          leg.destinationCode === "MED" ||
+          leg.originCode === "JED" ||
+          leg.originCode === "MED"
+      )
+      const ksaArrivalDate = touchesSaudi ? firstLeg.departureDate : null
+      const rawEndDate =
+        data.tripMode === "return" && cleanReturnDate
+          ? cleanReturnDate
+          : lastLeg.departureDate
+      const ksaDepartureDate =
+        ksaArrivalDate && rawEndDate >= ksaArrivalDate
+          ? rawEndDate
+          : ksaArrivalDate
+      const totalKsaDays =
+        ksaArrivalDate && ksaDepartureDate
+          ? computeInclusiveDaysStrict(ksaArrivalDate, ksaDepartureDate)
+          : null
+
+      const customQuoteTx = await withTransaction(async (tx) => {
+        const referenceNumber = await allocateUniqueReferenceNumber(tx)
+        const now = new Date()
+
+        const [matchedCity] = await tx
+          .select({ id: schema.departureCities.id })
+          .from(schema.departureCities)
+          .where(eq(schema.departureCities.airportCode, firstLeg.originCode))
+          .limit(1)
+
+        const customSnapshot = buildCustomInquirySnapshot({
+          capturedAtIso: now.toISOString(),
+          bookingKind: "custom_builder",
+          flight: {
+            canonicalFlightKey: null,
+            batchCode: null,
+            gatewayCode: firstLeg.originCode,
+            arrivalAirportCode: firstLeg.destinationCode,
+            airlineIata: null,
+            airlineName: preferredAirlineClean,
+            outboundFlightNumber: null,
+            outboundDate: firstLeg.departureDate,
+            outboundTime: null,
+            returnFlightNumber: null,
+            returnDate: cleanReturnDate,
+            returnTime: null,
+            baggageAllowance: null,
+            mealIncluded: null,
+            seatsRemainingAtInquiry: null,
+          },
+          hotels: null,
+          pricing: {
+            selectedRoomType: null,
+            pax: {
+              adults,
+              childrenWithBed: children,
+              childrenWithoutBed: 0,
+              infants,
+            },
+            unitRetailPkr: null,
+            unitNetPkr: null,
+            cwbRetailPkr: null,
+            cwbNetPkr: null,
+            infantRetailPkr: null,
+            infantNetPkr: null,
+            totalRetailPkr: 0,
+            totalNetPkr: null,
+          },
+        })
+
+        const [insertedApp] = await tx
+          .insert(schema.applications)
+          .values({
+            referenceNumber,
+            clientSubmissionId: data.clientSubmissionId,
+            source: "custom_builder",
+            presetMode: "flights_only",
+            status: "pending_quote",
+            customerName: data.customerName,
+            customerPhone: normalizedPhone.e164,
+            customerWhatsapp: (normalizedWhatsapp ?? normalizedPhone).e164,
+            customerEmail: emailTrimmed,
+            customerCity: data.customerCity,
+            utmSource: resolvedAttribution.utmSource,
+            utmMedium: resolvedAttribution.utmMedium,
+            utmCampaign: resolvedAttribution.utmCampaign,
+            utmContent: resolvedAttribution.utmContent,
+            utmTerm: resolvedAttribution.utmTerm,
+            landingPage: resolvedAttribution.landingPage,
+            httpReferrer: resolvedAttribution.httpReferrer,
+            adults,
+            children,
+            childrenWithoutBed: 0,
+            infants,
+            totalPassportCount,
+            bedAndSeatCount,
+            includeVisa: false,
+            includeFlights: true,
+            includeHotels: false,
+            includeTransport: false,
+            includeZiyarat: false,
+            ksaArrivalDate,
+            ksaDepartureDate,
+            totalKsaDays,
+            entryAirport: coerceAirportCode(firstLeg.destinationCode),
+            exitAirport:
+              data.tripMode === "multicity"
+                ? coerceAirportCode(lastLeg.originCode)
+                : data.tripMode === "return"
+                  ? coerceAirportCode(firstLeg.destinationCode)
+                  : null,
+            cabinClass: data.cabinClass === "economy" ? "economy" : "business",
+            departureCityId: matchedCity?.id ?? null,
+            inquirySnapshotJson: customSnapshot,
+            agreedTotalPkr: 0,
+            depositRequiredPkr: 0,
+            supplierNetCostPkr: 0,
+            commissionPkr: 0,
+            paymentStatus: "unpaid",
+            customerPriceNotes,
+            specialRequests: combinedRequests,
+          })
+          .returning()
+
+        if (!insertedApp) {
+          throw new Error("Failed to persist custom flight quote request.")
+        }
+
+        await insertInitialTravellerSlotsTx(
+          tx,
+          insertedApp.id,
+          { adults, children, infants },
+          now
+        )
+
+        return { insertedApp }
+      })
+
+      const waSuffix = formatWhatsAppAttributionSuffix(resolvedAttribution)
+      const waMessage = `Assalam-o-Alaikum Al Ramlah Travels! I requested a Live Flight Quote.\nReference: *${customQuoteTx.insertedApp.referenceNumber}*\nFlight: ${summaryLabel}\nPassenger: ${data.customerName} (${data.customerCity})\nTravellers: ${adults} Adults, ${children} Children, ${infants} Infants${preferredAirlineClean ? `\nPreferred Airline: ${preferredAirlineClean}` : ""}${waSuffix}`
+
+      return {
+        success: true,
+        referenceNumber: customQuoteTx.insertedApp.referenceNumber,
+        applicationId: customQuoteTx.insertedApp.id,
+        agreedTotalPkr: 0,
+        summaryLabel,
+        statusPath: `/track?trackRef=${encodeURIComponent(customQuoteTx.insertedApp.referenceNumber)}`,
+        documentPortalPath: null,
         whatsappHref: toWaMeUrl(agencyWhatsapp, waMessage),
       }
     }

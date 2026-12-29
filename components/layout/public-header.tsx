@@ -250,6 +250,7 @@ export function PublicHeader({
       </span>
       <Link
         href="/contact"
+        prefetch={false}
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-gold focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-gold-foreground focus:outline-2 focus:outline-offset-2 focus:outline-white"
       >
         Contact Lahore Office
@@ -259,6 +260,7 @@ export function PublicHeader({
         {/* Unboxed Official Brand Lockup */}
         <Link
           href="/"
+          prefetch={false}
           className="brand-wordmark group flex min-h-11 min-w-0 shrink-0 items-center gap-3 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold active:opacity-85"
         >
           <Image
@@ -291,6 +293,7 @@ export function PublicHeader({
               <Link
                 key={link.href}
                 href={link.href}
+                prefetch={false}
                 aria-current={isActive ? "page" : undefined}
                 className={cn(
                   "group relative inline-flex min-h-9 items-center rounded-lg px-2.5 py-2 text-[13.5px] whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold active:opacity-80 motion-reduce:transition-none",
@@ -317,9 +320,6 @@ export function PublicHeader({
 
           <DropdownMenu>
             <DropdownMenuTrigger
-              openOnHover
-              delay={80}
-              closeDelay={150}
               render={
                 <button
                   type="button"
@@ -356,7 +356,7 @@ export function PublicHeader({
                 {EXPLORE_DROPDOWN_LINKS.map((item) => (
                   <DropdownMenuItem
                     key={item.href}
-                    render={<Link href={item.href} />}
+                    render={<Link href={item.href} prefetch={false} />}
                     className="cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-foreground focus:bg-secondary focus:text-primary"
                   >
                     <item.icon
@@ -375,6 +375,7 @@ export function PublicHeader({
         <div className="flex shrink-0 items-center gap-2">
           <Link
             href="/track"
+            prefetch={false}
             rel="nofollow"
             className="hidden min-h-9 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap text-white/85 transition-colors hover:text-gold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold active:opacity-80 motion-reduce:transition-none md:inline-flex"
           >
@@ -408,7 +409,7 @@ export function PublicHeader({
 
           {!isOnCustomBuilder ? (
             <Button
-              render={<Link href="/custom-umrah" />}
+              render={<Link href="/custom-umrah" prefetch={false} />}
               nativeButton={false}
               className="hidden min-h-10 gap-1.5 rounded-xl bg-gold px-4 text-[13px] font-semibold whitespace-nowrap text-gold-foreground shadow-sm hover:bg-gold/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold active:translate-y-px disabled:pointer-events-none disabled:opacity-50 sm:inline-flex"
             >
@@ -513,6 +514,7 @@ export function PublicHeader({
                           <Link
                             key={link.href}
                             href={link.href}
+                            prefetch={false}
                             aria-current={isActive ? "page" : undefined}
                             onClick={() => setMobileOpen(false)}
                             className={cn(
@@ -538,6 +540,7 @@ export function PublicHeader({
                       })}
                       <Link
                         href="/track"
+                        prefetch={false}
                         rel="nofollow"
                         onClick={() => setMobileOpen(false)}
                         className="flex min-h-10 items-center justify-between rounded-lg px-3.5 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-secondary hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-80 motion-reduce:transition-none"
@@ -562,7 +565,7 @@ export function PublicHeader({
                 <div className="flex flex-col gap-3 border-t border-border px-5 pt-5 pb-6">
                   {!isOnCustomBuilder ? (
                     <Button
-                      render={<Link href="/custom-umrah" />}
+                      render={<Link href="/custom-umrah" prefetch={false} />}
                       nativeButton={false}
                       onClick={() => setMobileOpen(false)}
                       className="min-h-11 w-full justify-center gap-2 rounded-xl bg-gold font-semibold whitespace-nowrap text-gold-foreground hover:bg-gold/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px disabled:pointer-events-none disabled:opacity-50"

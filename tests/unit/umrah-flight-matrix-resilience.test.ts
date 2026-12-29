@@ -10,8 +10,9 @@ interface MockDbState {
   hotels: unknown[]
   suppliers: unknown[]
   vendorSyncChunksRequested: number
+  suppliersQueriesRequested: number
   vendorSyncMode: "ok" | "throw"
-  suppliersMode: "ok" | "throw"
+  suppliersMode: "ok" | "throw" | "throw_53300"
   syncRows: Array<{ publishedPackageId: string; payloadJson: unknown }>
 }
 
@@ -23,6 +24,7 @@ const mockState: MockDbState = {
   hotels: [],
   suppliers: [],
   vendorSyncChunksRequested: 0,
+  suppliersQueriesRequested: 0,
   vendorSyncMode: "ok",
   suppliersMode: "ok",
   syncRows: [],
@@ -50,8 +52,20 @@ vi.mock("@/db", async () => {
         return mockState.hotels
       }
       if (table === mockedSchema.suppliers) {
+        mockState.suppliersQueriesRequested += 1
         if (mockState.suppliersMode === "throw") {
           throw new Error("Simulated Neon primary matrix failure")
+        }
+        if (mockState.suppliersMode === "throw_53300") {
+          const pgErr = Object.assign(
+            new Error(
+              "remaining connection slots are reserved for roles with the SUPERUSER attribute"
+            ),
+            { code: "53300" }
+          )
+          throw new Error("Failed query: select from suppliers", {
+            cause: pgErr,
+          })
         }
         return mockState.suppliers
       }
@@ -99,7 +113,9 @@ vi.mock("@/db", async () => {
 })
 
 import {
+  getPublicUmrahMatrixSnapshot,
   invalidateFlightMatrixCache,
+  isDbConnectionExhaustionError,
   queryPublicUmrahFlightBoard,
   queryPublicUmrahHubJsonLdPackages,
 } from "@/lib/umrah/flight-matrix-engine"
@@ -164,6 +180,7 @@ describe("Umrah Flight-Matrix Neon Resilience, Chunked Sync & Slim Fallback", ()
   beforeEach(() => {
     invalidateFlightMatrixCache()
     mockState.vendorSyncChunksRequested = 0
+    mockState.suppliersQueriesRequested = 0
     mockState.vendorSyncMode = "ok"
     mockState.suppliersMode = "ok"
     mockState.airlines = [
@@ -188,7 +205,7 @@ describe("Umrah Flight-Matrix Neon Resilience, Chunked Sync & Slim Fallback", ()
       },
     ]
 
-    const pkgs = Array.from({ length: 45 }, (_, idx) => makePackageRow(idx + 1))
+    const pkgs = Array.from({ length: 155 }, (_, idx) => makePackageRow(idx + 1))
     mockState.packages = pkgs
     mockState.departures = pkgs.map((p, idx) => ({
       id: `22222222-2222-4222-8222-${String(idx + 1).padStart(12, "0")}`,
@@ -340,10 +357,10 @@ describe("Umrah Flight-Matrix Neon Resilience, Chunked Sync & Slim Fallback", ()
   it("fetches vendor_sync_items in bounded chunks, builds compact options, and supports unconstrained + hotel-filtered board queries", async () => {
     const board = await queryPublicUmrahFlightBoard()
 
-    // 45 packages split into chunks of 40 => 2 chunk queries instead of 1 unbounded query
+    // 155 packages split into chunks of 150 => 2 chunk queries instead of 1 unbounded query
     expect(mockState.vendorSyncChunksRequested).toBe(2)
-    expect(board.totalAllFlights).toBe(45)
-    expect(board.totalFlights).toBe(45)
+    expect(board.totalAllFlights).toBe(155)
+    expect(board.totalFlights).toBe(155)
     expect(board.flights.length).toBe(20)
     expect(board.facets.departureCities.length).toBe(2)
     expect(board.facets.makkahRoads.map((r) => r.label)).toEqual(
@@ -366,7 +383,7 @@ describe("Umrah Flight-Matrix Neon Resilience, Chunked Sync & Slim Fallback", ()
     )
 
     const jsonLdPackages = await queryPublicUmrahHubJsonLdPackages()
-    expect(jsonLdPackages.length).toBe(45)
+    expect(jsonLdPackages.length).toBe(100)
     // Zero extra DB chunk requests because it reads from the warm matrix index
     expect(mockState.vendorSyncChunksRequested).toBe(2)
   })
@@ -375,7 +392,7 @@ describe("Umrah Flight-Matrix Neon Resilience, Chunked Sync & Slim Fallback", ()
     mockState.vendorSyncMode = "throw"
 
     const board = await queryPublicUmrahFlightBoard()
-    expect(board.totalFlights).toBe(45)
+    expect(board.totalFlights).toBe(155)
     expect(board.flights[0]?.previewOption?.makkahHotelName).toBe(
       "Swissotel Makkah"
     )
@@ -386,9 +403,42 @@ describe("Umrah Flight-Matrix Neon Resilience, Chunked Sync & Slim Fallback", ()
     mockState.suppliersMode = "throw"
 
     const board = await queryPublicUmrahFlightBoard()
-    expect(board.totalFlights).toBe(45)
-    expect(board.totalAllFlights).toBe(45)
+    expect(board.totalFlights).toBe(155)
+    expect(board.totalAllFlights).toBe(155)
     expect(board.flights.length).toBe(20)
     expect(board.facets.departureCities.length).toBe(2)
+  })
+
+  it("detects PG 53300 connection exhaustion across cause chains and activates 20s backoff without firing slim-fallback queries", async () => {
+    const wrapped53300 = new Error("Failed query", {
+      cause: Object.assign(new Error("too many clients"), { code: "53300" }),
+    })
+    expect(isDbConnectionExhaustionError(wrapped53300)).toBe(true)
+    expect(
+      isDbConnectionExhaustionError(
+        new Error("timeout exceeded when trying to connect")
+      )
+    ).toBe(true)
+    expect(isDbConnectionExhaustionError(new Error("syntax error"))).toBe(false)
+
+    mockState.suppliersMode = "throw_53300"
+
+    const firstDegraded = await getPublicUmrahMatrixSnapshot()
+    expect(firstDegraded.isDegradedFallback).toBe(true)
+    expect(firstDegraded.totalFlights).toBe(0)
+    expect(mockState.suppliersQueriesRequested).toBe(1)
+    expect(mockState.vendorSyncChunksRequested).toBe(0)
+
+    // Subsequent request inside the 20s failure backoff fires ZERO DB queries
+    const secondDegraded = await getPublicUmrahMatrixSnapshot()
+    expect(secondDegraded.isDegradedFallback).toBe(true)
+    expect(mockState.suppliersQueriesRequested).toBe(1)
+
+    // After cache invalidation + DB recovery, normal matrix rebuild resumes
+    invalidateFlightMatrixCache()
+    mockState.suppliersMode = "ok"
+    const recovered = await getPublicUmrahMatrixSnapshot()
+    expect(recovered.isDegradedFallback).toBe(false)
+    expect(recovered.totalFlights).toBe(155)
   })
 })

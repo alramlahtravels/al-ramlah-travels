@@ -405,6 +405,71 @@ export default async function PrivacyPolicyPage() {
                   TLS 1.2+, strict HSTS &amp; Content-Security-Policy headers
                 </ResponsiveDataCell>
               </ResponsiveTableRow>
+              <ResponsiveTableRow>
+                <ResponsiveDataCell
+                  isRowHeader
+                  className="font-semibold text-foreground md:py-3"
+                >
+                  Public AI / MCP Search Server (
+                  <code className="font-mono text-xs text-primary">
+                    mcp.alramlahtravels.com/mcp
+                  </code>
+                  ) &amp; PostHog US Operational Telemetry
+                </ResponsiveDataCell>
+                <ResponsiveDataCell
+                  label="Operational Role"
+                  mobileLayout="stacked"
+                  className="md:py-3"
+                  valueClassName="text-muted-foreground"
+                >
+                  Read-only public PKR catalog queries for connected AI
+                  assistants and optional{" "}
+                  <code className="font-mono text-xs text-primary">
+                    utm_source=ai_mcp
+                  </code>{" "}
+                  click-through attribution
+                </ResponsiveDataCell>
+                <ResponsiveDataCell
+                  label="Safeguards"
+                  mobileLayout="stacked"
+                  className="md:py-3"
+                  valueClassName="text-muted-foreground"
+                >
+                  Zero accounts, zero PII or prompt storage; anonymous{" "}
+                  <code className="font-mono text-xs text-primary">
+                    mcp_tool_called
+                  </code>{" "}
+                  metrics only (
+                  <code className="font-mono text-xs text-primary">
+                    tool_name
+                  </code>
+                  ,{" "}
+                  <code className="font-mono text-xs text-primary">
+                    client_name
+                  </code>
+                  ,{" "}
+                  <code className="font-mono text-xs text-primary">
+                    latency_ms
+                  </code>
+                  ,{" "}
+                  <code className="font-mono text-xs text-primary">
+                    result_count
+                  </code>
+                  ,{" "}
+                  <code className="font-mono text-xs text-primary">
+                    is_error
+                  </code>
+                  ;{" "}
+                  <code className="font-mono text-xs text-primary">
+                    $process_person_profile: false
+                  </code>
+                  ,{" "}
+                  <code className="font-mono text-xs text-primary">
+                    $geoip_disable: true
+                  </code>
+                  )
+                </ResponsiveDataCell>
+              </ResponsiveTableRow>
             </ResponsiveTableBody>
           </ResponsiveDataTable>
           <p className="max-w-[68ch] text-xs leading-relaxed text-muted-foreground">

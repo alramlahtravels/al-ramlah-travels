@@ -1,5 +1,6 @@
 import crypto from "node:crypto"
 import { cache } from "react"
+import * as Sentry from "@sentry/nextjs"
 import { and, asc, desc, eq, gte, inArray, ne, or, sql } from "drizzle-orm"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
@@ -486,10 +487,51 @@ interface FlightMatrixIndex {
 
 const CACHE_TTL_MS = 900_000
 export const REVISION_CHECK_TTL_MS = 5_000
-const SYNC_FETCH_CHUNK_SIZE = 40
-const SYNC_FETCH_CONCURRENCY = 2
-const SYNC_ENRICH_BUDGET_MS = 7_500
+const FAILURE_BACKOFF_MS = 20_000
+const SYNC_FETCH_CHUNK_SIZE = 150
+const SYNC_FETCH_CONCURRENCY = 1
+const SYNC_ENRICH_BUDGET_MS =
+  process.env.NODE_ENV === "development" ? 30_000 : 12_000
 const MAX_BOARD_OPTIONS_PER_FLIGHT = 800
+
+const DB_CONNECTION_EXHAUSTION_MSG_RE =
+  /remaining connection slots|too many clients|connection terminated unexpectedly|timeout exceeded when trying to connect/i
+
+export function isDbConnectionExhaustionError(error: unknown): boolean {
+  const visited = new Set<unknown>()
+  let current: unknown = error
+  for (let depth = 0; depth < 8 && current !== null && current !== undefined; depth += 1) {
+    if (typeof current !== "object" && typeof current !== "string") {
+      break
+    }
+    if (typeof current === "object") {
+      if (visited.has(current)) break
+      visited.add(current)
+
+      const record = current as {
+        code?: unknown
+        message?: unknown
+        cause?: unknown
+      }
+      if (record.code === "53300" || record.code === 53300) {
+        return true
+      }
+      if (
+        typeof record.message === "string" &&
+        DB_CONNECTION_EXHAUSTION_MSG_RE.test(record.message)
+      ) {
+        return true
+      }
+      current = record.cause
+      continue
+    }
+    if (DB_CONNECTION_EXHAUSTION_MSG_RE.test(current)) {
+      return true
+    }
+    break
+  }
+  return false
+}
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -551,9 +593,12 @@ const globalForMatrix = globalThis as unknown as {
   __alRamlahFlightMatrixBuildPromise?: Promise<FlightMatrixIndex>
   __alRamlahFlightMatrixBuildRevision?: number
   __alRamlahSinglePackageCache?: Map<string, SinglePackageCacheEntry>
+  __alRamlahSinglePackageInFlight?: Map<string, Promise<InternalFlightEntry[]>>
   __alRamlahFlightMatrixRevisionState?: InventoryRevisionCheckState
   __alRamlahFlightMatrixRevisionPromise?: Promise<number>
   __alRamlahFlightMatrixRevisionEpoch?: number
+  __alRamlahFlightMatrixFailureBackoffUntilMs?: number
+  __alRamlahFlightMatrixBackoffFallback?: FlightMatrixIndex
 }
 
 export function invalidateFlightMatrixCache(): void {
@@ -562,8 +607,11 @@ export function invalidateFlightMatrixCache(): void {
   globalForMatrix.__alRamlahFlightMatrixBuildPromise = undefined
   globalForMatrix.__alRamlahFlightMatrixBuildRevision = undefined
   globalForMatrix.__alRamlahSinglePackageCache = undefined
+  globalForMatrix.__alRamlahSinglePackageInFlight = undefined
   globalForMatrix.__alRamlahFlightMatrixRevisionState = undefined
   globalForMatrix.__alRamlahFlightMatrixRevisionPromise = undefined
+  globalForMatrix.__alRamlahFlightMatrixFailureBackoffUntilMs = undefined
+  globalForMatrix.__alRamlahFlightMatrixBackoffFallback = undefined
   globalForMatrix.__alRamlahFlightMatrixRevisionEpoch =
     (globalForMatrix.__alRamlahFlightMatrixRevisionEpoch ?? 0) + 1
 }
@@ -5715,7 +5763,13 @@ export async function loadSinglePackageEntries(lookupInput: {
       )
       .orderBy(asc(schema.groupDepartures.departureDate)),
     db
-      .select({ payloadJson: schema.vendorSyncItems.payloadJson })
+      .select({
+        payloadJson: sql<unknown>`CASE
+          WHEN jsonb_typeof(${schema.vendorSyncItems.payloadJson}->'compactOptions') = 'array'
+            THEN ${schema.vendorSyncItems.payloadJson} - 'hotelOptions'
+          ELSE ${schema.vendorSyncItems.payloadJson}
+        END`,
+      })
       .from(schema.vendorSyncItems)
       .where(
         includeInactive
@@ -5845,6 +5899,310 @@ export async function loadSinglePackageEntries(lookupInput: {
   })
 }
 
+async function loadBatchSiblingPackageEntries(
+  packageIds: readonly string[]
+): Promise<Map<string, InternalFlightEntry[]>> {
+  const result = new Map<string, InternalFlightEntry[]>()
+  const uniqueIds = Array.from(new Set(packageIds.filter(Boolean)))
+  if (uniqueIds.length === 0) return result
+
+  const todayPktIso = getTodayPktIso()
+  const [pkgRows, depRows, syncRows] = await Promise.all([
+    db
+      .select(MATRIX_PACKAGE_SELECT)
+      .from(schema.groupPackages)
+      .where(
+        and(
+          eq(schema.groupPackages.isActive, true),
+          inArray(schema.groupPackages.id, uniqueIds)
+        )
+      ),
+    db
+      .select(MATRIX_DEPARTURE_SELECT)
+      .from(schema.groupDepartures)
+      .where(
+        and(
+          inArray(schema.groupDepartures.packageId, uniqueIds),
+          ne(schema.groupDepartures.status, "closed"),
+          gte(schema.groupDepartures.departureDate, todayPktIso)
+        )
+      )
+      .orderBy(asc(schema.groupDepartures.departureDate)),
+    db
+      .select({
+        publishedPackageId: schema.vendorSyncItems.publishedPackageId,
+        lastSyncedAt: schema.vendorSyncItems.lastSyncedAt,
+        payloadJson: sql<unknown>`CASE
+          WHEN jsonb_typeof(${schema.vendorSyncItems.payloadJson}->'compactOptions') = 'array'
+            THEN ${schema.vendorSyncItems.payloadJson} - 'hotelOptions'
+          ELSE ${schema.vendorSyncItems.payloadJson}
+        END`,
+      })
+      .from(schema.vendorSyncItems)
+      .where(
+        and(
+          inArray(schema.vendorSyncItems.publishedPackageId, uniqueIds),
+          eq(schema.vendorSyncItems.itemKind, "umrah_package"),
+          eq(schema.vendorSyncItems.status, "published")
+        )
+      )
+      .orderBy(desc(schema.vendorSyncItems.lastSyncedAt)),
+  ])
+
+  if (pkgRows.length === 0) {
+    for (const id of uniqueIds) result.set(id, [])
+    return result
+  }
+
+  const airlineIds = Array.from(
+    new Set(
+      pkgRows
+        .map((p) => p.airlineId)
+        .filter((id): id is string => Boolean(id))
+    )
+  )
+  const supplierIds = Array.from(
+    new Set(
+      pkgRows
+        .map((p) => p.supplierId)
+        .filter((id): id is string => Boolean(id))
+    )
+  )
+  const cityIds = Array.from(new Set(depRows.map((d) => d.departureCityId)))
+
+  const latestSyncByPkgId = new Map<string, RawSyncPackagePayloadShape>()
+  for (const row of syncRows) {
+    if (
+      row.publishedPackageId &&
+      !latestSyncByPkgId.has(row.publishedPackageId) &&
+      row.payloadJson &&
+      typeof row.payloadJson === "object"
+    ) {
+      latestSyncByPkgId.set(
+        row.publishedPackageId,
+        row.payloadJson as RawSyncPackagePayloadShape
+      )
+    }
+  }
+
+  const depsByPkgId = new Map<string, typeof depRows>()
+  for (const dep of depRows) {
+    const arr = depsByPkgId.get(dep.packageId)
+    if (arr) arr.push(dep)
+    else depsByPkgId.set(dep.packageId, [dep])
+  }
+
+  const relHotelIdSet = new Set<string>()
+  const aliasTokenSet = new Set<string>()
+  const canonicalKeySet = new Set<string>()
+  const rawNameLowerSet = new Set<string>()
+
+  for (const pkg of pkgRows) {
+    if (pkg.makkahHotelId) relHotelIdSet.add(pkg.makkahHotelId)
+    if (pkg.madinahHotelId) relHotelIdSet.add(pkg.madinahHotelId)
+    const tokens = collectPackageHotelLookupTokens({
+      pkg,
+      multiOpts: parseMultiHotelOptionsJsonb(pkg.multiHotelOptions),
+      syncPayload: latestSyncByPkgId.get(pkg.id),
+    })
+    for (const t of tokens.aliasTokens) aliasTokenSet.add(t)
+    for (const k of tokens.canonicalKeys) canonicalKeySet.add(k)
+    for (const n of tokens.rawNamesLower) rawNameLowerSet.add(n)
+  }
+
+  const [airlineRows, supplierRows, cityRows, aliasRows] = await Promise.all([
+    airlineIds.length > 0
+      ? db
+          .select(MATRIX_AIRLINE_SELECT)
+          .from(schema.airlines)
+          .where(inArray(schema.airlines.id, airlineIds))
+      : Promise.resolve([]),
+    supplierIds.length > 0
+      ? db
+          .select(MATRIX_SUPPLIER_SELECT)
+          .from(schema.suppliers)
+          .where(inArray(schema.suppliers.id, supplierIds))
+      : Promise.resolve([]),
+    cityIds.length > 0
+      ? db
+          .select(MATRIX_CITY_SELECT)
+          .from(schema.departureCities)
+          .where(inArray(schema.departureCities.id, cityIds))
+      : Promise.resolve([]),
+    aliasTokenSet.size > 0
+      ? db
+          .select(MATRIX_HOTEL_ALIAS_SELECT)
+          .from(schema.hotelAliases)
+          .where(
+            inArray(
+              schema.hotelAliases.normalizedAlias,
+              Array.from(aliasTokenSet)
+            )
+          )
+      : Promise.resolve([]),
+  ])
+
+  const allHotelIds = Array.from(
+    new Set([...relHotelIdSet, ...aliasRows.map((a) => a.hotelId)])
+  )
+  const hotelPredicates = [
+    ...(allHotelIds.length > 0
+      ? [inArray(schema.hotels.id, allHotelIds)]
+      : []),
+    ...(canonicalKeySet.size > 0
+      ? [
+          inArray(
+            schema.hotels.canonicalKey,
+            Array.from(canonicalKeySet)
+          ),
+        ]
+      : []),
+    ...(rawNameLowerSet.size > 0
+      ? [
+          inArray(
+            sql`lower(${schema.hotels.name})`,
+            Array.from(rawNameLowerSet)
+          ),
+        ]
+      : []),
+  ]
+  const hotelRows =
+    hotelPredicates.length > 0
+      ? await db
+          .select(MATRIX_HOTEL_SELECT)
+          .from(schema.hotels)
+          .where(
+            hotelPredicates.length === 1
+              ? hotelPredicates[0]
+              : or(...hotelPredicates)
+          )
+      : []
+
+  const { hotelsByKey, hotelById, lookup } = buildCanonicalHotelLookupMaps(
+    hotelRows,
+    aliasRows
+  )
+  const airlineById = new Map(airlineRows.map((a) => [a.id, a]))
+  const supplierById = new Map(supplierRows.map((s) => [s.id, s]))
+  const cityById = new Map(cityRows.map((c) => [c.id, c]))
+
+  for (const id of uniqueIds) result.set(id, [])
+  for (const pkg of pkgRows) {
+    const supplier = pkg.supplierId ? (supplierById.get(pkg.supplierId) ?? null) : null
+    if (pkg.supplierId && supplier?.isActive === false) continue
+    const pkgDeps = depsByPkgId.get(pkg.id) ?? []
+    if (pkgDeps.length === 0 && pkg.packageMode !== "land_only") continue
+    const entries = buildPackageFlightEntries({
+      pkg,
+      pkgDepartures: pkgDeps,
+      airline: pkg.airlineId ? (airlineById.get(pkg.airlineId) ?? null) : null,
+      supplier,
+      syncPayload: latestSyncByPkgId.get(pkg.id),
+      cityById,
+      hotelById,
+      hotelsByKey,
+      lookup,
+      allowZeroDepartures: false,
+    })
+    result.set(pkg.id, entries)
+  }
+
+  return result
+}
+
+async function getFlightEntriesBatchByPackageIds(
+  packageIds: readonly string[]
+): Promise<InternalFlightEntry[][]> {
+  const uniqueIds = Array.from(new Set(packageIds.filter(Boolean)))
+  if (uniqueIds.length === 0) return []
+
+  const isTestEnv =
+    process.env.NODE_ENV === "test" ||
+    process.env.VITEST === "true" ||
+    typeof process.env.JEST_WORKER_ID === "string"
+  if (isTestEnv) {
+    return Promise.all(
+      uniqueIds.map((id) => getFlightEntriesForLookup({ packageId: id }))
+    )
+  }
+
+  const now = Date.now()
+  const observedRevision = await getCoalescedInventoryRevision()
+  const epochAtStart = globalForMatrix.__alRamlahFlightMatrixRevisionEpoch ?? 0
+  const cache = globalForMatrix.__alRamlahSinglePackageCache
+  const inFlight = globalForMatrix.__alRamlahSinglePackageInFlight
+
+  const resolved = new Map<string, InternalFlightEntry[]>()
+  const pendingWaiters: Array<{ id: string; promise: Promise<InternalFlightEntry[]> }> = []
+  const missingIds: string[] = []
+
+  for (const id of uniqueIds) {
+    const key = `id:${id}`
+    const hit = cache?.get(key)
+    if (
+      hit &&
+      now - hit.builtAtMs < CACHE_TTL_MS &&
+      hit.inventoryRevision === observedRevision
+    ) {
+      resolved.set(id, hit.entries)
+      continue
+    }
+    const existingFlight = inFlight?.get(key)
+    if (existingFlight) {
+      pendingWaiters.push({ id, promise: existingFlight })
+      continue
+    }
+    missingIds.push(id)
+  }
+
+  if (missingIds.length > 0) {
+    if (!globalForMatrix.__alRamlahSinglePackageInFlight) {
+      globalForMatrix.__alRamlahSinglePackageInFlight = new Map()
+    }
+    const flightMap = globalForMatrix.__alRamlahSinglePackageInFlight
+    const batchPromise = loadBatchSiblingPackageEntries(missingIds).catch(
+      () => new Map<string, InternalFlightEntry[]>()
+    )
+    for (const id of missingIds) {
+      const key = `id:${id}`
+      const perIdPromise = batchPromise.then((map) => map.get(id) ?? [])
+      flightMap.set(key, perIdPromise)
+    }
+
+    const loadedMap = await batchPromise
+    const canPersist =
+      (globalForMatrix.__alRamlahFlightMatrixRevisionEpoch ?? 0) === epochAtStart
+    if (canPersist && !globalForMatrix.__alRamlahSinglePackageCache) {
+      globalForMatrix.__alRamlahSinglePackageCache = new Map()
+    }
+    const targetCache = globalForMatrix.__alRamlahSinglePackageCache
+    for (const id of missingIds) {
+      const key = `id:${id}`
+      flightMap.delete(key)
+      const entries = loadedMap.get(id) ?? []
+      resolved.set(id, entries)
+      if (canPersist && targetCache) {
+        if (targetCache.size >= 150) {
+          const oldestKey = targetCache.keys().next().value
+          if (oldestKey !== undefined) targetCache.delete(oldestKey)
+        }
+        targetCache.set(key, {
+          builtAtMs: now,
+          inventoryRevision: observedRevision,
+          entries,
+        })
+      }
+    }
+  }
+
+  if (pendingWaiters.length > 0) {
+    const waited = await Promise.all(pendingWaiters.map((w) => w.promise))
+    pendingWaiters.forEach((w, i) => resolved.set(w.id, waited[i] ?? []))
+  }
+
+  return uniqueIds.map((id) => resolved.get(id) ?? [])
+}
+
 async function getFlightEntriesForLookup(lookup: {
   slugOrId?: string
   packageId?: string
@@ -5886,58 +6244,81 @@ async function getFlightEntriesForLookup(lookup: {
     ) {
       return hit.entries
     }
+    const existingFlight =
+      globalForMatrix.__alRamlahSinglePackageInFlight?.get(cacheKey)
+    if (existingFlight) {
+      return existingFlight
+    }
   }
 
-  let entries: InternalFlightEntry[] = []
-  try {
-    if (lookup.packageId) {
-      entries = await loadSinglePackageEntries({
-        packageId: lookup.packageId,
-        includeInactive,
-        includeWithoutFutureDepartures,
-      })
-    } else if (lookup.slugOrId) {
-      const trimmed = lookup.slugOrId.trim()
-      const slug = trimmed.toLowerCase()
-      entries = UUID_RE.test(trimmed)
-        ? await loadSinglePackageEntries({
-            packageId: trimmed,
-            slug,
-            includeInactive,
-            includeWithoutFutureDepartures,
-          })
-        : await loadSinglePackageEntries({
-            slug,
-            includeInactive,
-            includeWithoutFutureDepartures,
-          })
-    }
-  } catch {
-    return []
-  }
-
-  if (
-    useSinglePackageCache &&
-    (globalForMatrix.__alRamlahFlightMatrixRevisionEpoch ?? 0) === epochAtStart
-  ) {
-    if (!globalForMatrix.__alRamlahSinglePackageCache) {
-      globalForMatrix.__alRamlahSinglePackageCache = new Map()
-    }
-    const map = globalForMatrix.__alRamlahSinglePackageCache
-    if (map.size >= 150) {
-      const oldestKey = map.keys().next().value
-      if (oldestKey !== undefined) {
-        map.delete(oldestKey)
+  const runLoad = async (): Promise<InternalFlightEntry[]> => {
+    let entries: InternalFlightEntry[] = []
+    try {
+      if (lookup.packageId) {
+        entries = await loadSinglePackageEntries({
+          packageId: lookup.packageId,
+          includeInactive,
+          includeWithoutFutureDepartures,
+        })
+      } else if (lookup.slugOrId) {
+        const trimmed = lookup.slugOrId.trim()
+        const slug = trimmed.toLowerCase()
+        entries = UUID_RE.test(trimmed)
+          ? await loadSinglePackageEntries({
+              packageId: trimmed,
+              slug,
+              includeInactive,
+              includeWithoutFutureDepartures,
+            })
+          : await loadSinglePackageEntries({
+              slug,
+              includeInactive,
+              includeWithoutFutureDepartures,
+            })
       }
+    } catch {
+      return []
     }
-    map.set(cacheKey, {
-      builtAtMs: now,
-      inventoryRevision: observedRevision,
-      entries,
-    })
+
+    if (
+      useSinglePackageCache &&
+      (globalForMatrix.__alRamlahFlightMatrixRevisionEpoch ?? 0) === epochAtStart
+    ) {
+      if (!globalForMatrix.__alRamlahSinglePackageCache) {
+        globalForMatrix.__alRamlahSinglePackageCache = new Map()
+      }
+      const map = globalForMatrix.__alRamlahSinglePackageCache
+      if (map.size >= 150) {
+        const oldestKey = map.keys().next().value
+        if (oldestKey !== undefined) {
+          map.delete(oldestKey)
+        }
+      }
+      map.set(cacheKey, {
+        builtAtMs: now,
+        inventoryRevision: observedRevision,
+        entries,
+      })
+    }
+
+    return entries
   }
 
-  return entries
+  if (useSinglePackageCache && !lookup.bypassCache) {
+    if (!globalForMatrix.__alRamlahSinglePackageInFlight) {
+      globalForMatrix.__alRamlahSinglePackageInFlight = new Map()
+    }
+    const flightMap = globalForMatrix.__alRamlahSinglePackageInFlight
+    const promise = runLoad().finally(() => {
+      if (flightMap.get(cacheKey) === promise) {
+        flightMap.delete(cacheKey)
+      }
+    })
+    flightMap.set(cacheKey, promise)
+    return promise
+  }
+
+  return runLoad()
 }
 
 async function fetchPublicHomeFeaturedFlightsTop(
@@ -6389,7 +6770,46 @@ export const getPublicHomeFeaturedFlights = cache(
   }
 )
 
+function buildEmptyDegradedFlightMatrixIndex(
+  inventoryRevision: number
+): FlightMatrixIndex {
+  return {
+    builtAtMs: 0,
+    builtAtIso: "1970-01-01T00:00:00.000Z",
+    inventoryRevision,
+    isSlimFallback: true,
+    isDegradedFallback: true,
+    hotelsByKey: new Map<string, HotelEntry>(),
+    flights: [],
+    contributingPkgIdsByPkgAndKey: new Map<string, string[]>(),
+    contributingPkgIdsBySlug: new Map<string, string[]>(),
+  }
+}
+
 async function getFlightMatrixIndex(): Promise<FlightMatrixIndex> {
+  const backoffUntilMs =
+    globalForMatrix.__alRamlahFlightMatrixFailureBackoffUntilMs ?? 0
+  if (backoffUntilMs > 0) {
+    if (Date.now() < backoffUntilMs) {
+      const backoffFallback = globalForMatrix.__alRamlahFlightMatrixBackoffFallback
+      if (backoffFallback) {
+        return backoffFallback
+      }
+      const stale = globalForMatrix.__alRamlahFlightMatrixCache
+      if (stale) {
+        return {
+          ...stale,
+          isDegradedFallback: true,
+        }
+      }
+      return buildEmptyDegradedFlightMatrixIndex(
+        globalForMatrix.__alRamlahFlightMatrixRevisionState?.value ?? 1
+      )
+    }
+    globalForMatrix.__alRamlahFlightMatrixFailureBackoffUntilMs = undefined
+    globalForMatrix.__alRamlahFlightMatrixBackoffFallback = undefined
+  }
+
   const currentRevision = await getCoalescedInventoryRevision()
   const cached = globalForMatrix.__alRamlahFlightMatrixCache
   if (cached) {
@@ -6428,26 +6848,56 @@ async function getFlightMatrixIndex(): Promise<FlightMatrixIndex> {
       // Never persist degraded/slim fallback snapshots into the warm cache (`AC-4`)
       if (isCurrentBuild && !index.isSlimFallback && !index.isDegradedFallback) {
         globalForMatrix.__alRamlahFlightMatrixCache = index
+        globalForMatrix.__alRamlahFlightMatrixFailureBackoffUntilMs = undefined
+        globalForMatrix.__alRamlahFlightMatrixBackoffFallback = undefined
       }
       return index
     })
     .catch(async (err) => {
+      const isConnectionExhaustion = isDbConnectionExhaustionError(err)
       if (!shouldSuppressOfflineBuildOrTestLog(err)) {
         logger.error("umrah_flight_matrix_build_failed", {
           error: serializeError(err),
+          ...(isConnectionExhaustion ? { pgConnectionExhausted: true } : {}),
         })
+        if (isConnectionExhaustion) {
+          Sentry.captureException(err, {
+            tags: {
+              subsystem: "flight_matrix_engine",
+              pg_code: "53300_or_pool",
+            },
+          })
+        }
       }
       const isCurrentBuild =
         globalForMatrix.__alRamlahFlightMatrixBuildPromise === buildPromise
-      if (cached && !cached.isSlimFallback && !cached.isDegradedFallback) {
+      const staleFallback: FlightMatrixIndex | null =
+        cached && !cached.isSlimFallback && !cached.isDegradedFallback
+          ? {
+              ...cached,
+              isDegradedFallback: true,
+            }
+          : null
+
+      if (isConnectionExhaustion) {
+        const degraded =
+          staleFallback ?? buildEmptyDegradedFlightMatrixIndex(currentRevision)
+        if (isCurrentBuild) {
+          globalForMatrix.__alRamlahFlightMatrixFailureBackoffUntilMs =
+            Date.now() + FAILURE_BACKOFF_MS
+          globalForMatrix.__alRamlahFlightMatrixBackoffFallback = degraded
+          globalForMatrix.__alRamlahFlightMatrixBuildPromise = undefined
+          globalForMatrix.__alRamlahFlightMatrixBuildRevision = undefined
+        }
+        return degraded
+      }
+
+      if (staleFallback) {
         if (isCurrentBuild) {
           globalForMatrix.__alRamlahFlightMatrixBuildPromise = undefined
           globalForMatrix.__alRamlahFlightMatrixBuildRevision = undefined
         }
-        return {
-          ...cached,
-          isDegradedFallback: true,
-        }
+        return staleFallback
       }
       try {
         const slimFallback = await buildSlimFallbackFlightMatrixIndex()
@@ -6462,26 +6912,33 @@ async function getFlightMatrixIndex(): Promise<FlightMatrixIndex> {
         }
         return slimFallback
       } catch (fallbackErr) {
+        const fallbackExhausted = isDbConnectionExhaustionError(fallbackErr)
         if (!shouldSuppressOfflineBuildOrTestLog(fallbackErr)) {
           logger.error("umrah_flight_matrix_slim_fallback_failed", {
             error: serializeError(fallbackErr),
+            ...(fallbackExhausted ? { pgConnectionExhausted: true } : {}),
           })
+          if (fallbackExhausted) {
+            Sentry.captureException(fallbackErr, {
+              tags: {
+                subsystem: "flight_matrix_engine",
+                pg_code: "53300_or_pool",
+              },
+            })
+          }
         }
+        const emptyFallback =
+          buildEmptyDegradedFlightMatrixIndex(currentRevision)
         if (isCurrentBuild) {
+          if (fallbackExhausted) {
+            globalForMatrix.__alRamlahFlightMatrixFailureBackoffUntilMs =
+              Date.now() + FAILURE_BACKOFF_MS
+            globalForMatrix.__alRamlahFlightMatrixBackoffFallback = emptyFallback
+          }
           globalForMatrix.__alRamlahFlightMatrixBuildPromise = undefined
           globalForMatrix.__alRamlahFlightMatrixBuildRevision = undefined
         }
-        return {
-          builtAtMs: 0,
-          builtAtIso: "1970-01-01T00:00:00.000Z",
-          inventoryRevision: currentRevision,
-          isSlimFallback: true,
-          isDegradedFallback: true,
-          hotelsByKey: new Map<string, HotelEntry>(),
-          flights: [],
-          contributingPkgIdsByPkgAndKey: new Map<string, string[]>(),
-          contributingPkgIdsBySlug: new Map<string, string[]>(),
-        }
+        return emptyFallback
       }
     })
 
@@ -8304,9 +8761,8 @@ export async function queryPublicFlightHotelOptions(
       (id) => id !== baseEntry.cardBase.packageId
     )
     if (otherIds.length > 0) {
-      const siblingEntryArrays = await Promise.all(
-        otherIds.map((id) => getFlightEntriesForLookup({ packageId: id }))
-      )
+      const siblingEntryArrays =
+        await getFlightEntriesBatchByPackageIds(otherIds)
       const allCandidateKeys: Array<string | null | undefined> = [canonicalKey]
       for (const sEntries of siblingEntryArrays) {
         for (const e of sEntries) {

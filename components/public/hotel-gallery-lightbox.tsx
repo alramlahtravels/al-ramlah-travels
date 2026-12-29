@@ -1,13 +1,14 @@
 "use client"
 
 import * as React from "react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Image from "next/image"
 import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
   Images,
+  Loader2,
   MapPin,
   X,
 } from "lucide-react"
@@ -54,9 +55,40 @@ export function HotelGalleryLightbox({
 
   const [open, setOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
+  const [loadedUrls, setLoadedUrls] = useState<ReadonlySet<string>>(
+    () => new Set()
+  )
+  const [errorUrls, setErrorUrls] = useState<ReadonlySet<string>>(
+    () => new Set()
+  )
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null)
 
   const safeActiveIndex =
     images.length > 0 ? Math.min(activeIndex, images.length - 1) : 0
+
+  const markLoaded = useCallback((url: string) => {
+    setLoadedUrls((prev) => {
+      if (prev.has(url)) return prev
+      const next = new Set(prev)
+      next.add(url)
+      return next
+    })
+    setErrorUrls((prev) => {
+      if (!prev.has(url)) return prev
+      const next = new Set(prev)
+      next.delete(url)
+      return next
+    })
+  }, [])
+
+  const markErrored = useCallback((url: string) => {
+    setErrorUrls((prev) => {
+      if (prev.has(url)) return prev
+      const next = new Set(prev)
+      next.add(url)
+      return next
+    })
+  }, [])
 
   const goPrev = useCallback(() => {
     if (images.length <= 1) return
@@ -72,6 +104,52 @@ export function HotelGalleryLightbox({
     setActiveIndex(index)
     setOpen(true)
   }, [])
+
+  useEffect(() => {
+    if (!open || images.length <= 1) return
+    const adjacentIndices = [
+      (safeActiveIndex - 1 + images.length) % images.length,
+      (safeActiveIndex + 1) % images.length,
+    ]
+    if (images.length > 2) {
+      adjacentIndices.push((safeActiveIndex + 2) % images.length)
+    }
+    const candidateUrls = new Set<string>()
+    for (const idx of adjacentIndices) {
+      const url = images[idx]
+      if (url && idx !== safeActiveIndex) {
+        candidateUrls.add(url)
+      }
+    }
+
+    let cancelled = false
+    const preloaders: HTMLImageElement[] = []
+    for (const url of candidateUrls) {
+      const img = new window.Image()
+      preloaders.push(img)
+      if (shouldBypassNextImageOptimization(url)) {
+        img.onload = () => {
+          if (!cancelled) {
+            markLoaded(url)
+          }
+        }
+        img.onerror = () => {
+          if (!cancelled) {
+            markErrored(url)
+          }
+        }
+      }
+      img.src = url
+    }
+
+    return () => {
+      cancelled = true
+      for (const img of preloaders) {
+        img.onload = null
+        img.onerror = null
+      }
+    }
+  }, [open, images, safeActiveIndex, markLoaded, markErrored])
 
   useEffect(() => {
     if (!open || images.length === 0) return
@@ -99,6 +177,31 @@ export function HotelGalleryLightbox({
   const visibleThumbnails = images.slice(0, 6)
   const extraPhotosCount = Math.max(0, images.length - visibleThumbnails.length)
   const currentLightboxUrl = images[safeActiveIndex] ?? primaryUrl
+  const isCurrentLoaded = loadedUrls.has(currentLightboxUrl)
+  const isCurrentError = errorUrls.has(currentLightboxUrl)
+
+  const handleTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (images.length <= 1) return
+    const touch = event.touches[0]
+    if (!touch) return
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY }
+  }
+
+  const handleTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
+    const start = touchStartRef.current
+    touchStartRef.current = null
+    if (!start || images.length <= 1) return
+    const touch = event.changedTouches[0]
+    if (!touch) return
+    const deltaX = touch.clientX - start.x
+    const deltaY = touch.clientY - start.y
+    if (Math.abs(deltaX) < 48 || Math.abs(deltaX) <= Math.abs(deltaY)) return
+    if (deltaX < 0) {
+      goNext()
+    } else {
+      goPrev()
+    }
+  }
 
   return (
     <div className="flex flex-col gap-2.5">
@@ -194,7 +297,7 @@ export function HotelGalleryLightbox({
                   href={safeMapsUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none sm:min-h-9"
                 >
                   <MapPin
                     className="size-3.5 shrink-0 text-gold-text"
@@ -212,7 +315,7 @@ export function HotelGalleryLightbox({
                     variant="default"
                     size="sm"
                     aria-label="Close photo gallery"
-                    className="min-h-9 bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    className="min-h-11 bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-9"
                   />
                 }
               >
@@ -222,15 +325,53 @@ export function HotelGalleryLightbox({
             </div>
           </div>
 
-          <div className="relative aspect-[16/10] w-full overflow-hidden rounded-xl border border-border bg-secondary">
+          <div
+            onTouchStart={handleTouchStart}
+            onTouchEnd={handleTouchEnd}
+            className="relative aspect-[16/10] w-full overflow-hidden rounded-xl border border-border bg-secondary"
+          >
             <Image
+              key={currentLightboxUrl}
               src={currentLightboxUrl}
               alt={`${hotelName} in ${cityLabel} photo ${safeActiveIndex + 1} of ${images.length}`}
               fill
+              preload
               sizes="(max-width: 1024px) 100vw, 896px"
               unoptimized={shouldBypassNextImageOptimization(currentLightboxUrl)}
-              className="object-contain"
+              onLoad={() => markLoaded(currentLightboxUrl)}
+              onError={() => markErrored(currentLightboxUrl)}
+              className={cn(
+                "object-contain transition-opacity duration-150 motion-reduce:transition-none",
+                isCurrentLoaded && !isCurrentError ? "opacity-100" : "opacity-0"
+              )}
             />
+
+            {!isCurrentLoaded && !isCurrentError ? (
+              <div
+                role="status"
+                aria-label={`Loading photo ${safeActiveIndex + 1} of ${images.length}`}
+                className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-secondary/90 text-xs font-medium text-muted-foreground"
+              >
+                <Loader2
+                  className="size-6 animate-spin text-primary motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+                <span>Loading photo…</span>
+              </div>
+            ) : null}
+
+            {isCurrentError ? (
+              <div
+                role="status"
+                className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-secondary px-4 text-center text-xs text-muted-foreground"
+              >
+                <Images className="size-6 text-gold-text" aria-hidden="true" />
+                <span className="font-semibold text-foreground">
+                  Photo unavailable right now
+                </span>
+                <span>Use the arrows or thumbnails to view another photo.</span>
+              </div>
+            ) : null}
 
             {images.length > 1 ? (
               <>
@@ -238,7 +379,7 @@ export function HotelGalleryLightbox({
                   type="button"
                   onClick={goPrev}
                   aria-label="Previous photo"
-                  className="absolute top-1/2 left-2.5 z-10 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-primary/90 text-primary-foreground shadow-md transition-colors hover:bg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold motion-reduce:transition-none"
+                  className="absolute top-1/2 left-2.5 z-10 flex size-11 min-h-11 min-w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-primary/90 text-primary-foreground shadow-md transition-colors hover:bg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold motion-reduce:transition-none"
                 >
                   <ChevronLeft className="size-5" aria-hidden="true" />
                 </button>
@@ -246,7 +387,7 @@ export function HotelGalleryLightbox({
                   type="button"
                   onClick={goNext}
                   aria-label="Next photo"
-                  className="absolute top-1/2 right-2.5 z-10 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-primary/90 text-primary-foreground shadow-md transition-colors hover:bg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold motion-reduce:transition-none"
+                  className="absolute top-1/2 right-2.5 z-10 flex size-11 min-h-11 min-w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-primary/90 text-primary-foreground shadow-md transition-colors hover:bg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold motion-reduce:transition-none"
                 >
                   <ChevronRight className="size-5" aria-hidden="true" />
                 </button>

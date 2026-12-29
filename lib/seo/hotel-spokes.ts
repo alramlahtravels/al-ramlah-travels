@@ -12,6 +12,7 @@ import {
 } from "@/components/seo/umrah-pricing-helpers"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
+import { createPublicCachedLoader } from "@/lib/cache/safe-unstable-cache"
 import { LIVE_RATE_CONFIRMATION_LABEL } from "@/lib/constants/brand"
 import {
   buildHotelDetailPath,
@@ -20,6 +21,7 @@ import {
   formatHotelDistanceFromMosque,
   slugifyHotelName,
 } from "@/lib/domain/hotel-canonical"
+import { PUBLIC_CACHE_TAGS } from "@/lib/seo/cache-tags"
 import type { FaqJsonLdItem } from "@/lib/seo/json-ld"
 import {
   buildPublicMetadata,
@@ -28,7 +30,7 @@ import {
   clampSeoTitle,
 } from "@/lib/seo/metadata"
 import {
-  getPublicGroupPackages,
+  getPublicGroupPackagesSummary,
   getPublicHotelsCatalog,
   type PublicGroupPackageDto,
   type PublicHotelDto,
@@ -386,6 +388,43 @@ function mergeHotelMatchedPackageItem(
   }
 }
 
+const loadHotelMatrixLookupFromDbCached = createPublicCachedLoader(
+  async (
+    hotelId: string
+  ): Promise<{
+    canonicalKey: string | null
+    aliases: string[]
+  }> => {
+    const hotelRows = await db
+      .select({ canonicalKey: schema.hotels.canonicalKey })
+      .from(schema.hotels)
+      .where(eq(schema.hotels.id, hotelId))
+      .limit(1)
+    const aliasRows = await db
+      .select({
+        aliasName: schema.hotelAliases.aliasName,
+        normalizedAlias: schema.hotelAliases.normalizedAlias,
+      })
+      .from(schema.hotelAliases)
+      .where(eq(schema.hotelAliases.hotelId, hotelId))
+
+    const aliases: string[] = []
+    for (const row of aliasRows) {
+      if (row.aliasName.trim()) aliases.push(row.aliasName.trim())
+      if (row.normalizedAlias.trim()) aliases.push(row.normalizedAlias.trim())
+    }
+    return {
+      canonicalKey: hotelRows[0]?.canonicalKey?.trim() || null,
+      aliases,
+    }
+  },
+  ["public-hotel-matrix-lookup-v1"],
+  {
+    revalidate: 1800,
+    tags: [PUBLIC_CACHE_TAGS.hotels],
+  }
+)
+
 async function resolveHotelMatrixLookupIdentifiers(
   city: HotelSpokeCity,
   hotel: PublicHotelDto,
@@ -405,25 +444,10 @@ async function resolveHotelMatrixLookupIdentifiers(
 
   if (UUID_RE.test(hotel.id)) {
     try {
-      const [hotelRows, aliasRows] = await Promise.all([
-        db
-          .select({ canonicalKey: schema.hotels.canonicalKey })
-          .from(schema.hotels)
-          .where(eq(schema.hotels.id, hotel.id))
-          .limit(1),
-        db
-          .select({
-            aliasName: schema.hotelAliases.aliasName,
-            normalizedAlias: schema.hotelAliases.normalizedAlias,
-          })
-          .from(schema.hotelAliases)
-          .where(eq(schema.hotelAliases.hotelId, hotel.id)),
-      ])
-      const key = hotelRows[0]?.canonicalKey?.trim()
-      if (key) dbCanonicalKey = key
-      for (const row of aliasRows) {
-        if (row.aliasName.trim()) aliases.add(row.aliasName.trim())
-        if (row.normalizedAlias.trim()) aliases.add(row.normalizedAlias.trim())
+      const dbLookup = await loadHotelMatrixLookupFromDbCached(hotel.id)
+      if (dbLookup.canonicalKey) dbCanonicalKey = dbLookup.canonicalKey
+      for (const alias of dbLookup.aliases) {
+        aliases.add(alias)
       }
     } catch {
       // Safe fallback to in-memory canonicalization outside DB runtime
@@ -533,7 +557,7 @@ export const getHotelDetailSpokeData = cache(
 
     const [catalogHotels, allPackages] = await Promise.all([
       getPublicHotelsCatalog(cleanedCity),
-      getPublicGroupPackages(),
+      getPublicGroupPackagesSummary(),
     ])
 
     const verifiedCatalog = deduplicateVerifiedHotels(catalogHotels)

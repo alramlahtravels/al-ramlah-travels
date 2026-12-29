@@ -1803,7 +1803,9 @@ async function runJinnahCycle(params: {
   let sweepJustCompleted = false
   let jinnahPagesFetched = 0
   let jinnahPhase2Failed = false
+  let jinnahPaginationShrunk = false
   let jinnahPhase2Failure: ClassifiedVendorFailure | null = null
+  const jinnahSecondaryWarnings: string[] = []
   let nextSeenOptionRefsByGroup: Record<string, string[]> = {
     ...state.jinnahCursor.seenOptionRefsByGroup,
   }
@@ -1870,6 +1872,9 @@ async function runJinnahCycle(params: {
         pageTotalPages < prevTotalPages
       ) {
         jinnahPhase2Failed = true
+        jinnahPaginationShrunk = true
+        const shrinkMsg = `Jinnah Phase 2 totalPages shrank mid-sweep (${prevTotalPages} -> ${pageTotalPages} on page ${currentPage}); resetting cursor to page 1 and suppressing reconciliation.`
+        jinnahSecondaryWarnings.push(shrinkMsg)
         state.jinnahCursor.nextPage = 1
         state.jinnahCursor.totalPages = pageTotalPages
         state.jinnahCursor.currentSweepSeenRefs = []
@@ -1878,7 +1883,7 @@ async function runJinnahCycle(params: {
         logger.log(
           "warn",
           "jinnah.pagination_shrunk",
-          `Jinnah Phase 2 totalPages shrank mid-sweep (${prevTotalPages} -> ${pageTotalPages} on page ${currentPage}); resetting cursor to page 1 and aborting sweep without closing.`,
+          shrinkMsg,
           { page: currentPage, prevTotalPages, nextTotalPages: pageTotalPages }
         )
         break
@@ -2126,6 +2131,8 @@ async function runJinnahCycle(params: {
   }
   persistState(paths, state, args.dryRun)
 
+  const isSoftPaginationShrink =
+    jinnahPhase2Failed && jinnahPaginationShrunk && !jinnahPhase2Failure
   return {
     deepCache,
     jinnahCache,
@@ -2133,8 +2140,8 @@ async function runJinnahCycle(params: {
     jinnahPhase1OptionRefs: phase1OptionRefs,
     outcome: {
       vendor: "jinnah",
-      status: jinnahPhase2Failed ? "error" : "synced",
-      ...(jinnahPhase2Failed
+      status: jinnahPhase2Failed && !isSoftPaginationShrink ? "error" : "synced",
+      ...(jinnahPhase2Failed && !isSoftPaginationShrink
         ? {
             reason:
               jinnahPhase2Failure?.reason ??
@@ -2145,6 +2152,9 @@ async function runJinnahCycle(params: {
           }
         : {}),
       warnings: Array.from(new Set(jinnahWarnings)),
+      ...(jinnahSecondaryWarnings.length > 0
+        ? { secondaryWarnings: Array.from(new Set(jinnahSecondaryWarnings)) }
+        : {}),
       discountCanaryDrifted: jinnahCanaryDrifted,
       summaryCounts: {
         packages: workingPackages.length,

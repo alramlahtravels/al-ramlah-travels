@@ -198,6 +198,7 @@ export function HotelDetailSpokeView({
         <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           <Link
             href={`/hotels/${city}`}
+            prefetch={false}
             className="inline-flex min-h-8 w-fit items-center gap-1.5 text-xs font-semibold text-muted-foreground transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none"
           >
             <ArrowLeft className="size-3.5 text-gold-text" aria-hidden="true" />
@@ -340,6 +341,7 @@ export function HotelDetailSpokeView({
                 />
                 <Link
                   href={customBuilderHref}
+                  prefetch={false}
                   rel="nofollow"
                   className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-border bg-card px-5 py-2.5 text-sm font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none sm:min-h-12 sm:w-auto"
                 >
@@ -388,6 +390,7 @@ export function HotelDetailSpokeView({
             </div>
             <Link
               href={`/umrah-packages?q=${encodeURIComponent(displayName)}`}
+              prefetch={false}
               className="inline-flex min-h-9 shrink-0 items-center gap-1.5 self-start text-xs font-semibold text-primary underline decoration-gold-text/60 underline-offset-4 transition-colors hover:text-gold-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none sm:self-auto"
             >
               <span>Browse full package board</span>
@@ -444,6 +447,7 @@ export function HotelDetailSpokeView({
                         <div className="flex min-w-0 flex-col gap-1">
                           <Link
                             href={`/hotels/${alt.city}/${alt.slug}`}
+                            prefetch={false}
                             className="font-heading text-sm font-bold text-primary underline decoration-border underline-offset-4 transition-colors hover:text-gold-text hover:decoration-gold-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none sm:text-base"
                           >
                             {alt.name}
@@ -586,6 +590,7 @@ export function HotelDetailSpokeView({
             </div>
             <Link
               href={`/hotels/${city === "makkah" ? "madinah" : "makkah"}`}
+              prefetch={false}
               className="inline-flex min-h-9 shrink-0 items-center gap-1.5 self-start rounded-xl border border-gold-border bg-secondary px-3.5 py-2 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none sm:self-auto"
             >
               <ShieldCheck
@@ -607,6 +612,7 @@ export function HotelDetailSpokeView({
                 <Link
                   key={sib.slug}
                   href={sib.href}
+                  prefetch={false}
                   className="inline-flex min-h-8 items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
                 >
                   <span>
@@ -625,36 +631,42 @@ export function HotelDetailSpokeView({
           >
             <Link
               href={`/hotels/${city}`}
+              prefetch={false}
               className="inline-flex min-h-8 items-center rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
             >
               {cityLabel} Hotels Guide
             </Link>
             <Link
               href="/umrah-packages"
+              prefetch={false}
               className="inline-flex min-h-8 items-center rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
             >
               Umrah Packages Hub
             </Link>
             <Link
               href="/umrah-packages/from-lahore/15-days"
+              prefetch={false}
               className="inline-flex min-h-8 items-center rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
             >
               15 Days Umrah from Lahore
             </Link>
             <Link
               href="/umrah-visa"
+              prefetch={false}
               className="inline-flex min-h-8 items-center rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
             >
               Saudi Umrah E-Visa
             </Link>
             <Link
               href={`/ziyarat/${city}`}
+              prefetch={false}
               className="inline-flex min-h-8 items-center rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
             >
               {cityLabel} Ziyarat Sites
             </Link>
             <Link
               href="/contact"
+              prefetch={false}
               className="inline-flex min-h-8 items-center gap-1 rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none"
             >
               <Phone className="size-3.5 text-gold-text" aria-hidden="true" />

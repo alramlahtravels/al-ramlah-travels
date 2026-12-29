@@ -559,8 +559,8 @@ describe("Spec 0063 (AC-4 & AC-5): Cross-Lambda Revision Cache, Revalidation, Si
     vi.useFakeTimers()
     vi.setSystemTime(new Date("2026-12-21T10:00:00.000Z"))
 
-    // 81 packages => 3 chunks (40, 40, 1); advancing 8s during first chunk trips SYNC_ENRICH_BUDGET_MS (7.5s)
-    cacheMockState.customPackages = Array.from({ length: 81 }, (_, idx) => ({
+    // 151 packages => 2 chunks (150, 1); advancing 13s during first chunk trips SYNC_ENRICH_BUDGET_MS (12s)
+    cacheMockState.customPackages = Array.from({ length: 151 }, (_, idx) => ({
       id: `pkg-budget-${idx + 1}`,
       slug: `lahore-14d-budget-${idx + 1}`,
       title: `14 Days Umrah Budget Test ${idx + 1}`,
@@ -603,7 +603,7 @@ describe("Spec 0063 (AC-4 & AC-5): Cross-Lambda Revision Cache, Revalidation, Si
       latest: cacheMockState.sitemapMaxGroupPackageUpdatedAt,
       updatedAt: cacheMockState.sitemapMaxGroupPackageUpdatedAt,
     }))
-    cacheMockState.customDepartures = Array.from({ length: 81 }, (_, idx) => ({
+    cacheMockState.customDepartures = Array.from({ length: 151 }, (_, idx) => ({
       id: `dep-budget-${idx + 1}`,
       packageId: `pkg-budget-${idx + 1}`,
       batchCode: `ART-UF-${String(idx + 100).padStart(4, "0")}`,
@@ -636,7 +636,7 @@ describe("Spec 0063 (AC-4 & AC-5): Cross-Lambda Revision Cache, Revalidation, Si
     cacheMockState.onSyncItemsQuery = () => {
       if (!triggeredBudgetSpike) {
         triggeredBudgetSpike = true
-        vi.advanceTimersByTime(8_000)
+        vi.advanceTimersByTime(13_000)
       }
     }
 

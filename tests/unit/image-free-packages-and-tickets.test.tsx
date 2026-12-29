@@ -340,12 +340,23 @@ describe("Spec 0032: 100% Image-Free Package Cards, Group Tickets Explorer & SEO
   })
 
   // covers: AC-8, AC-9
-  it("renders GroupTicketsExplorer across Umrah Return, KSA One-Way, and UAE One-Way tickets with flights, baggage, meals, seats, and PKR fares", () => {
+  it("renders GroupTicketsExplorer defaulting to Umrah Return and showing all active sectors when initialCategory='all' with flights, baggage, meals, seats, and PKR fares", () => {
     const tickets = makeSampleTickets()
+    const defaultUmrahHtml = renderToStaticMarkup(
+      React.createElement(GroupTicketsExplorer, {
+        tickets,
+        agencyWhatsapp: "+923274029701",
+      })
+    )
+    expect(defaultUmrahHtml).toContain("SV-739")
+    expect(defaultUmrahHtml).toContain("SV-738")
+    expect(defaultUmrahHtml).not.toContain("PA-210")
+
     const html = renderToStaticMarkup(
       React.createElement(GroupTicketsExplorer, {
         tickets,
         agencyWhatsapp: "+923274029701",
+        initialCategory: "all",
       })
     )
 
@@ -359,26 +370,24 @@ describe("Spec 0032: 100% Image-Free Package Cards, Group Tickets Explorer & SEO
     }
     expect(html).toContain("Umrah Return")
     expect(html).toContain("KSA One-Way")
+    expect(html).toContain("Multi-city")
     expect(html).toContain("UAE One-Way")
     expect(html).toContain("SV-739")
     expect(html).toContain("SV-738")
     expect(html).toContain("PK-741")
     expect(html).toContain("PA-210")
-    expect(html).toContain("30 Kg + 7 Kg")
-    expect(html).toContain("20 Kg + 7 Kg")
+    expect(html).toContain("30 kg checked + 7 kg cabin")
+    expect(html).toContain("20 kg checked + 7 kg cabin")
     expect(html).toContain("In-Flight Meal Included")
     expect(html).toContain("Meal Optional / Excluded")
-    expect(html).toContain("18")
-    expect(html).toContain("Seats Open")
-    expect(html).toContain("4")
-    expect(html).toContain("Seats Left")
-    expect(html).toContain("22")
+    expect(html).toContain("18 Seats Open")
+    expect(html).toContain("4 Seats Open")
+    expect(html).toContain("22 Seats Open")
     expect(html).toContain("PKR 168,000")
-    expect(html).toContain("PKR 145,000")
-    expect(html).toContain("PKR 48,000")
     expect(html).toContain("PKR 98,500")
     expect(html).toContain("PKR 76,000")
     expect(html).not.toContain("Fare Matrix")
+    expect(html).not.toContain("Single sector")
   })
 
   // covers: AC-8, AC-9

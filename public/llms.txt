@@ -2,41 +2,38 @@
 
 > Luxury Haramain hospitality, fixed-departure Umrah group packages, custom 5-pillar Umrah itinerary planning, Saudi Arabia Umrah e-visa processing, and Hajj 2027 pre-registration headquartered in Askari 10, Lahore Cantt, Pakistan — serving pilgrims across Pakistan (Lahore LHE, Karachi KHI, Islamabad ISB) and the global Pakistani diaspora (UK, USA, Canada, UAE).
 
-## Canonical Entity & Verified Contact (NAP)
+**Canonical Entity & Verified Contact (NAP):** Brand Name: Al Ramlah Travels (سفريات الرملة) · Also Known As: Alramlah Travels, Al-Ramlah Travels, Al Ramlah Travel · Tagline: Where Purpose Meets Excellence · Headquarters Address: Office No. 38, Street 1, Sector C, Askari 10, Airport Road, Lahore Cantt, Pakistan · Primary WhatsApp & Hotline: +92 327 4029701 ([WhatsApp Desk](https://wa.me/923274029701)) · Secondary Reservations Line: +92 319 0462638 · Support Email: alramlahtravels@gmail.com · Working Hours: Monday to Saturday, 9:00 AM to 8:00 PM PKT (Asia/Karachi, UTC+5) · Canonical Website: https://alramlahtravels.com
 
-- **Brand Name**: Al Ramlah Travels (سفريات الرملة)
-- **Also Known As**: Alramlah Travels, Al-Ramlah Travels, Al Ramlah Travel
-- **Tagline**: Where Purpose Meets Excellence
-- **Headquarters Address**: Office No. 38, Street 1, Sector C, Askari 10, Airport Road, Lahore Cantt, Pakistan
-- **Primary WhatsApp & Hotline**: +92 327 4029701 (`https://wa.me/923274029701`)
-- **Secondary Reservations Line**: +92 319 0462638
-- **Support Email**: alramlahtravels@gmail.com
-- **Working Hours**: Monday to Saturday, 9:00 AM to 8:00 PM PKT (`Asia/Karachi`, UTC+5)
-- **Canonical Website**: https://alramlahtravels.com
+**Core Pilgrimage Services & Pricing Governance:**
+1. **Saudi Arabia Umrah E-Visa (PKR Fixed Tiers):** Short-Term Umrah Visa (<= 30 days KSA stay) and Long-Term Umrah Visa (31-90 days KSA stay) are computed automatically from KSA Arrival Date and KSA Departure Date, including mandatory Saudi healthcare and emergency medical insurance plus Saudi Visa Bio smartphone fingerprint guidance. Standalone Visa-Only applications display an immediate fixed PKR total upfront.
+2. **Custom 5-Pillar Umrah Journey Builder (Live Verified Rates):** Configures Visa + Flights + Makkah/Madinah Hotels (0m Haram Courtyard to 24/7 Shuttle) + KSA Ground Transport / Haramain High-Speed Train + Scholar-Guided Ziyarat. Whenever volatile services (Flights, Hotels, Transport, Ziyarat) are selected, pricing is confirmed via itemized proposal ("Live Rate — Confirmed upon submission") from the Lahore quoting desk.
+3. **Haramain Routing & Traveller Capacity Rules:** Makkah has no civilian airport; Makkah-first itineraries arrive at King Abdulaziz International Airport in Jeddah (JED) with immediate ground or Haramain High-Speed Train transfer (~75 minutes by road), while Madinah-first itineraries land directly at Madinah Airport (MED). Hotel beds and vehicle seats count Adults (12+ yrs) + Children (2-11 yrs); Infants (< 2 yrs) require a passport, Saudi visa, and infant air ticket while taking 0 hotel beds and 0 vehicle seats.
+4. **Synced Group Tickets & Hajj 2027 Pre-Registration:** Synced group airfare blocks are Economy Class only (Business and First Class fares are quoted live by the Askari 10 Lahore desk). Hajj 2027 Maktab A+, A, B, and C tiers are indicative and non-binding; final Maktab tariffs and quotas remain subject to official Saudi Ministry of Hajj & Umrah and Pakistan MORA announcements.
 
-## Core Pilgrimage Services & Pricing Governance
+## Agent & MCP Discovery
 
-1. **Saudi Arabia Umrah E-Visa (`PKR` Fixed Tiers)**:
-   - **Short-Term Umrah Visa (`<= 30` days KSA stay)** and **Long-Term Umrah Visa (`31–90` days KSA stay)** are computed automatically from KSA Arrival Date and KSA Departure Date.
-   - Includes mandatory Saudi healthcare and emergency medical insurance plus step-by-step Saudi Visa Bio smartphone fingerprint guidance.
-   - Standalone **Visa-Only** applications display an immediate fixed PKR total upfront.
-2. **Custom 5-Pillar Umrah Journey Builder (Live Verified Rates)**:
-   - Configures Visa + Flights + Makkah/Madinah Hotels (`0m` Haram Courtyard to `24/7` Shuttle) + KSA Ground Transport / Haramain High-Speed Train + Scholar-Guided Ziyarat.
-   - Whenever volatile services (Flights, Hotels, Transport, Ziyarat) are selected, pricing is confirmed via itemized proposal (`"Live Rate — Confirmed upon submission"`) from the Lahore quoting desk.
-3. **Haramain Routing & Traveller Capacity Rules**:
-   - **Makkah Entry Lock**: Makkah has no civilian airport; Makkah-first itineraries arrive at King Abdulaziz International Airport in Jeddah (`JED`) with immediate ground or Haramain High-Speed Train transfer (`~75` minutes by road). Madinah-first itineraries can land directly at Madinah Airport (`MED`).
-   - **Family Bed & Seat Accounting**: Hotel beds and vehicle seat capacities count `Adults (12+ yrs) + Children (2–11 yrs)`. `Infants (< 2 yrs)` require a passport, Saudi visa, and infant air ticket, while taking `0` hotel beds and `0` vehicle seats.
-4. **Hajj 2027 Pre-Registration (`Maktab A+`, `A`, `B`, `C`)**:
-   - Indicative 16-to-38-day non-shifting Haramain courtyard and Aziziyah shifting structures. Final Maktab tariffs and quotas remain subject to official Saudi Ministry of Hajj & Umrah and Pakistan MORA announcements.
+Connect in Perplexity / Claude / ChatGPT:
+- Remote MCP URL: https://mcp.alramlahtravels.com/mcp
+- Transport: Streamable HTTP
+- Auth: None (stateless, read-only public PKR catalog)
+
+- [AI Catalog Discovery Manifest](https://alramlahtravels.com/.well-known/ai-catalog.json): Canonical `application/ai-catalog+json` inventory (specVersion 1.0) indexing our MCP server card, A2A agent card, Umrah planning skill, and OpenAPI 3.1 contract.
+- [Agentic Resource Discovery (ARD) Alias](https://alramlahtravels.com/.well-known/ard.json): Identical canonical ARD v1.0 catalog payload for automated agent finders.
+- [MCP Server Card (SEP-2127)](https://alramlahtravels.com/mcp/server-card): Stateless read-only Streamable HTTP MCP endpoint descriptor (`https://mcp.alramlahtravels.com/mcp`) listing all 6 Umrah and flight search tools with interactive visual cards.
+- [A2A Protocol Agent Card](https://alramlahtravels.com/.well-known/agent-card.json): Agent-to-Agent capability descriptor for the Al Ramlah Haramain Concierge.
+- [Public Umrah & Travel OpenAPI 3.1](https://alramlahtravels.com/openapi.json): Machine-readable contract for all 5 CDN-cached, read-only public PKR JSON endpoints under `/api/public/*`.
+- [Umrah & Saudi Visa Planning Skill](https://alramlahtravels.com/skills/umrah-planning/SKILL.md): Structured Markdown skill covering MCP usage, bed/seat rules, Makkah JED lock, visa brackets, Saudi Visa Bio, Nusuk Rawdah permits, and airborne Miqat procedures.
+- [Expanded Directory (llms-full.txt)](https://alramlahtravels.com/llms-full.txt): Live expanded text directory summarizing Pakistan gateways, verified Haramain hotels, visa brackets, Hajj 2027 tiers, and office NAP.
 
 ## Primary Public Hubs & Guides
 
 - [Homepage & Custom 5-Pillar Umrah Journey Builder](https://alramlahtravels.com/): Build custom Umrah itineraries, compare group departures, and track live application status.
 - [Custom Umrah Journey Builder](https://alramlahtravels.com/custom-umrah): Configure visa, flights, Makkah and Madinah hotels, KSA ground transport, and guided Ziyarat in one interactive 5-pillar planner.
-- [Umrah Packages 2026–2027 from Pakistan](https://alramlahtravels.com/umrah-packages): Fixed-departure Economy, Silver, Gold, and Royal VIP 5-Star Umrah group packages in PKR.
+- [Umrah Packages 2026-2027 from Pakistan](https://alramlahtravels.com/umrah-packages): Fixed-departure Economy, Silver, Gold, and Royal VIP 5-Star Umrah group packages in PKR.
 - [Ramadan 2027 Umrah Packages Pakistan](https://alramlahtravels.com/ramadan-umrah-2027): Confirmed Ramadan 1448 AH (2027) Umrah packages from Lahore (LHE), Karachi (KHI), and Islamabad (ISB) for 1st Ashra, 2nd Ashra, and Last 10 Days I'tikaf with Haramain hotels and e-visa in PKR.
 - [Umrah Packages from Lahore (LHE)](https://alramlahtravels.com/umrah-packages/from-lahore): Direct Allama Iqbal International Airport departures serving Lahore, Gujranwala, Faisalabad, and Sialkot.
-  - Key Lahore Duration Spokes: [15-Day Umrah from Lahore](https://alramlahtravels.com/umrah-packages/from-lahore/15-days), [21-Day Umrah from Lahore](https://alramlahtravels.com/umrah-packages/from-lahore/21-days).
+- [15-Day Umrah from Lahore](https://alramlahtravels.com/umrah-packages/from-lahore/15-days): 15-day Umrah package schedules and retail PKR comparisons from Allama Iqbal International Airport (LHE).
+- [21-Day Umrah from Lahore](https://alramlahtravels.com/umrah-packages/from-lahore/21-days): Extended 21-day Umrah departures and occupancy fares from Lahore (LHE).
 - [Umrah Packages from Karachi (KHI)](https://alramlahtravels.com/umrah-packages/from-karachi): Non-stop Jinnah International Airport departures serving Karachi, Hyderabad, Sindh, and Balochistan.
 - [Umrah Packages from Islamabad (ISB)](https://alramlahtravels.com/umrah-packages/from-islamabad): Islamabad International Airport departures serving the Twin Cities, Potohar, KP, and AJK.
 - [Umrah Packages from Multan (MUX)](https://alramlahtravels.com/umrah-packages/from-multan): Multan International Airport departures serving Southern Punjab families.
@@ -44,11 +41,16 @@
 - [Umrah Packages from Faisalabad (LYP)](https://alramlahtravels.com/umrah-packages/from-faisalabad): Faisalabad International Airport Umrah schedules and regional departures.
 - [Umrah Packages from Peshawar (PEW)](https://alramlahtravels.com/umrah-packages/from-peshawar): Bacha Khan International Airport Umrah departures for Khyber Pakhtunkhwa pilgrims.
 - [Umrah Packages from Quetta (UET)](https://alramlahtravels.com/umrah-packages/from-quetta): Quetta International Airport Umrah packages for Balochistan families.
-- [Confirmed Group Air Tickets (Umrah, KSA, UAE & Gulf)](https://alramlahtravels.com/group-tickets): Real-time PKR group airfare blocks from Pakistan (LHE, KHI, ISB, MUX, PEW, SKT) with round-trip and one-way options, baggage allowances, and live seat inventory.
-  - Key Flight Corridors: [Lahore to Jeddah](https://alramlahtravels.com/group-tickets/lahore-to-jeddah), [Islamabad to Jeddah](https://alramlahtravels.com/group-tickets/islamabad-to-jeddah), [Karachi to Jeddah](https://alramlahtravels.com/group-tickets/karachi-to-jeddah), [Lahore to Madinah](https://alramlahtravels.com/group-tickets/lahore-to-madinah), [Lahore to Riyadh](https://alramlahtravels.com/group-tickets/lahore-to-riyadh), [Lahore to Dubai](https://alramlahtravels.com/group-tickets/lahore-to-dubai).
-- [Saudi Umrah E-Visa Rules & PKR Rates](https://alramlahtravels.com/umrah-visa): Short-term (`<=30d`) vs long-term (`31–90d`) e-visa fees, documents checklist, Saudi Visa Bio biometrics, and NICOP/diaspora guidance.
-- [Hajj 2027 Packages & Maktab Guide](https://alramlahtravels.com/hajj-2027): Maktab `A+`, `A`, `B`, and `C` comparison, shifting vs non-shifting stays, and indicative pre-registration.
-- [Makkah Haramain Hotels Guide](https://alramlahtravels.com/hotels/makkah): Clock Tower courtyard (`0m`), Ibrahim Al Khalil Road, Ajyad walking, and Kudai 24/7 shuttle properties.
+- [Confirmed Group Air Tickets (Umrah, KSA, UAE & Gulf)](https://alramlahtravels.com/group-tickets): Real-time PKR Economy group airfare blocks from Pakistan (LHE, KHI, ISB, MUX, PEW, SKT) with round-trip and one-way options, baggage allowances, and live seat inventory.
+- [Group Tickets: Lahore to Jeddah](https://alramlahtravels.com/group-tickets/lahore-to-jeddah): Live Economy group air ticket blocks from Lahore (LHE) to Jeddah (JED).
+- [Group Tickets: Islamabad to Jeddah](https://alramlahtravels.com/group-tickets/islamabad-to-jeddah): Live Economy group air ticket blocks from Islamabad (ISB) to Jeddah (JED).
+- [Group Tickets: Karachi to Jeddah](https://alramlahtravels.com/group-tickets/karachi-to-jeddah): Live Economy group air ticket blocks from Karachi (KHI) to Jeddah (JED).
+- [Group Tickets: Lahore to Madinah](https://alramlahtravels.com/group-tickets/lahore-to-madinah): Live Economy group air ticket blocks from Lahore (LHE) to Madinah (MED).
+- [Group Tickets: Lahore to Riyadh](https://alramlahtravels.com/group-tickets/lahore-to-riyadh): Live Economy group air ticket blocks from Lahore (LHE) to Riyadh (RUH).
+- [Group Tickets: Lahore to Dubai](https://alramlahtravels.com/group-tickets/lahore-to-dubai): Live Economy group air ticket blocks from Lahore (LHE) to Dubai (DXB).
+- [Saudi Umrah E-Visa Rules & PKR Rates](https://alramlahtravels.com/umrah-visa): Short-term (<=30d) vs long-term (31-90d) e-visa fees, documents checklist, Saudi Visa Bio biometrics, and NICOP/diaspora guidance.
+- [Hajj 2027 Packages & Maktab Guide](https://alramlahtravels.com/hajj-2027): Maktab A+, A, B, and C comparison, shifting vs non-shifting stays, and indicative pre-registration.
+- [Makkah Haramain Hotels Guide](https://alramlahtravels.com/hotels/makkah): Clock Tower courtyard (0m), Ibrahim Al Khalil Road, Ajyad walking, and Kudai 24/7 shuttle properties.
 - [Madinah Masjid an-Nabawi Hotels Guide](https://alramlahtravels.com/hotels/madinah): Markaziyah Northern Courtyard, Ladies Gate 25 frontage, and Southern Courtyard hotels.
 - [Sacred Ziyarat Landmarks Overview](https://alramlahtravels.com/ziyarat): Scholar-led historical circuits and private SUV/van/minibus fleet options.
 - [Makkah Ziyarat Sites Guide](https://alramlahtravels.com/ziyarat/makkah): Jabal al-Nour (Cave of Hira), Jabal Thawr, Mina, Muzdalifah, Arafat, Jannat al-Mu'alla, and Masjid al-Jinn.

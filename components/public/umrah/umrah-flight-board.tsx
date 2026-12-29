@@ -4267,6 +4267,8 @@ export function UmrahFlightBoard({
     setHotelSearchInput("")
     setActiveMonthKey(null)
     setCalendarMonth(undefined)
+    setSyncStatus({ requestKey: "", state: "ready" })
+    setServerBoardState(null)
     pushFilterUpdate({
       departureCities: lockedGatewayCode ? [lockedGatewayCode] : [],
       dateWindow: null,
@@ -5047,7 +5049,14 @@ export function UmrahFlightBoard({
                 >
                   <button
                     type="button"
-                    aria-pressed={effectiveMonthKey === null}
+                    aria-pressed={
+                      effectiveMonthKey === null &&
+                      filters.dateWindow === null &&
+                      (filters.departureDateFrom ?? null) ===
+                        (initialFilters.departureDateFrom ?? null) &&
+                      (filters.departureDateTo ?? null) ===
+                        (initialFilters.departureDateTo ?? null)
+                    }
                     onClick={() => {
                       setActiveMonthKey(null)
                       const resetMonthDate = parseIsoCalendarDate(
@@ -5058,10 +5067,17 @@ export function UmrahFlightBoard({
                       if (resetMonthDate) {
                         setCalendarMonth(resetMonthDate)
                       }
-                      if (urlMonthWindow) {
+                      const hasCustomDateRange =
+                        (filters.departureDateFrom ?? null) !==
+                          (initialFilters.departureDateFrom ?? null) ||
+                        (filters.departureDateTo ?? null) !==
+                          (initialFilters.departureDateTo ?? null)
+                      if (filters.dateWindow !== null || hasCustomDateRange) {
                         updateFilters((prev) => ({
                           ...prev,
                           dateWindow: null,
+                          departureDateFrom: initialFilters.departureDateFrom,
+                          departureDateTo: initialFilters.departureDateTo,
                         }))
                       }
                       dateStripRef.current?.scrollTo({
@@ -5071,7 +5087,12 @@ export function UmrahFlightBoard({
                     }}
                     className={cn(
                       "inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 motion-reduce:transition-none",
-                      effectiveMonthKey === null
+                      effectiveMonthKey === null &&
+                        filters.dateWindow === null &&
+                        (filters.departureDateFrom ?? null) ===
+                          (initialFilters.departureDateFrom ?? null) &&
+                        (filters.departureDateTo ?? null) ===
+                          (initialFilters.departureDateTo ?? null)
                         ? "bg-primary text-primary-foreground"
                         : "bg-secondary/70 text-foreground hover:bg-secondary"
                     )}
@@ -5702,6 +5723,66 @@ export function UmrahFlightBoard({
                 </div>
               ))}
             </div>
+          ) : displayedBoard.flights.length === 0 && syncError ? (
+            <Empty className="border bg-card p-7 sm:p-9">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <RotateCcw aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle className="text-xl font-bold tracking-[-0.02em] text-foreground">
+                  Unable to load updated departures right now
+                </EmptyTitle>
+                <EmptyDescription>
+                  We hit a temporary connection issue fetching filtered Umrah
+                  departures. Try again now, or clear your filters to return to
+                  the loaded schedule.
+                </EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent className="max-w-lg">
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <Button
+                    type="button"
+                    onClick={() =>
+                      setSyncStatus({ requestKey: "", state: "ready" })
+                    }
+                    className="min-h-11 bg-primary px-4 text-xs font-semibold text-primary-foreground hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10"
+                  >
+                    <RotateCcw data-icon="inline-start" aria-hidden="true" />
+                    <span>Try Again</span>
+                  </Button>
+                  {activeFilterCount > 0 ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={clearAllFilters}
+                      className="min-h-11 border-border bg-background px-4 text-xs font-semibold text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10"
+                    >
+                      <span>Clear all filters</span>
+                    </Button>
+                  ) : null}
+                  <Button
+                    nativeButton={false}
+                    variant="secondary"
+                    render={
+                      <a
+                        href={waFallbackHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-wa-surface="flight_board_sync_error"
+                        data-wa-city={lockedGatewayCode ?? undefined}
+                      />
+                    }
+                    className="min-h-11 border border-border px-4 text-xs font-semibold text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10"
+                  >
+                    <MessageCircle
+                      data-icon="inline-start"
+                      aria-hidden="true"
+                    />
+                    <span>WhatsApp Desk</span>
+                  </Button>
+                </div>
+              </EmptyContent>
+            </Empty>
           ) : displayedBoard.flights.length === 0 ? (
             <Empty className="border bg-card p-7 sm:p-9">
               <EmptyHeader>

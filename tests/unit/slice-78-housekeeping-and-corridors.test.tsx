@@ -466,12 +466,14 @@ describe("Slice 78 (Spec 0058): Gulf Corridors, Route Guards & Hotel Media Valid
       React.createElement(GroupTicketsExplorer, {
         tickets: [mappedTicket, unmappedTicket],
         agencyWhatsapp: "+923274029701",
+        initialCategory: "all",
       })
     )
 
     expect(html).toContain('href="/group-tickets/peshawar-to-ras-al-khaimah"')
-    expect(html).toContain("All PEW to RKT flights")
-    expect(html).toContain("PEW to ZZZ flights")
+    expect(html).toContain("(PEW)")
+    expect(html).toContain("(RKT)")
+    expect(html).toContain("ZZZ")
     expect(html).not.toContain('href="/group-tickets/peshawar-to-zzz"')
     expect(html).not.toContain("peshawar-to-zzz")
 
@@ -479,8 +481,17 @@ describe("Slice 78 (Spec 0058): Gulf Corridors, Route Guards & Hotel Media Valid
       path.join(WEB_ROOT, "components/public/group-tickets-explorer.tsx"),
       "utf8"
     )
+    const scheduleTableSource = fs.readFileSync(
+      path.join(
+        WEB_ROOT,
+        "components/public/group-tickets/schedule-table.tsx"
+      ),
+      "utf8"
+    )
     expect(explorerSource).toContain("buildValidCorridorRouteSlug(")
     expect(explorerSource).not.toContain("buildCorridorRouteSlug(")
+    expect(scheduleTableSource).toContain("buildValidCorridorRouteSlug(")
+    expect(scheduleTableSource).not.toContain("buildCorridorRouteSlug(")
   })
 
   // covers: AC-6

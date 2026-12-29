@@ -223,6 +223,21 @@ export function buildNextConfig(
       remotePatterns,
       ...(isAuditLocal ? { unoptimized: true } : {}),
     },
+    async headers() {
+      // Mirrors HOMEPAGE_AGENT_LINK_HEADER in lib/seo/ai-catalog.ts without @/ alias imports during config load.
+      return [
+        {
+          source: "/",
+          headers: [
+            {
+              key: "Link",
+              value:
+                '</.well-known/ai-catalog.json>; rel="ai-catalog"; type="application/ai-catalog+json", </.well-known/ard.json>; rel="ard"; type="application/ai-catalog+json", </openapi.json>; rel="service-desc"; type="application/vnd.oai.openapi+json"',
+            },
+          ],
+        },
+      ]
+    },
     async redirects() {
       return [
         {

@@ -163,17 +163,20 @@ describe("Slice 77 (Spec 0057): Public Storefront Post-Critique Polish", () => {
     expect(groupTicketsPageSource).toContain("<details")
     expect(groupTicketsPageSource).toContain("export const revalidate = 1800")
 
-    const ticketsExplorerSource = readWebFile(
-      "components/public/group-tickets-explorer.tsx"
+    const ticketDisplaySource = readWebFile(
+      "lib/domain/group-ticket-display.ts"
     )
-    expect(ticketsExplorerSource).toContain("function formatTicketBaggageLabel")
-    expect(ticketsExplorerSource).toContain("function formatFlightTime")
-    expect(ticketsExplorerSource).toContain("kg checked")
-    expect(ticketsExplorerSource).toContain("kg cabin")
+    const weeklyFareStripSource = readWebFile(
+      "components/public/group-tickets/weekly-fare-strip.tsx"
+    )
+    expect(ticketDisplaySource).toContain("function formatTicketBaggageLabel")
+    expect(ticketDisplaySource).toContain("function formatFlightTime")
+    expect(ticketDisplaySource).toContain("kg checked")
+    expect(ticketDisplaySource).toContain("kg cabin")
 
     const scrollRightMatch =
       /aria-label="Scroll dates right"[\s\S]{0,260}className="([^"]+)"/.exec(
-        ticketsExplorerSource
+        weeklyFareStripSource
       )
     expect(scrollRightMatch).not.toBeNull()
     expect(scrollRightMatch?.[1] ?? "").toContain("shrink-0")

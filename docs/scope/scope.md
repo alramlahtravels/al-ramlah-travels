@@ -113,6 +113,8 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 97  | Spec 0072 · KPT Travels Multan direct originator onboarding, dual TOTP authentication, Ticket Only and Umrah packages, and live SAR hotel and transport rates                               | Slice 93   | done |
 | 98  | Spec 0073 · Linux Cloud Sync VM deployment for automated 24/7 static IP multi vendor syncing                                                                                                | Slice 94   | done    |
 | 99  | Spec 0074 · Travel Network direct MCP (`:8795`) and 8 vendor gross to net commission engine upgrade                                                                                         | Slice 95   | done        |
+| 100 | Spec 0075 · Public `mcp-use` v2 MCP Apps server (`mcp.alramlahtravels.com`) and open agent discovery surface (`ai-catalog.json`, `ard.json`, `agent-card.json`, OpenAPI 3.1, Skill)         | Slice 96   | in-progress |
+| 101 | Spec 0076 · Group Tickets search and results redesign (`/group-tickets` and `/group-tickets/[route]`)                                                                                         | Slice 97   | in-progress |
 
 ## Foundations
 
@@ -1620,9 +1622,45 @@ spec [0074](docs/specs/0074-travelnetwork-direct-mcp-and-multi-vendor-commission
 - [x] Verify it: `/check verify travelnetwork direct mcp and multi vendor commission upgrade`
 - [x] Test it: `/test travelnetwork direct mcp and multi vendor commission upgrade`
 
+## Slice 96: Public MCP Apps server and open agent discovery surface
+
+### 100. Slice 96 · Spec 0075 · Public `mcp-use` v2 MCP Apps server (`mcp.alramlahtravels.com`) and open agent discovery surface · in-progress · Beta
+
+Build an isolated, strictly read only `mcp-use@2.14.0` MCP Apps server in sibling repository `mcp/` (deployed on Vercel `sin1` at `https://mcp.alramlahtravels.com/mcp`) exposing 6 read only tools and 3 `--inline` SEP-1865 ChatGPT and Claude Views styled in the light Haramain palette, backed by 5 CDN cached wholesale stripped public JSON endpoints and a complete zero vaporware open agent discovery bundle (`/.well-known/ai-catalog.json`, `/.well-known/ard.json`, `/.well-known/agent-card.json`, `/mcp/server-card`, `/openapi.json`, `/skills/umrah-planning/SKILL.md`, cleaned `/llms.txt`, `/llms-full.txt`, and homepage RFC 8288 `Link` headers) on `alramlahtravels.com` while keeping `web/app/robots.ts` untouched.
+**Done when:** all 3 new public JSON endpoints and the complete open agent discovery bundle pass `web/` typecheck, ESLint, Vitest (`spec-0075-*` and `gate-b-seo-invariants`), and `cdd:check` with zero wholesale SAR leakage; sibling repo `mcp/` passes `npm run typecheck`, `mcp-use build --inline`, and Vitest tool, View, rate limit, timeout fallback, and telemetry opt out tests locally without deploying to production.
+spec [0075](docs/specs/0075-public-mcp-apps-and-open-agent-discovery.md) · code in `app/api/public/`, `app/.well-known/`, `app/mcp/`, `app/openapi.json/`, `app/skills/`, `app/llms-full.txt/`, `lib/seo/`, `next.config.ts`, `public/llms.txt`, `tests/unit/spec-0075-*.test.ts`, `../mcp/`
+
+- [x] Design it (spec): `/architect public mcp apps server and open agent discovery surface` ([0075](docs/specs/0075-public-mcp-apps-and-open-agent-discovery.md))
+- [x] Build it: `/develop public mcp apps server and open agent discovery surface`
+  - [x] Milestone 1 (`web/` Cached Public JSON Contracts): `lib/seo/public-api-schemas.ts` + `/api/public/group-tickets`, `/api/public/hotels`, and `/api/public/visa-and-hajj` (`AC-1`)
+  - [x] Milestone 2 (`web/` Open Agent Discovery Bundle): `lib/seo/ai-catalog.ts`, `/.well-known/{ai-catalog.json,ard.json,agent-card.json}`, `/mcp/server-card`, `/openapi.json`, `/skills/umrah-planning/SKILL.md`, `/llms-full.txt`, cleaned `public/llms.txt`, and homepage `Link` headers with `robots.ts` untouched (`AC-5`, `AC-6`)
+  - [x] Milestone 3 (`mcp/` Standalone `mcp-use` v2 Server & 6 Read Only Tools): Sibling repo `c:\dev\al-ramlah-travels\mcp\`, Windows safe `run-cli.mjs`, EU telemetry opt out, US PostHog observer, Hono IP rate guard, 8s timeout client, and all 6 tools (`AC-2`, `AC-4`, `AC-7`, `AC-8`)
+  - [x] Milestone 4 (`mcp/` 3 Inline SEP-1865 Views & Vercel Wiring): Light Haramain `umrah-packages`, `group-tickets`, and `haramain-hotels` Views (`--inline`, `view.csp.resourceDomains`), singleton `api/mcp.ts`, `vercel.json`, and `server.json` (`AC-2`, `AC-3`, `AC-4`)
+- [ ] Verify it: `/check verify public mcp apps server and open agent discovery surface`
+- [ ] Test it: `/test public mcp apps server and open agent discovery surface`
+
+## Slice 97: Group Tickets search and results redesign
+
+### 101. Slice 97 · Spec 0076 · Group Tickets search and results redesign · in-progress · Beta
+
+Redesign the public `/group-tickets` hub and `/group-tickets/[route]` corridor pages around an Emirates style guided flight search bar (`One-way | Return | Multi-city`, automatic `From -> To -> Departure -> Return -> Passengers & Cabin` step progression, and `Economy | Premium Economy | Business | First` cabin selection), remove stacked above the fold widget boxes (`Sector` pills, `Popular routes`, `Airlines on this search`, keyword box, and outer `Weekly Fares` card) so Flight Card #1 renders immediately above the fold with a slim borderless date strip and pared down 4 filter rail, keep stacked two row flight cards with inline 3 tab details and Schedule Table toggle, and route `Multi-city`, premium cabin, or non group date searches into an inline 1 step Live GDS Flight Quote card (`createInstantCatalogBookingAction` `kind: "custom_flight_quote"`) with zero database migrations.
+**Done when:** `/group-tickets` and `/group-tickets/[route]` render the Emirates style guided hybrid explorer locked to `DESIGN.md` with Flight Card #1 visible above the fold on desktop, zero wholesale cost leakage, `revalidate = 1800` ISR preserved, `loading.tsx` synced, unit suites and `j27-group-tickets-explorer.spec.ts` (desktop and mobile Axe WCAG 2.2 AA) passing on `.env.audit`, and all local `typecheck`, `lint`, `ui:lint`, `build`, and `cdd:check` gates green.
+spec [0076](docs/specs/0076-group-tickets-search-and-results-redesign/index.md) · code in `lib/seo/public-queries.ts`, `lib/domain/group-ticket-display.ts`, `app/actions/public-booking.ts`, `components/public/group-tickets-explorer.tsx`, `components/public/group-tickets/`, `app/(public)/group-tickets/`, `tests/`
+
+- [x] Design it (spec): `/architect group tickets search and results redesign` ([0076](docs/specs/0076-group-tickets-search-and-results-redesign/index.md))
+- [x] Build it: `/develop group tickets search and results redesign`
+  - [x] Milestone 1 (`Slice 1` DTO, Display Engine & Hybrid Quote Action): Project arrival and baggage columns onto `PublicGroupTicketDto` (`public-group-tickets-v4`), add `lib/domain/group-ticket-display.ts` helpers, and add `kind: "custom_flight_quote"` (`One-way`, `Return`, `Multi-city`, cabin classes) to `createInstantCatalogBookingAction` (`AC-4`, `AC-7`, `AC-8`, `AC-10`)
+  - [x] Milestone 2 (`Slice 2` Emirates Guided Search Bar & Slim Date Strip): Build `components/public/group-tickets/search-bar.tsx` with `One-way | Return | Multi-city`, `From -> To -> Departure -> Return -> Passengers & Cabin` auto advance, delete `popular-corridors-bar.tsx` and `airline-insights-strip.tsx`, and slim `weekly-fare-strip.tsx` into a borderless single row strip (`AC-1`, `AC-2`, `AC-3`, `AC-9`)
+  - [x] Milestone 3 (`Slice 3` Pared Down Filters, Hybrid GDS Quote Card & Two Row Cards): Pare down `filter-rail.tsx` to 4 clean flight filters, build `custom-flight-quote-card.tsx`, and wire inline corridor route links on `flight-card.tsx` alongside `flight-detail-tabs.tsx` and `schedule-table.tsx` (`AC-3`, `AC-5`, `AC-6`, `AC-7`, `AC-8`, `AC-9`)
+  - [x] Milestone 4 (`Slice 4` Orchestrator Wiring & Verification): Wire hybrid search and decluttered layout in `group-tickets-explorer.tsx` and `loading.tsx`, update unit and Playwright Axe E2E tests (`j27-group-tickets-explorer.spec.ts`), and pass all local gates (`AC-1` through `AC-10`)
+- [ ] Verify it: `/check verify group tickets search and results redesign`
+- [ ] Test it: `/test group tickets search and results redesign`
+
 ## Deferred
 
 Out of scope for the current build pass, kept so the plan stays honest.
+
+- **Single leg group ticket arrival time backfill across 8 vendor MCPs**: audit single leg ticket parsers across all 8 vendor MCP adapters so every single leg ticket populates `segmentsJson[].arrivalTime` for 100% arrival and duration display on `/group-tickets` (from spec 0076) · needs a decision · Alpha
 
 - **Online card payment gateway**: collect online credit card or bank checkout payments directly on the website · needs a decision · GA
 - **Passport MRZ text pre fill**: optional OCR pre fill of passport numbers and expiry dates on the pilgrim document checklist (from spec 0029) · needs a decision

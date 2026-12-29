@@ -143,6 +143,13 @@ jobs:
           for i in $(seq 1 30); do
             if curl -fsS --max-time 3 http://127.0.0.1:3010/api/health >/dev/null 2>&1; then
               echo "Healthcheck passed!"
+              SYNC_TOKEN="$(grep '^VENDOR_SYNC_TOKEN=' /opt/alramlah/.env | cut -d= -f2- | tr -d '"' | tr -d "'" || true)"
+              if [ -n "${SYNC_TOKEN}" ]; then
+                curl -fsS --max-time 20 -X POST "http://127.0.0.1:3010/api/admin/vendor-sync/revalidate" \
+                  -H "Authorization: Bearer ${SYNC_TOKEN}" \
+                  -H "Content-Type: application/json" \
+                  -d '{"packagesMutated":true,"ticketsMutated":true,"hotelsMutated":true,"reason":"post_deploy_isr_warm"}' >/dev/null 2>&1 || true
+              fi
               docker image prune -f --filter "until=24h" >/dev/null 2>&1 || true
               exit 0
             fi

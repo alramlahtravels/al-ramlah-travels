@@ -84,23 +84,28 @@ describe("Slice 76 (Spec 0056): Package Feeds, Home Hero & Editorial Spoke Clean
     expect(h1Match).not.toBeNull()
     expect(h1Match?.[1] ?? "").not.toContain("sr-only")
 
-    // Singular/plural Seat vs Seats copy + 3-col mobile sort bar + CWV/INP guards
-    expect(explorerSource).toMatch(
-      /seatsRemaining === 1[\s\S]*?"Seat"[\s\S]*?"Seats"/
+    const flightCardSource = readWebFile(
+      "components/public/group-tickets/flight-card.tsx"
     )
-    expect(explorerSource).toContain("Left")
-    expect(explorerSource).toContain("Open")
+
+    // Singular/plural Seat vs Seats copy + 4-tab sort bar + CWV/INP guards
+    expect(flightCardSource).toMatch(
+      /seats === 1[\s\S]*?"Seat"[\s\S]*?"Seats"/
+    )
+    expect(flightCardSource).toContain("Left")
+    expect(flightCardSource).toContain("Open")
     expect(explorerSource).toContain("const PAGE_BATCH_SIZE = 20")
     expect(explorerSource).toContain("startTransition")
     expect(explorerSource).toContain("useDeferredValue")
     expect(explorerSource).toContain("cardsContainerRef")
 
-    // Sort segmented control uses grid-cols-3 without stacking to grid-cols-1
+    // 4-tab sort segmented control uses grid-cols-2 sm:grid-cols-4 without stacking to grid-cols-1
     const sortBarMatch =
-      /className="([^"]*grid-cols-3[^"]*)"[\s\S]{0,600}lowest_fare/.exec(
+      /className="([^"]*sm:grid-cols-4[^"]*)"[\s\S]{0,700}best_value[\s\S]{0,300}lowest_fare/.exec(
         explorerSource
       )
     expect(sortBarMatch).not.toBeNull()
+    expect(sortBarMatch?.[1] ?? "").toContain("grid-cols-2")
     expect(sortBarMatch?.[1] ?? "").not.toContain("grid-cols-1")
   })
 

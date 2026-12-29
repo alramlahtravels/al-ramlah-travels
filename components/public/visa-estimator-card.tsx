@@ -225,15 +225,15 @@ function TravellerStepper({
         <span className="text-sm font-semibold text-foreground">{label}</span>
         <span className="text-xs text-muted-foreground">{hint}</span>
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
           disabled={value <= min}
           onClick={onDecrement}
           aria-label={decrementLabel}
-          className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-foreground transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none"
+          className="inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-foreground transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none"
         >
-          <Minus className="size-3.5" aria-hidden="true" />
+          <Minus className="size-4" aria-hidden="true" />
         </button>
         <span className="w-8 text-center font-mono text-sm font-bold text-primary tabular-nums">
           {value}
@@ -243,9 +243,9 @@ function TravellerStepper({
           disabled={value >= max}
           onClick={onIncrement}
           aria-label={incrementLabel}
-          className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-foreground transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none"
+          className="inline-flex size-11 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-foreground transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-85 disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none"
         >
-          <Plus className="size-3.5" aria-hidden="true" />
+          <Plus className="size-4" aria-hidden="true" />
         </button>
       </div>
     </div>
@@ -264,28 +264,33 @@ export function VisaEstimatorCard({
   const [arrivalDate, setArrivalDate] = React.useState<string>(() =>
     addDaysIso(todayPktIso, DEFAULT_START_OFFSET_DAYS)
   )
-  const [departureDate, setDepartureDate] = React.useState<string>(() =>
-    departureDateFromDurationDays(
+  const [departureState, setDepartureState] = React.useState<{
+    value: string
+    overrideNonce: number | null
+  }>(() => ({
+    value: departureDateFromDurationDays(
       addDaysIso(todayPktIso, DEFAULT_START_OFFSET_DAYS),
       DEFAULT_STAY_DAYS
-    )
+    ),
+    overrideNonce: null,
+  }))
+  const activeOverrideNonce = selectedTierOverride?.nonce ?? null
+  const departureDate =
+    selectedTierOverride && activeOverrideNonce !== departureState.overrideNonce
+      ? departureDateFromDurationDays(
+          arrivalDate,
+          selectedTierOverride.tier === "short_term" ? 14 : 45
+        )
+      : departureState.value
+  const setDepartureDate = React.useCallback(
+    (nextValue: string) => {
+      setDepartureState({
+        value: nextValue,
+        overrideNonce: activeOverrideNonce,
+      })
+    },
+    [activeOverrideNonce]
   )
-  const [prevOverrideNonce, setPrevOverrideNonce] = React.useState<
-    number | null
-  >(null)
-
-  if (
-    selectedTierOverride &&
-    selectedTierOverride.nonce !== prevOverrideNonce
-  ) {
-    setPrevOverrideNonce(selectedTierOverride.nonce)
-    setDepartureDate(
-      departureDateFromDurationDays(
-        arrivalDate,
-        selectedTierOverride.tier === "short_term" ? 14 : 45
-      )
-    )
-  }
 
   const maxDepartureDate = React.useMemo(
     () => addDaysIso(arrivalDate, MAX_UMRAH_STAY_NIGHTS),
@@ -350,6 +355,8 @@ export function VisaEstimatorCard({
       setDepartureDate(
         departureDateFromDurationDays(nextArrival, priorSpanDays)
       )
+    } else {
+      setDepartureDate(departureDate)
     }
   }
 

@@ -1719,6 +1719,8 @@ export interface PublicGroupTicketBackupOfferDto {
   childPricePkr: number
   infantPricePkr: number
   baggageAllowance: string | null
+  outboundBaggageKg?: number | null
+  returnBaggageKg?: number | null
   mealIncluded: boolean | null
   allowsChildren?: boolean
   allowsInfants?: boolean
@@ -1744,10 +1746,14 @@ export interface PublicGroupTicketDto {
   outboundFlightNumber: string
   outboundDate: string
   outboundTime: string | null
+  outboundArrivesNextDay?: boolean
   returnFlightNumber: string | null
   returnDate: string | null
   returnTime: string | null
+  returnArrivesNextDay?: boolean
   baggageAllowance: string | null
+  outboundBaggageKg?: number | null
+  returnBaggageKg?: number | null
   mealIncluded: boolean | null
   allowsChildren?: boolean
   allowsInfants?: boolean
@@ -1806,10 +1812,14 @@ interface PublicGroupTicketRow {
   outboundFlightNumber: string
   outboundDate: string
   outboundTime: string | null
+  outboundArrivesNextDay?: boolean | null
   returnFlightNumber: string | null
   returnDate: string | null
   returnTime: string | null
+  returnArrivesNextDay?: boolean | null
   baggageAllowance: string | null
+  outboundBaggageKg?: number | null
+  returnBaggageKg?: number | null
   mealIncluded: boolean | null
   allowsChildren?: boolean | null
   allowsInfants?: boolean | null
@@ -1854,10 +1864,14 @@ const PUBLIC_GROUP_TICKET_SELECT = {
   outboundFlightNumber: schema.groupTickets.outboundFlightNumber,
   outboundDate: schema.groupTickets.outboundDate,
   outboundTime: schema.groupTickets.outboundTime,
+  outboundArrivesNextDay: schema.groupTickets.outboundArrivesNextDay,
   returnFlightNumber: schema.groupTickets.returnFlightNumber,
   returnDate: schema.groupTickets.returnDate,
   returnTime: schema.groupTickets.returnTime,
+  returnArrivesNextDay: schema.groupTickets.returnArrivesNextDay,
   baggageAllowance: schema.groupTickets.baggageAllowance,
+  outboundBaggageKg: schema.groupTickets.outboundBaggageKg,
+  returnBaggageKg: schema.groupTickets.returnBaggageKg,
   mealIncluded: schema.groupTickets.mealIncluded,
   allowsChildren: schema.groupTickets.allowsChildren,
   allowsInfants: schema.groupTickets.allowsInfants,
@@ -2139,6 +2153,8 @@ export function deduplicatePublicGroupTickets(
           candidate.status !== primary.status ||
           candidate.mealIncluded !== primary.mealIncluded ||
           candidate.baggageAllowance !== primary.baggageAllowance ||
+          candidate.outboundBaggageKg !== primary.outboundBaggageKg ||
+          candidate.returnBaggageKg !== primary.returnBaggageKg ||
           candidate.allowsChildren !== primary.allowsChildren ||
           candidate.allowsInfants !== primary.allowsInfants
         return hasMoreSeats || differsInPricing || differsInAvailability
@@ -2155,6 +2171,12 @@ export function deduplicatePublicGroupTickets(
         childPricePkr: candidate.childPricePkr,
         infantPricePkr: candidate.infantPricePkr,
         baggageAllowance: candidate.baggageAllowance,
+        ...(candidate.outboundBaggageKg !== undefined
+          ? { outboundBaggageKg: candidate.outboundBaggageKg }
+          : {}),
+        ...(candidate.returnBaggageKg !== undefined
+          ? { returnBaggageKg: candidate.returnBaggageKg }
+          : {}),
         mealIncluded:
           typeof candidate.mealIncluded === "boolean"
             ? candidate.mealIncluded
@@ -2196,12 +2218,24 @@ export function deduplicatePublicGroupTickets(
       ...primary,
       outboundTime:
         primary.outboundTime ?? firstWithOutboundTime?.outboundTime ?? null,
+      outboundArrivesNextDay: primary.outboundTime
+        ? (primary.outboundArrivesNextDay ?? false)
+        : (firstWithOutboundTime?.outboundArrivesNextDay ??
+          primary.outboundArrivesNextDay ??
+          false),
       returnFlightNumber:
         primary.returnFlightNumber ??
         firstWithReturnFlight?.returnFlightNumber ??
         null,
       returnTime: primary.returnTime ?? firstWithReturnTime?.returnTime ?? null,
+      returnArrivesNextDay: primary.returnTime
+        ? (primary.returnArrivesNextDay ?? false)
+        : (firstWithReturnTime?.returnArrivesNextDay ??
+          primary.returnArrivesNextDay ??
+          false),
       baggageAllowance: primary.baggageAllowance,
+      outboundBaggageKg: primary.outboundBaggageKg ?? null,
+      returnBaggageKg: primary.returnBaggageKg ?? null,
       mealIncluded:
         typeof primary.mealIncluded === "boolean" ? primary.mealIncluded : null,
       totalSeats: primary.totalSeats,
@@ -2278,10 +2312,22 @@ function hydratePublicGroupTickets(
       outboundFlightNumber: row.outboundFlightNumber,
       outboundDate: row.outboundDate,
       outboundTime: row.outboundTime,
+      outboundArrivesNextDay: row.outboundArrivesNextDay === true,
       returnFlightNumber: row.returnFlightNumber,
       returnDate: row.returnDate,
       returnTime: row.returnTime,
+      returnArrivesNextDay: row.returnArrivesNextDay === true,
       baggageAllowance: row.baggageAllowance,
+      outboundBaggageKg:
+        typeof row.outboundBaggageKg === "number" &&
+        Number.isFinite(row.outboundBaggageKg)
+          ? row.outboundBaggageKg
+          : null,
+      returnBaggageKg:
+        typeof row.returnBaggageKg === "number" &&
+        Number.isFinite(row.returnBaggageKg)
+          ? row.returnBaggageKg
+          : null,
       mealIncluded:
         typeof row.mealIncluded === "boolean" ? row.mealIncluded : null,
       allowsChildren: row.allowsChildren !== false,
@@ -2358,8 +2404,9 @@ function hydratePublicGroupTickets(
 }
 
 const loadPublicGroupTicketsCached = createPublicCachedLoader(
-  fetchPublicGroupTicketsRaw,
-  ["public-group-tickets-v2"],
+  async (): Promise<PublicGroupTicketDto[]> =>
+    hydratePublicGroupTickets(await fetchPublicGroupTicketsRaw()),
+  ["public-group-tickets-v4"],
   {
     revalidate: 1800,
     tags: [PUBLIC_CACHE_TAGS.tickets],
@@ -2372,8 +2419,11 @@ const loadPublicGroupTicketsCached = createPublicCachedLoader(
 export const getPublicGroupTickets = cache(
   async (): Promise<PublicGroupTicketDto[]> => {
     try {
-      const raw = await loadPublicGroupTicketsCached()
-      return hydratePublicGroupTickets(raw)
+      const tickets = await loadPublicGroupTicketsCached()
+      return tickets.map((t) => ({
+        ...t,
+        updatedAt: toHydratedDate(t.updatedAt),
+      }))
     } catch {
       try {
         const raw = await fetchPublicGroupTicketsRaw()

@@ -208,6 +208,7 @@ export function PublicFooter({
             <div className="flex flex-col items-start gap-2">
               <Link
                 href="/"
+                prefetch={false}
                 className="brand-wordmark inline-flex min-h-11 items-center gap-3 rounded-lg transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold active:opacity-80 motion-reduce:transition-none"
               >
                 <Image
@@ -287,6 +288,7 @@ export function PublicFooter({
               </a>
               <Link
                 href="/"
+                prefetch={false}
                 className="inline-flex min-h-6 items-center gap-2 rounded-sm py-0.5 text-xs font-medium transition-colors hover:text-gold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold active:opacity-80 motion-reduce:transition-none"
               >
                 <Compass
@@ -335,6 +337,7 @@ export function PublicFooter({
                 <li key={item.href}>
                   <Link
                     href={item.href}
+                    prefetch={false}
                     className="group inline-flex min-h-6 items-center gap-1 rounded-sm py-0.5 transition-colors hover:text-gold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold active:opacity-80 motion-reduce:transition-none"
                   >
                     <span>{item.label}</span>
@@ -358,6 +361,7 @@ export function PublicFooter({
                 <li key={item.href}>
                   <Link
                     href={item.href}
+                    prefetch={false}
                     className="group inline-flex min-h-6 items-center gap-1 rounded-sm py-0.5 transition-colors hover:text-gold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold active:opacity-80 motion-reduce:transition-none"
                   >
                     <span>{item.label}</span>
@@ -382,6 +386,7 @@ export function PublicFooter({
                   <li key={item.href}>
                     <Link
                       href={item.href}
+                      prefetch={false}
                       rel={
                         item.href.startsWith("/track") ? "nofollow" : undefined
                       }
@@ -405,6 +410,7 @@ export function PublicFooter({
                   <Link
                     key={item.href}
                     href={item.href}
+                    prefetch={false}
                     className="group inline-flex min-h-6 items-center gap-1 self-start rounded-sm py-0.5 transition-colors hover:text-gold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold active:opacity-80 motion-reduce:transition-none"
                   >
                     <span>{item.label}</span>
@@ -478,6 +484,7 @@ export function PublicFooter({
               <Link
                 key={item.href}
                 href={item.href}
+                prefetch={false}
                 className="inline-flex min-h-6 items-center rounded-sm py-0.5 transition-colors hover:text-gold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold active:opacity-80 motion-reduce:transition-none"
               >
                 {item.label}
