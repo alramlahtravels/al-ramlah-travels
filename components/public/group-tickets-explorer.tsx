@@ -611,14 +611,10 @@ export function GroupTicketsExplorer({
     })
     window.addEventListener("focusin", trigger, { once: true, passive: true })
     window.addEventListener("keydown", trigger, { once: true, passive: true })
-    window.addEventListener("scroll", trigger, { once: true, passive: true })
-    const timer = window.setTimeout(trigger, 4000)
     return () => {
-      window.clearTimeout(timer)
       window.removeEventListener("pointerdown", trigger)
       window.removeEventListener("focusin", trigger)
       window.removeEventListener("keydown", trigger)
-      window.removeEventListener("scroll", trigger)
     }
   }, [deferFullCatalog, ensureFullCatalogLoaded])
   const todayPkt = useMemo(() => getTodayPktIso(), [])
