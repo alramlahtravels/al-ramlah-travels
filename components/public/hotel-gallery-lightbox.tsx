@@ -219,6 +219,7 @@ export function HotelGalleryLightbox({
           alt={`${hotelName} in ${cityLabel}`}
           fill
           preload
+          fetchPriority="high"
           sizes="(max-width: 1024px) 100vw, 480px"
           unoptimized={shouldBypassNextImageOptimization(primaryUrl)}
           className="object-cover"

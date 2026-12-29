@@ -408,6 +408,7 @@ export interface GroupTicketQuickCorridorLink {
 
 export interface GroupTicketsExplorerProps {
   tickets: ReadonlyArray<PublicGroupTicketDto>
+  deferFullCatalog?: boolean
   agencyWhatsapp?: string
   lockedOrigin?: string
   lockedDestination?: string
@@ -553,7 +554,8 @@ function buildInitialMultiCityLegs(
 }
 
 export function GroupTicketsExplorer({
-  tickets,
+  tickets: propTickets,
+  deferFullCatalog = false,
   agencyWhatsapp,
   lockedOrigin,
   lockedDestination,
@@ -563,6 +565,62 @@ export function GroupTicketsExplorer({
   initialTripType,
   initialDate = "",
 }: GroupTicketsExplorerProps): React.ReactElement {
+  const [hydratedCatalog, setHydratedCatalog] =
+    useState<ReadonlyArray<PublicGroupTicketDto> | null>(null)
+  const catalogFetchStartedRef = useRef(false)
+  const tickets = hydratedCatalog ?? propTickets
+
+  const ensureFullCatalogLoaded = useCallback(() => {
+    if (!deferFullCatalog || catalogFetchStartedRef.current) return
+    catalogFetchStartedRef.current = true
+    void fetch("/api/public/group-tickets/feed", {
+      method: "GET",
+      credentials: "same-origin",
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: { tickets?: PublicGroupTicketDto[] } | null) => {
+        if (
+          payload &&
+          Array.isArray(payload.tickets) &&
+          payload.tickets.length > 0
+        ) {
+          React.startTransition(() => {
+            setHydratedCatalog(payload.tickets!)
+          })
+        } else {
+          catalogFetchStartedRef.current = false
+        }
+      })
+      .catch(() => {
+        catalogFetchStartedRef.current = false
+      })
+  }, [deferFullCatalog])
+
+  useEffect(() => {
+    if (!deferFullCatalog || typeof window === "undefined") return
+    if (window.location.search.length > 1) {
+      ensureFullCatalogLoaded()
+      return
+    }
+    const trigger = () => {
+      ensureFullCatalogLoaded()
+    }
+    window.addEventListener("pointerdown", trigger, {
+      once: true,
+      passive: true,
+    })
+    window.addEventListener("focusin", trigger, { once: true, passive: true })
+    window.addEventListener("keydown", trigger, { once: true, passive: true })
+    window.addEventListener("scroll", trigger, { once: true, passive: true })
+    const timer = window.setTimeout(trigger, 4000)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener("pointerdown", trigger)
+      window.removeEventListener("focusin", trigger)
+      window.removeEventListener("keydown", trigger)
+      window.removeEventListener("scroll", trigger)
+    }
+  }, [deferFullCatalog, ensureFullCatalogLoaded])
   const todayPkt = useMemo(() => getTodayPktIso(), [])
   const todayPktDate = useMemo(() => getTodayPktDate(), [])
   const isDesktopCalendar = useIsDesktopCalendar()

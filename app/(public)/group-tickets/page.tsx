@@ -12,6 +12,10 @@ import { GroupTicketsExplorer } from "@/components/public/group-tickets-explorer
 import { PublicPageHeader } from "@/components/public/public-page-header"
 import { formatPkr } from "@/components/public/public-utils"
 import { BRAND_ARABIC_NAME } from "@/lib/constants/brand"
+import {
+  deriveGroupTicketDisplay,
+  sortGroupTickets,
+} from "@/lib/domain/group-ticket-display"
 import { getPopularPublicTicketCorridors } from "@/lib/seo/corridor-queries"
 import {
   buildBreadcrumbJsonLd,
@@ -22,7 +26,72 @@ import { buildPublicMetadata } from "@/lib/seo/metadata"
 import {
   getCachedCompanyInfo,
   getPublicGroupTickets,
+  type PublicGroupTicketDto,
 } from "@/lib/seo/public-queries"
+
+const INITIAL_SSR_TICKET_SEED_LIMIT = 64
+
+function selectInitialSsrGroupTickets(
+  allTickets: ReadonlyArray<PublicGroupTicketDto>
+): PublicGroupTicketDto[] {
+  if (allTickets.length <= INITIAL_SSR_TICKET_SEED_LIMIT) {
+    return [...allTickets]
+  }
+
+  const defaultParty = { adults: 1, children: 0, infants: 0 }
+  const derived = allTickets.map((t) =>
+    deriveGroupTicketDisplay(t, defaultParty)
+  )
+  const bestReturn = sortGroupTickets(
+    derived.filter((d) => d.eligible && d.ticket.isRoundTrip),
+    "best_value"
+  )
+  const bestOneWay = sortGroupTickets(
+    derived.filter((d) => d.eligible && !d.ticket.isRoundTrip),
+    "best_value"
+  )
+
+  const pickedIds = new Set<string>()
+  const picked: PublicGroupTicketDto[] = []
+  const addTicket = (t: PublicGroupTicketDto) => {
+    if (pickedIds.has(t.id)) return
+    pickedIds.add(t.id)
+    picked.push(t)
+  }
+
+  // 1. Always preserve the exact initial 24 best-value Return cards so SSR Page 1 matches 1:1
+  for (const item of bestReturn.slice(0, 24)) {
+    addTicket(item.ticket)
+  }
+  // 2. Include featured blocks (up to 12)
+  for (const t of allTickets) {
+    if (picked.length >= 36) break
+    if (t.isFeatured) addTicket(t)
+  }
+  // 3. Include top 12 best-value One-way blocks
+  for (const item of bestOneWay.slice(0, 12)) {
+    if (picked.length >= 48) break
+    addTicket(item.ticket)
+  }
+  // 4. Ensure every active origin/destination airport pair has a representative for dropdowns
+  const seenRoutes = new Set<string>(
+    picked.map((t) => `${t.originCode}:${t.destinationCode}`)
+  )
+  for (const item of [...bestReturn, ...bestOneWay]) {
+    if (picked.length >= INITIAL_SSR_TICKET_SEED_LIMIT) break
+    const routeKey = `${item.originCode}:${item.destinationCode}`
+    if (!seenRoutes.has(routeKey)) {
+      seenRoutes.add(routeKey)
+      addTicket(item.ticket)
+    }
+  }
+  for (const item of bestReturn) {
+    if (picked.length >= INITIAL_SSR_TICKET_SEED_LIMIT) break
+    addTicket(item.ticket)
+  }
+
+  return picked
+}
 
 export const revalidate = 1800
 
@@ -49,6 +118,8 @@ export default async function GroupTicketsHubPage() {
     ...ticket,
     departureCity: null,
   }))
+  const initialSsrTickets = selectInitialSsrGroupTickets(compactTickets)
+  const deferFullCatalog = compactTickets.length > initialSsrTickets.length
 
   const initialCorridors = popularCorridors.slice(0, 4)
   const extraCorridors = popularCorridors.slice(4)
@@ -95,7 +166,8 @@ export default async function GroupTicketsHubPage() {
         />
 
         <GroupTicketsExplorer
-          tickets={compactTickets}
+          tickets={initialSsrTickets}
+          deferFullCatalog={deferFullCatalog}
           agencyWhatsapp={company.primaryWhatsapp}
         />
 

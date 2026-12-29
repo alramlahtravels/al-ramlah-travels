@@ -714,6 +714,7 @@ export function HotelsCityExplorer({
                             fill
                             sizes="(max-width: 640px) 100vw, 160px"
                             preload={idx === 0}
+                            fetchPriority={idx === 0 ? "high" : undefined}
                             className="object-cover"
                             unoptimized={shouldBypassNextImageOptimization(
                               cardPhotoUrl
