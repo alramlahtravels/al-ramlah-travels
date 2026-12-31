@@ -9,32 +9,23 @@ import { db } from "@/db"
 import {
   agencySettings,
   auditLogs,
-  socialIntegrations,
   suppliers,
   user,
 } from "@/db/schema"
 import { requireSuperAdminPageSession } from "@/lib/auth-guard"
 import { ConnectionsSettingsClient } from "@/components/admin/hubs/connections-settings-client"
-import type { SafeSocialIntegration } from "@/app/actions/social-scheduler"
 import type { AgencySettingsData } from "@/components/admin/catalog/settings-client"
 import type { UserAccountData } from "@/components/admin/catalog/users-client"
 import type { AuditLogRow } from "@/components/admin/settings/audit-logs-client"
-import {
-  projectSafeSocialIntegrationDto,
-  resolveSettingsTab,
-} from "@/components/admin/settings/safe-settings-dto"
+import { resolveSettingsTab } from "@/components/admin/settings/safe-settings-dto"
 import { evaluateSystemConfigHealth } from "@/components/admin/settings/config-health"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import type {
-  SocialIntegrationStatus,
-  SocialProviderId,
-} from "@/lib/social/types"
 
 export const metadata = {
   title: "Settings & Access | Al Ramlah Travels Admin",
   description:
-    "Manage Core 5 Social OAuth integrations, agency branding and banking parameters, 10-subsystem config readiness, and staff RBAC.",
+    "Manage agency branding and banking parameters, 9-subsystem config readiness, audit logs, and staff RBAC.",
 }
 
 const AUDIT_LOGS_PAGE_SIZE = 50
@@ -42,17 +33,8 @@ const AUDIT_LOGS_PAGE_SIZE = 50
 interface AdminSettingsPageProps {
   searchParams: Promise<{
     tab?: string
-    connected?: string
-    error?: string
-    oauth_select?: string
-    selectAccount?: string
-    integrationId?: string
     auditPage?: string
   }>
-}
-
-function getServerNowMs(): number {
-  return Date.now()
 }
 
 function buildAuditPageHref(targetPage: number): string {
@@ -108,38 +90,7 @@ export default async function AdminSettingsPage({
     .where(eq(agencySettings.id, "default"))
     .limit(1)
 
-  // 2. Fetch Connected Social Publishing Integrations & project strict secret-free DTOs (`T-038`)
-  const socialRows = await db
-    .select({
-      id: socialIntegrations.id,
-      provider: socialIntegrations.provider,
-      name: socialIntegrations.name,
-      handle: socialIntegrations.handle,
-      avatarUrl: socialIntegrations.avatarUrl,
-      internalAccountId: socialIntegrations.internalAccountId,
-      status: socialIntegrations.status,
-      isActive: socialIntegrations.isActive,
-      tokenExpiresAt: socialIntegrations.tokenExpiresAt,
-      scopes: socialIntegrations.scopes,
-      metadata: socialIntegrations.metadata,
-      hasAccessToken: sql<boolean>`length(trim(${socialIntegrations.encryptedAccessToken})) > 0`,
-      hasRefreshToken: sql<boolean>`coalesce(length(trim(${socialIntegrations.encryptedRefreshToken})), 0) > 0`,
-      lastSyncedAt: socialIntegrations.lastSyncedAt,
-      createdAt: socialIntegrations.createdAt,
-    })
-    .from(socialIntegrations)
-    .orderBy(desc(socialIntegrations.createdAt))
-
-  const safeSocialIntegrations: SafeSocialIntegration[] = socialRows.map(
-    (row) =>
-      projectSafeSocialIntegrationDto({
-        ...row,
-        provider: row.provider as SocialProviderId,
-        status: (row.status as SocialIntegrationStatus) || "ACTIVE",
-      })
-  )
-
-  // 3. Count Active Non-Manual Vendor MCP Sync Suppliers
+  // 2. Count Active Non-Manual Vendor MCP Sync Suppliers
   const [vendorCountRow] = await db
     .select({
       count: sql<number>`COUNT(*)::int`,
@@ -242,7 +193,7 @@ export default async function AdminSettingsPage({
     }
   }
 
-  // 5. Evaluate 10-Subsystem Config Health (`OD-12`, zero secrets transmitted)
+  // 4. Evaluate 9-Subsystem Config Health (`OD-12`, zero secrets transmitted)
   const syncControlPlane = isSuperAdmin
     ? await loadStudioSyncControlPlaneInternal().catch((err: unknown) => {
         console.error(
@@ -254,7 +205,6 @@ export default async function AdminSettingsPage({
     : null
 
   const configHealth = evaluateSystemConfigHealth(process.env, {
-    activeSocialCount: safeSocialIntegrations.filter((s) => s.isActive).length,
     ibanVerified: settings?.ibanVerified ?? false,
     activeVendorAdaptersCount,
     vendorSyncGlobalEnabled: syncControlPlane?.settings.globalEnabled,
@@ -324,21 +274,12 @@ export default async function AdminSettingsPage({
 
       <ConnectionsSettingsClient
         initialTab={resolvedSearchParams.tab}
-        connectedProvider={resolvedSearchParams.connected}
-        urlError={resolvedSearchParams.error}
-        oauthSelectProvider={
-          resolvedSearchParams.oauth_select ||
-          resolvedSearchParams.selectAccount
-        }
-        pendingIntegrationId={resolvedSearchParams.integrationId}
         agencySettings={safeAgencySettings}
-        socialIntegrations={safeSocialIntegrations}
         configHealth={configHealth}
         staffUsers={staffUsers}
         auditLogs={auditLogRows}
         currentUserId={currentUser.id}
         currentUserRole={currentUserRole}
-        initialNowMs={getServerNowMs()}
       />
 
       {isSuperAdmin &&

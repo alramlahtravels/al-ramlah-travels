@@ -221,8 +221,8 @@ describe("Spec 0029 Integration: Pilgrim Document Upload Portal, Review, Securit
     customerPhone?: string
     customerWhatsapp?: string
     customerEmail?: string | null
-    groupPackageId?: string | null
-    groupDepartureId?: string | null
+    packageOptionId?: string | null
+    flightGroupId?: string | null
     agreedTotalPkr?: number
     depositRequiredPkr?: number
     amountPaidPkr?: number
@@ -287,8 +287,8 @@ describe("Spec 0029 Integration: Pilgrim Document Upload Portal, Review, Securit
             ? `portal-${suffix.toLowerCase()}@example.com`
             : overrides.customerEmail,
         customerCity: "Lahore",
-        groupPackageId: overrides?.groupPackageId ?? null,
-        groupDepartureId: overrides?.groupDepartureId ?? null,
+        packageOptionId: overrides?.packageOptionId ?? null,
+        flightGroupId: overrides?.flightGroupId ?? null,
         agreedTotalPkr: overrides?.agreedTotalPkr ?? 0,
         depositRequiredPkr: overrides?.depositRequiredPkr ?? 0,
         amountPaidPkr: overrides?.amountPaidPkr ?? 0,
@@ -530,18 +530,18 @@ describe("Spec 0029 Integration: Pilgrim Document Upload Portal, Review, Securit
         .where(inArray(schema.applications.id, appIds))
     }
 
-    if (createdGroupDepIds.length > 0) {
-      const depIds = createdGroupDepIds.splice(0, createdGroupDepIds.length)
+    if (createdGroupPkgIds.length > 0) {
+      const optIds = createdGroupPkgIds.splice(0, createdGroupPkgIds.length)
       await db
-        .delete(schema.groupDepartures)
-        .where(inArray(schema.groupDepartures.id, depIds))
+        .delete(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, optIds))
     }
 
-    if (createdGroupPkgIds.length > 0) {
-      const pkgIds = createdGroupPkgIds.splice(0, createdGroupPkgIds.length)
+    if (createdGroupDepIds.length > 0) {
+      const fgIds = createdGroupDepIds.splice(0, createdGroupDepIds.length)
       await db
-        .delete(schema.groupPackages)
-        .where(inArray(schema.groupPackages.id, pkgIds))
+        .delete(schema.umrahFlightGroups)
+        .where(inArray(schema.umrahFlightGroups.id, fgIds))
     }
   })
 

@@ -20,15 +20,21 @@ import * as applicationsActions from "../../app/actions/applications"
 import * as catalogActions from "../../app/actions/catalog"
 import * as cmsActions from "../../app/actions/cms"
 import * as commandLookupActions from "../../app/actions/command-lookup"
+import * as customerQuotesActions from "../../app/actions/customer-quotes"
+import * as customersActions from "../../app/actions/customers"
+import * as fulfillmentPayablesActions from "../../app/actions/fulfillment-payables"
 import * as googleReviewOutreachActions from "../../app/actions/google-review-outreach"
 import * as groupsActions from "../../app/actions/groups"
+import * as liveGdsActions from "../../app/actions/live-gds"
 import * as pilgrimDocumentsActions from "../../app/actions/pilgrim-documents"
 import * as publicBookingActions from "../../app/actions/public-booking"
+import * as publicQuotePortalActions from "../../app/actions/public-quote-portal"
 import * as quotesActions from "../../app/actions/quotes"
-import * as seoSocialSpotlightActions from "../../app/actions/seo-social-spotlight"
-import * as socialSchedulerActions from "../../app/actions/social-scheduler"
+import * as studioDocumentsActions from "../../app/actions/studio-documents"
 import * as studioQueriesActions from "../../app/actions/studio-queries"
 import * as triggerRealtimeActions from "../../app/actions/trigger-realtime"
+import * as v2InventoryActions from "../../app/actions/v2-inventory"
+import * as v2SyncControlActions from "../../app/actions/v2-sync-control"
 import * as vendorSyncActions from "../../app/actions/vendor-sync"
 import { POST as vendorSyncPostHandler } from "../../app/api/admin/vendor-sync/route"
 import {
@@ -60,15 +66,21 @@ const ACTION_MODULES: Record<string, Record<string, unknown>> = {
   "catalog.ts": catalogActions,
   "cms.ts": cmsActions,
   "command-lookup.ts": commandLookupActions,
+  "customer-quotes.ts": customerQuotesActions,
+  "customers.ts": customersActions,
+  "fulfillment-payables.ts": fulfillmentPayablesActions,
   "google-review-outreach.ts": googleReviewOutreachActions,
   "groups.ts": groupsActions,
+  "live-gds.ts": liveGdsActions,
   "pilgrim-documents.ts": pilgrimDocumentsActions,
   "public-booking.ts": publicBookingActions,
+  "public-quote-portal.ts": publicQuotePortalActions,
   "quotes.ts": quotesActions,
-  "seo-social-spotlight.ts": seoSocialSpotlightActions,
-  "social-scheduler.ts": socialSchedulerActions,
+  "studio-documents.ts": studioDocumentsActions,
   "studio-queries.ts": studioQueriesActions,
   "trigger-realtime.ts": triggerRealtimeActions,
+  "v2-inventory.ts": v2InventoryActions,
+  "v2-sync-control.ts": v2SyncControlActions,
   "vendor-sync.ts": vendorSyncActions,
 }
 
@@ -93,6 +105,8 @@ const PUBLIC_PILGRIM_ACTIONS = new Set<string>([
   "pilgrim-documents.ts:savePilgrimTravellerDetailsAction",
   "pilgrim-documents.ts:commitPilgrimDocumentUploadAction",
   "public-booking.ts:createInstantCatalogBookingAction",
+  "public-quote-portal.ts:selectPublicQuoteOptionAction",
+  "public-quote-portal.ts:requestPublicQuoteRevisionAction",
 ])
 
 const PURE_DIAGNOSTIC_EXPORTS = new Set<string>([])
@@ -193,8 +207,8 @@ async function assertActionRejectedByAuth(
     if (
       out &&
       typeof out === "object" &&
-      "success" in out &&
-      (out as { success: unknown }).success === false
+      (("success" in out && (out as { success: unknown }).success === false) ||
+        ("ok" in out && (out as { ok: unknown }).ok === false))
     ) {
       const errField = (out as { error?: unknown }).error
       rejectedReason = typeof errField === "string" ? errField : JSON.stringify(out)
@@ -365,8 +379,6 @@ describe("T-078: Dynamic Server Actions AuthZ Matrix (100% Admin Exports) & API 
       { id: "quotes.ts:voidApplicationPaymentAction", fn: quotesActions.voidApplicationPaymentAction as GenericActionFn },
       { id: "quotes.ts:recordApplicationRefundAction", fn: quotesActions.recordApplicationRefundAction as GenericActionFn },
       { id: "quotes.ts:exportApplicationsCsvAction", fn: quotesActions.exportApplicationsCsvAction as GenericActionFn },
-      { id: "social-scheduler.ts:saveManualSocialIntegrationAction", fn: socialSchedulerActions.saveManualSocialIntegrationAction as GenericActionFn },
-      { id: "social-scheduler.ts:deleteSocialIntegrationAction", fn: socialSchedulerActions.deleteSocialIntegrationAction as GenericActionFn },
       { id: "vendor-sync.ts:importVendorSyncPayloadAction", fn: vendorSyncActions.importVendorSyncPayloadAction as GenericActionFn },
       { id: "vendor-sync.ts:updateSupplierMarkupAndRecalculateAction", fn: vendorSyncActions.updateSupplierMarkupAndRecalculateAction as GenericActionFn },
       { id: "vendor-sync.ts:toggleInventoryActiveAction", fn: vendorSyncActions.toggleInventoryActiveAction as GenericActionFn },
@@ -377,6 +389,25 @@ describe("T-078: Dynamic Server Actions AuthZ Matrix (100% Admin Exports) & API 
       { id: "studio-queries.ts:queryStagedVendorSyncItemsAction", fn: studioQueriesActions.queryStagedVendorSyncItemsAction as GenericActionFn },
       { id: "pilgrim-documents.ts:setTravellerExpiryOverrideAction", fn: pilgrimDocumentsActions.setTravellerExpiryOverrideAction as GenericActionFn },
       { id: "pilgrim-documents.ts:rotateDocumentPortalTokenAction", fn: pilgrimDocumentsActions.rotateDocumentPortalTokenAction as GenericActionFn },
+      { id: "customer-quotes.ts:approveCustomerQuoteDiscountAction", fn: customerQuotesActions.approveCustomerQuoteDiscountAction as GenericActionFn },
+      { id: "customers.ts:mergeCustomersAction", fn: customersActions.mergeCustomersAction as GenericActionFn },
+      { id: "fulfillment-payables.ts:createFulfillmentLineAction", fn: fulfillmentPayablesActions.createFulfillmentLineAction as GenericActionFn },
+      { id: "fulfillment-payables.ts:updateFulfillmentLineAction", fn: fulfillmentPayablesActions.updateFulfillmentLineAction as GenericActionFn },
+      { id: "fulfillment-payables.ts:recordSupplierPaymentAction", fn: fulfillmentPayablesActions.recordSupplierPaymentAction as GenericActionFn },
+      { id: "fulfillment-payables.ts:allocateSupplierPaymentAction", fn: fulfillmentPayablesActions.allocateSupplierPaymentAction as GenericActionFn },
+      { id: "fulfillment-payables.ts:voidSupplierPaymentAction", fn: fulfillmentPayablesActions.voidSupplierPaymentAction as GenericActionFn },
+      { id: "v2-inventory.ts:togglePackageOptionPublishAction", fn: v2InventoryActions.togglePackageOptionPublishAction as GenericActionFn },
+      { id: "v2-inventory.ts:updatePackageOptionFlashDealAction", fn: v2InventoryActions.updatePackageOptionFlashDealAction as GenericActionFn },
+      { id: "v2-inventory.ts:overridePackageOptionPricesAction", fn: v2InventoryActions.overridePackageOptionPricesAction as GenericActionFn },
+      { id: "v2-inventory.ts:updateGroupTicketFlashDealAction", fn: v2InventoryActions.updateGroupTicketFlashDealAction as GenericActionFn },
+      { id: "v2-inventory.ts:upsertHotelRateCardAction", fn: v2InventoryActions.upsertHotelRateCardAction as GenericActionFn },
+      { id: "v2-inventory.ts:upsertVisaRateCardAction", fn: v2InventoryActions.upsertVisaRateCardAction as GenericActionFn },
+      { id: "v2-inventory.ts:upsertTransportRateCardAction", fn: v2InventoryActions.upsertTransportRateCardAction as GenericActionFn },
+      { id: "v2-inventory.ts:setRateCardHygieneStatusAction", fn: v2InventoryActions.setRateCardHygieneStatusAction as GenericActionFn },
+      { id: "v2-sync-control.ts:updateGlobalSyncSettingsAction", fn: v2SyncControlActions.updateGlobalSyncSettingsAction as GenericActionFn },
+      { id: "v2-sync-control.ts:updateSupplierSyncPolicyAction", fn: v2SyncControlActions.updateSupplierSyncPolicyAction as GenericActionFn },
+      { id: "v2-sync-control.ts:clearSupplierCooldownAction", fn: v2SyncControlActions.clearSupplierCooldownAction as GenericActionFn },
+      { id: "v2-sync-control.ts:resolveQuarantinedSyncItemAction", fn: v2SyncControlActions.resolveQuarantinedSyncItemAction as GenericActionFn },
     ]
 
     for (const target of superAdminOnlyTargets) {

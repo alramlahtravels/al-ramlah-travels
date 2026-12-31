@@ -43,7 +43,6 @@ if (process.env.NODE_ENV === "test") {
     "GEMINI_API_KEY",
     "GOOGLE_GENERATIVE_AI_API_KEY",
     "OPENAI_API_KEY",
-    "COMPOSIO_API_KEY",
   ]) {
     process.env[key] = ""
   }
@@ -213,10 +212,6 @@ describe("F-ADMIN T-091: Zod UUID/URL Validation, 23505 Unique Collision Handlin
         distanceMeters: 100,
         distanceLabel: "100m Haram Courtyard",
         accessType: "walking",
-        doublePriceSar: 500,
-        triplePriceSar: 600,
-        quadPriceSar: 700,
-        sharingPriceSar: 200,
         imageUrl: "vbscript:msgbox(1)",
         amenities: [],
         galleryUrls: [],
@@ -333,14 +328,14 @@ describe("F-ADMIN T-091: Zod UUID/URL Validation, 23505 Unique Collision Handlin
   })
 
   it("T-091c: persists sortOrder reordering across Catalog & CMS entities and resolves Settings/Catalog URL tab aliases", async () => {
-    // Settings `?tab=` alias map (`?tab=connections|social|users|staff|health|agency`)
-    assert.equal(resolveSettingsTab("social"), "connections")
-    assert.equal(resolveSettingsTab("connections"), "connections")
+    // Settings `?tab=` alias map (`?tab=agency|users|staff|health|audit-logs`)
+    assert.equal(resolveSettingsTab("social"), "agency")
+    assert.equal(resolveSettingsTab("connections"), "agency")
     assert.equal(resolveSettingsTab("users"), "staff")
     assert.equal(resolveSettingsTab("staff"), "staff")
     assert.equal(resolveSettingsTab("health"), "health")
     assert.equal(resolveSettingsTab("agency"), "agency")
-    assert.equal(resolveSettingsTab("unknown-tab"), "connections")
+    assert.equal(resolveSettingsTab("unknown-tab"), "agency")
 
     // Catalog `?tab=` alias map (messages/inquiries moved to /admin/desk?tab=inquiries per AUD-29;
     // catalog/page.tsx redirects ?tab=messages|inquiries|inbox before rendering CatalogHubClient)

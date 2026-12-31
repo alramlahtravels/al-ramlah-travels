@@ -185,7 +185,28 @@ function DepartureBatchFormBody({
           description: batchCode,
           type: "success",
         })
-        onSuccess(res.data as DepartureBatchData)
+        const saved = res.data
+        onSuccess({
+          id: saved.id,
+          packageId,
+          batchCode: saved.batchCode,
+          departureCityId: saved.departureCityId ?? departureCityId,
+          departureDate: saved.departureDate ?? departureDate,
+          returnDate: saved.returnDate ?? returnDate,
+          totalSeats: saved.totalSeats,
+          bookedSeats: saved.bookedSeats,
+          status: saved.status,
+          sharingPriceOverridePkr: sharingOverride ?? null,
+          quintPriceOverridePkr: quintOverride ?? null,
+          quadPriceOverridePkr: quadOverride ?? null,
+          triplePriceOverridePkr: tripleOverride ?? null,
+          doublePriceOverridePkr: doubleOverride ?? null,
+          outboundFlightNumber: saved.outboundFlightNo ?? null,
+          returnFlightNumber: saved.returnFlightNo ?? null,
+          flightScheduleSummary: flightScheduleSummary || null,
+          routingNote: routingNote || null,
+          baggageAllowance: saved.baggageLabel ?? null,
+        })
         router.refresh()
       } else {
         const maybeError =

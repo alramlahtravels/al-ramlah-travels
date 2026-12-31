@@ -20,7 +20,6 @@ export interface ConfigSubsystemHealth {
     | "vault_and_auth"
     | "r2"
     | "resend"
-    | "social_oauth"
     | "trigger"
     | "ai"
     | "vendor_sync"
@@ -96,7 +95,6 @@ function computeStatus(checks: ConfigCheckItem[]): {
 }
 
 export interface ConfigHealthDbSummary {
-  activeSocialCount?: number
   ibanVerified?: boolean
   activeVendorAdaptersCount?: number
   vendorSyncGlobalEnabled?: boolean
@@ -335,44 +333,6 @@ export function evaluateSystemConfigHealth(
     },
   ]
 
-  const metaOauthReady =
-    hasRealValue(sourceEnv.FACEBOOK_CLIENT_ID) &&
-    hasRealValue(sourceEnv.FACEBOOK_CLIENT_SECRET)
-  const tiktokOauthReady =
-    hasRealValue(sourceEnv.TIKTOK_CLIENT_KEY) &&
-    hasRealValue(sourceEnv.TIKTOK_CLIENT_SECRET)
-  const googleOauthReady =
-    hasRealValue(sourceEnv.GOOGLE_OAUTH_CLIENT_ID) &&
-    hasRealValue(sourceEnv.GOOGLE_OAUTH_CLIENT_SECRET)
-  const composioReady = hasRealValue(sourceEnv.COMPOSIO_API_KEY)
-
-  const socialChecks: ConfigCheckItem[] = [
-    {
-      key: "FACEBOOK_OAUTH",
-      label: "Meta (Instagram & Facebook Pages) OAuth",
-      configured: metaOauthReady || composioReady,
-      requiredInProd: false,
-    },
-    {
-      key: "TIKTOK_OAUTH",
-      label: "TikTok Business OAuth",
-      configured: tiktokOauthReady || composioReady,
-      requiredInProd: false,
-    },
-    {
-      key: "GOOGLE_OAUTH",
-      label: "Google (YouTube & GBP) OAuth",
-      configured: googleOauthReady || composioReady,
-      requiredInProd: false,
-    },
-    {
-      key: "DB_SOCIAL_ACCOUNTS",
-      label: "Active Connected Channels in Database",
-      configured: (dbSummary.activeSocialCount ?? 0) > 0,
-      requiredInProd: false,
-    },
-  ]
-
   const triggerChecks: ConfigCheckItem[] = [
     {
       key: "TRIGGER_SECRET_KEY",
@@ -594,10 +554,6 @@ export function evaluateSystemConfigHealth(
     ...(!indexNowKeyConfigured ? ["INDEXNOW_KEY"] : []),
   ]
 
-  const socialReady =
-    (metaOauthReady || tiktokOauthReady || googleOauthReady || composioReady) &&
-    (dbSummary.activeSocialCount ?? 0) >= 0
-
   const subsystems: ConfigSubsystemHealth[] = [
     {
       id: "database",
@@ -647,29 +603,10 @@ export function evaluateSystemConfigHealth(
         : "RESEND_API_KEY not set (dev outbox fallback active).",
     },
     {
-      id: "social_oauth",
-      title: "Social Publishing OAuth",
-      description:
-        "Core 5 OAuth credentials (Instagram, Facebook, TikTok, YouTube, GBP)",
-      status: socialReady
-        ? "ready"
-        : socialChecks.some((c) => c.configured)
-          ? "partial"
-          : "missing",
-      ready: socialReady,
-      checks: socialChecks,
-      summaryNote:
-        (dbSummary.activeSocialCount ?? 0) > 0
-          ? `${dbSummary.activeSocialCount} social channel(s) connected.`
-          : socialReady
-            ? "OAuth client credentials ready; connect channels in Social tab."
-            : "Configure OAuth client credentials or Composio bridge key.",
-    },
-    {
       id: "trigger",
       title: "Trigger.dev Cloud Jobs",
       description:
-        "Durable background workers for scheduled social publishing & maintenance crons",
+        "Durable background workers for SLA escalation & retention crons",
       ...computeStatus(triggerChecks),
       checks: triggerChecks,
       summaryNote: triggerChecks[0]!.configured
@@ -680,7 +617,7 @@ export function evaluateSystemConfigHealth(
       id: "ai",
       title: "AI Gateway (ZDR)",
       description:
-        "Zero-Data-Retention OpenRouter / Gemini social caption copilot",
+        "Zero-Data-Retention OpenRouter / Gemini AI provider gateway",
       ...computeStatus(aiChecks),
       checks: aiChecks,
       summaryNote: aiChecks[0]!.configured

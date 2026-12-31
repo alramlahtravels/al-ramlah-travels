@@ -50,33 +50,37 @@ describe("Spec 0062 (AC-1): Schema Parity, Additive Migration 0014 & Inventory R
       ])
     )
 
-    const pkgCols = Object.keys(getTableColumns(schema.groupPackages))
-    expect(pkgCols).toEqual(
+    const optCols = Object.keys(getTableColumns(schema.umrahPackageOptions))
+    expect(optCols).toEqual(
       expect.arrayContaining([
         "upstreamSource",
         "priceBasis",
         "visibilityMode",
         "lockRetailPrices",
         "lockCuratedHotels",
-        "makkahOrSimilar",
-        "madinahOrSimilar",
-        "stayLegsJson",
         "hotelMealPlan",
-        "inFlightMealIncluded",
         "roomOccupancyRulesJson",
       ])
     )
 
-    const depCols = Object.keys(getTableColumns(schema.groupDepartures))
-    expect(depCols).toEqual(
+    const stayLegCols = Object.keys(getTableColumns(schema.umrahPackageStayLegs))
+    expect(stayLegCols).toEqual(
+      expect.arrayContaining(["hotelId", "city", "propertyGuarantee", "nights"])
+    )
+
+    const fgCols = Object.keys(getTableColumns(schema.umrahFlightGroups))
+    expect(fgCols).toEqual(
       expect.arrayContaining([
+        "packageMode",
+        "visibilityMode",
+        "inFlightMealIncluded",
         "canonicalFlightKey",
         "arrivalAirportCode",
-        "outboundTime",
-        "outboundArrivalTime",
+        "outboundDepTime",
+        "outboundArrTime",
         "outboundArrivesNextDay",
-        "returnTime",
-        "returnArrivalTime",
+        "returnDepTime",
+        "returnArrTime",
         "returnArrivesNextDay",
         "outboundBaggageKg",
         "returnBaggageKg",

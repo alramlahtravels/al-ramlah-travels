@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { useState } from "react"
+import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { updateSarToPkrRate, updateVisaRate } from "@/app/actions/catalog"
 import { Badge } from "@/components/ui/badge"
@@ -13,6 +14,7 @@ import {
   ArrowLeftRight,
   CheckCircle2,
   Coins,
+  ExternalLink,
   FileCheck,
   Info,
   Loader2,
@@ -38,6 +40,7 @@ export interface VisaRateData {
 interface VisaClientProps {
   initialRates: VisaRateData[]
   initialSarToPkrRate?: number
+  activeRateCardCount?: number
   canManageCatalog?: boolean
 }
 
@@ -87,6 +90,7 @@ function hydrateVisaTiers(incoming: VisaRateData[]): VisaRateData[] {
 export function VisaClient({
   initialRates,
   initialSarToPkrRate = 75,
+  activeRateCardCount = 0,
   canManageCatalog = false,
 }: VisaClientProps) {
   const router = useRouter()
@@ -245,14 +249,33 @@ export function VisaClient({
   return (
     <div className="space-y-6">
       {/* Page Title & Context */}
-      <div>
-        <h2 className="font-display text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
-          Visa Pricing, Forex &amp; Stay Thresholds
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Configure Saudi Ministry electronic Umrah visa fees, SAR-to-PKR master
-          conversion rate, stay duration thresholds, and Masar platform costs.
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h2 className="font-display text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+            Visa Pricing, Forex &amp; Stay Thresholds
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            Configure direct Saudi Ministry electronic Umrah visa fees persisted
+            to V2 <code className="font-mono text-xs text-foreground">visa_rate_cards</code>,
+            SAR-to-PKR master conversion rate, and Masar platform costs.
+          </p>
+        </div>
+        {canManageCatalog && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            nativeButton={false}
+            render={<Link href="/admin/inventory?tab=rates" />}
+            className="shrink-0 cursor-pointer gap-1.5 bg-background"
+          >
+            <span>
+              D-10 Rate Cards
+              {activeRateCardCount > 0 ? ` (${activeRateCardCount})` : ""}
+            </span>
+            <ExternalLink className="size-3.5" aria-hidden="true" />
+          </Button>
+        )}
       </div>
 
       {/* Master SAR to PKR Exchange Rate Editor */}
@@ -487,6 +510,7 @@ export function VisaClient({
                         id="st-without-masar"
                         type="number"
                         min={0}
+                        max={2500}
                         value={shortTerm.withoutMasarPriceSar ?? 470}
                         onChange={(e) => {
                           const v = Number(e.target.value)
@@ -508,6 +532,7 @@ export function VisaClient({
                         id="st-with-masar-10"
                         type="number"
                         min={0}
+                        max={2500}
                         value={shortTerm.withMasar10DaysSar ?? 500}
                         onChange={(e) =>
                           updateField(
@@ -531,6 +556,7 @@ export function VisaClient({
                         id="st-with-masar-15"
                         type="number"
                         min={0}
+                        max={2500}
                         value={shortTerm.withMasar15DaysSar ?? 515}
                         onChange={(e) =>
                           updateField(
@@ -554,6 +580,7 @@ export function VisaClient({
                         id="st-with-masar-21"
                         type="number"
                         min={0}
+                        max={2500}
                         value={shortTerm.withMasar21DaysSar ?? 530}
                         onChange={(e) =>
                           updateField(
@@ -577,6 +604,7 @@ export function VisaClient({
                         id="st-with-masar-28"
                         type="number"
                         min={0}
+                        max={2500}
                         value={shortTerm.withMasar28DaysSar ?? 545}
                         onChange={(e) =>
                           updateField(
@@ -773,6 +801,7 @@ export function VisaClient({
                             id="lt-price-sar"
                             type="number"
                             min={0}
+                            max={2500}
                             value={longTerm.priceSar ?? 750}
                             onChange={(e) =>
                               updateField(

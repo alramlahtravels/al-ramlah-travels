@@ -1212,10 +1212,10 @@ export function formatVendorSyncStatusReport(
   lines.push(`State Dir     : ${report.stateDir}`)
   lines.push("")
   lines.push(
-    "Vendor   | Cooldown                        | Hashed (Pkg/Tkt/Htl) | Last Summary"
+    "Vendor        | Cooldown                        | Hashed (Pkg/Tkt/Htl) | Last Summary"
   )
   lines.push(
-    "---------+---------------------------------+----------------------+-------------------------"
+    "--------------+---------------------------------+----------------------+-------------------------"
   )
   for (const key of RUNNER_VENDOR_KEYS) {
     const v = report.vendors[key]
@@ -1224,7 +1224,7 @@ export function formatVendorSyncStatusReport(
       : "CLOSED"
     const counts = `${v.hashedCounts.packages}/${v.hashedCounts.tickets}/${v.hashedCounts.hotels}`
     lines.push(
-      `${key.padEnd(8)} | ${cd.slice(0, 31).padEnd(31)} | ${counts.padEnd(20)} | ${v.lastSummaryAtIso ?? "never"}`
+      `${key.padEnd(13)} | ${cd.slice(0, 31).padEnd(31)} | ${counts.padEnd(20)} | ${v.lastSummaryAtIso ?? "never"}`
     )
   }
   lines.push("")
@@ -4235,7 +4235,13 @@ async function runSingleVendorCycle(params: {
     }
   }
 
-  if (vendor === "rahimia") {
+  if (
+    vendor === "rahimia" ||
+    vendor === "alhaider" ||
+    vendor === "alsaboor" ||
+    vendor === "mct" ||
+    vendor === "amaarshoaib"
+  ) {
     let summaryPackages: AlRamlahVendorSyncPackageV2[] = []
     let summaryTickets: AlRamlahVendorSyncTicketV2[] = []
     let summaryCatalog: AlRamlahVendorSyncCalculatorCatalogV2 | undefined
@@ -4247,16 +4253,36 @@ async function runSingleVendorCycle(params: {
     let summaryExportedAtIso = nowIso
     const summaryWarnings: string[] = []
     let summaryCanaryDrifted = false
-    const rahimiaEnvelopeMeta = createEmptyEnvelopeV2_1Meta()
+    const summaryEnvelopeMeta = createEmptyEnvelopeV2_1Meta()
 
     try {
-      const p1 = await transport.fetchRahimiaSummary(todayPkt, mcpCallOpts)
+      const summaryFetcher =
+        vendor === "rahimia"
+          ? transport.fetchRahimiaSummary
+          : vendor === "alhaider"
+            ? transport.fetchAlhaiderSummary
+            : vendor === "alsaboor"
+              ? transport.fetchAlsaboorSummary
+              : vendor === "mct"
+                ? transport.fetchMctSummary
+                : transport.fetchAmaarshoaibSummary
+      if (!summaryFetcher) {
+        return {
+          deepCache,
+          outcome: {
+            vendor,
+            status: "skipped_empty",
+            reason: `Transport does not implement summary fetcher for ${vendor}`,
+          },
+        }
+      }
+      const p1 = await summaryFetcher(todayPkt, mcpCallOpts)
       summaryPackages = p1.packages ?? []
       summaryTickets = p1.tickets ?? []
       summaryCatalog = p1.calculatorCatalog
       summaryPortalMeta = p1.portalMeta
       summarySchemaVersion = p1.schemaVersion ?? "al-ramlah-vendor-sync/v2"
-      absorbEnvelopeV2_1Meta(rahimiaEnvelopeMeta, p1)
+      absorbEnvelopeV2_1Meta(summaryEnvelopeMeta, p1)
       explicitEmptyPackageScope =
         p1.reconciliation?.explicitEmptyPackageScope === true
       explicitEmptyTicketScope =
@@ -4331,7 +4357,7 @@ async function runSingleVendorCycle(params: {
         schemaVersion: summarySchemaVersion,
         exportedAtIso: summaryExportedAtIso,
         portalMeta: summaryPortalMeta,
-        ...toIngestEnvelopeFields(rahimiaEnvelopeMeta),
+        ...toIngestEnvelopeFields(summaryEnvelopeMeta),
         packages: summaryPackages,
         tickets: summaryTickets,
         calculatorCatalog: summaryCatalog,
@@ -5174,7 +5200,11 @@ export async function executeVendorSyncCommand(
             !transport.fetchSkypassSummary) ||
           (candidate === "kpt" &&
             !transport.fetchKptSummary &&
-            !transport.fetchKptCatalogRates))
+            !transport.fetchKptCatalogRates) ||
+          (candidate === "alhaider" && !transport.fetchAlhaiderSummary) ||
+          (candidate === "alsaboor" && !transport.fetchAlsaboorSummary) ||
+          (candidate === "mct" && !transport.fetchMctSummary) ||
+          (candidate === "amaarshoaib" && !transport.fetchAmaarshoaibSummary))
       if (disabledByConfig || disabledByLiveConfig) {
         const disableSource = disabledByConfig
           ? "config.disabledVendors"

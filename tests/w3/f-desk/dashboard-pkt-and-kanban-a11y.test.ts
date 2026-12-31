@@ -26,7 +26,6 @@ if (process.env.NODE_ENV === "test") {
     "GEMINI_API_KEY",
     "GOOGLE_GENERATIVE_AI_API_KEY",
     "OPENAI_API_KEY",
-    "COMPOSIO_API_KEY",
   ]) {
     process.env[key] = ""
   }
@@ -36,7 +35,6 @@ assertAuditSafeEnvironment()
 describe("F-DESK T-086 (OD-08): Asia/Karachi PKT Analytics, Zero-Seat Occupancy Guard, Smart Insights & Kanban WCAG", () => {
   const tag = crypto.randomBytes(4).toString("hex")
   const createdAppIds: string[] = []
-  const createdSocialIds: string[] = []
 
   after(async () => {
     if (createdAppIds.length > 0) {
@@ -46,11 +44,6 @@ describe("F-DESK T-086 (OD-08): Asia/Karachi PKT Analytics, Zero-Seat Occupancy 
       await db
         .delete(schema.applications)
         .where(inArray(schema.applications.id, createdAppIds))
-    }
-    if (createdSocialIds.length > 0) {
-      await db
-        .delete(schema.socialIntegrations)
-        .where(inArray(schema.socialIntegrations.id, createdSocialIds))
     }
     await closeDatabasePool()
   })
@@ -126,20 +119,12 @@ describe("F-DESK T-086 (OD-08): Asia/Karachi PKT Analytics, Zero-Seat Occupancy 
     assert.equal(computeSafeOccupancyPercent(5, 0), 0)
     assert.equal(computeSafeOccupancyPercent(15, 20), 75)
 
-    // 3. SmartInsightsBanner helper wires custom `slaOverdueHours`, `sarToPkrRate`, OAuth expiry & minimum sample size >= 3
+    // 3. SmartInsightsBanner helper wires custom `slaOverdueHours`, `sarToPkrRate` & minimum sample size >= 3
     const insights = buildExecutiveSmartInsights({
       overdueSlaCount: 2,
       slaOverdueHours: 12,
       sarToPkrRate: 78.5,
       now: new Date("2026-12-01T12:00:00Z"),
-      expiringSocialIntegrations: [
-        {
-          provider: "instagram",
-          name: "Al Ramlah Official",
-          status: "ACTIVE",
-          tokenExpiresAt: new Date("2026-12-03T12:00:00Z"), // expires in 2 days (<7d)
-        },
-      ],
       topHotel: {
         name: "Single Sample Hotel",
         count: 1, // < 3 sample threshold -> must NOT fire noisy top-hotel insight
@@ -153,10 +138,6 @@ describe("F-DESK T-086 (OD-08): Asia/Karachi PKT Analytics, Zero-Seat Occupancy 
     assert.ok(
       insights.some((i) => i.title.includes("Overdue 12h SLA")),
       "Custom slaOverdueHours from agencySettings must appear in SLA warning"
-    )
-    assert.ok(
-      insights.some((i) => i.title.includes("Social OAuth Token")),
-      "Expiring social OAuth token must trigger proactive warning insight"
     )
     assert.equal(
       insights.some((i) => i.title.includes("Single Sample Hotel")),

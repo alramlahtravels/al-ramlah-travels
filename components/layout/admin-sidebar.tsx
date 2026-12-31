@@ -5,16 +5,21 @@ import Link from "next/link"
 import Image from "next/image"
 import { usePathname, useRouter } from "next/navigation"
 import {
+  Activity,
   Boxes,
   ChevronsUpDown,
   ExternalLink,
+  FileSpreadsheet,
+  Image as ImageIcon,
   Inbox,
+  Layers,
   LayoutDashboard,
   LogOut,
+  Plane,
   Settings,
-  Share2,
   ShieldCheck,
-  Sparkles,
+  Users,
+  Wallet,
 } from "lucide-react"
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
@@ -76,26 +81,53 @@ const NAV_GROUPS: NavGroup[] = [
     groupLabel: "Daily Operational Hubs",
     items: [
       {
-        title: "Packages & Vendor Sync",
-        href: "/admin/studio",
-        icon: Sparkles,
-      },
-      {
-        title: "Social Scheduler",
-        href: "/admin/campaigns",
-        icon: Share2,
-      },
-      {
         title: "Bookings & Inquiries",
         href: "/admin/desk",
         icon: Inbox,
         badgeClass: "border border-gold/40 bg-gold/20 text-sidebar-foreground",
+      },
+      {
+        title: "Customers CRM",
+        href: "/admin/desk/customers",
+        icon: Users,
+      },
+      {
+        title: "Quote Builder",
+        href: "/admin/desk/quotes",
+        icon: FileSpreadsheet,
+      },
+      {
+        title: "Live GDS Desk",
+        href: "/admin/desk/live-gds",
+        icon: Plane,
+      },
+      {
+        title: "Supplier Payables",
+        href: "/admin/desk/payables",
+        icon: Wallet,
+        role: "super_admin",
       },
     ],
   },
   {
     groupLabel: "Inventory & Administration",
     items: [
+      {
+        title: "Inventory & Rates",
+        href: "/admin/inventory",
+        icon: Layers,
+      },
+      {
+        title: "Poster & PDF Studio",
+        href: "/admin/inventory/studio",
+        icon: ImageIcon,
+      },
+      {
+        title: "Sync Control Plane",
+        href: "/admin/sync",
+        icon: Activity,
+        role: "super_admin",
+      },
       {
         title: "Catalog & Suppliers",
         href: "/admin/catalog",
@@ -353,28 +385,39 @@ export function AdminSidebar({
                       if (item.href === "/admin") {
                         return pathname === "/admin"
                       }
-                      if (item.href === "/admin/studio") {
-                        return (
-                          pathname.startsWith("/admin/studio") ||
-                          pathname.startsWith("/admin/groups")
-                        )
-                      }
-                      if (item.href === "/admin/campaigns") {
-                        return pathname.startsWith("/admin/campaigns")
-                      }
                       if (item.href === "/admin/desk") {
+                        const isDeskSubWorkspace =
+                          pathname.startsWith("/admin/desk/customers") ||
+                          pathname.startsWith("/admin/desk/quotes") ||
+                          pathname.startsWith("/admin/desk/live-gds") ||
+                          pathname.startsWith("/admin/desk/payables")
                         return (
-                          pathname.startsWith("/admin/desk") ||
+                          (pathname.startsWith("/admin/desk") &&
+                            !isDeskSubWorkspace) ||
                           pathname.startsWith("/admin/applications") ||
                           pathname.startsWith("/admin/messages")
                         )
+                      }
+                      if (item.href === "/admin/inventory") {
+                        return (
+                          pathname === "/admin/inventory" ||
+                          (pathname.startsWith("/admin/inventory/") &&
+                            !pathname.startsWith("/admin/inventory/studio")) ||
+                          pathname.startsWith("/admin/groups") ||
+                          pathname.startsWith("/admin/visa") ||
+                          pathname.startsWith("/admin/transport")
+                        )
+                      }
+                      if (item.href === "/admin/inventory/studio") {
+                        return pathname.startsWith("/admin/inventory/studio")
+                      }
+                      if (item.href === "/admin/sync") {
+                        return pathname.startsWith("/admin/sync")
                       }
                       if (item.href === "/admin/catalog") {
                         return (
                           pathname.startsWith("/admin/catalog") ||
                           pathname.startsWith("/admin/hotels") ||
-                          pathname.startsWith("/admin/visa") ||
-                          pathname.startsWith("/admin/transport") ||
                           pathname.startsWith("/admin/ziyarat") ||
                           pathname.startsWith("/admin/flights") ||
                           pathname.startsWith("/admin/content")

@@ -29,14 +29,14 @@ describe("F-PUB T-018: Atomic Custom Umrah Persistence, Fail-Closed Visa Rates, 
     await closeDatabasePool()
   })
 
-  it("fails closed when active visa_rates row is missing (never persists PKR 0 Visa-Only quotes)", async () => {
+  it("never persists PKR 0 Visa-Only quotes when visa_rate_cards is empty (resolves V2 canonical fallback PKR 42,500/pax)", async () => {
     const arrival = addDaysToDateString(getTodayPktIso(), 18)
     const departure = addDaysToDateString(arrival, 12)
 
-    // Simulate missing visa_rates inside a rolled-back transaction so shared DB seed stays untouched
+    // Simulate missing visa_rate_cards inside a rolled-back transaction so shared DB seed stays untouched
     await assert.rejects(async () => {
       await withTransaction(async (tx) => {
-        await tx.delete(schema.visaRates)
+        await tx.delete(schema.visaRateCards)
 
         const result = await submitCustomApplication(
           {
@@ -60,11 +60,11 @@ describe("F-PUB T-018: Atomic Custom Umrah Persistence, Fail-Closed Visa Rates, 
           tx
         )
 
-        assert.equal(result.success, false)
-        assert.match(result.error ?? "", /Umrah visa tariff.*unavailable/i)
-        assert.equal(result.calculatedVisaTotalPkr, undefined)
+        // V2 `loadSynthesizedVisaRates` never returns PKR 0; falls back cleanly to canonical 42,500 PKR/pax
+        assert.equal(result.success, true, result.error)
+        assert.equal(result.calculatedVisaTotalPkr, 85000)
 
-        // Force rollback so visa_rates seed rows remain intact
+        // Force rollback so visa_rate_cards seed rows remain intact
         throw new Error("INTENTIONAL_ROLLBACK_SENTINEL")
       })
     }, /INTENTIONAL_ROLLBACK_SENTINEL/)
@@ -78,16 +78,47 @@ describe("F-PUB T-018: Atomic Custom Umrah Persistence, Fail-Closed Visa Rates, 
       .limit(1)
     assert.ok(makkahHotel, "Expected at least one seeded Makkah hotel")
 
+    const [directSupplier] = await db
+      .select({ id: schema.suppliers.id })
+      .from(schema.suppliers)
+      .where(eq(schema.suppliers.slug, "direct_adhoc"))
+      .limit(1)
+    const [fallbackSupplier] = directSupplier
+      ? [directSupplier]
+      : await db.select({ id: schema.suppliers.id }).from(schema.suppliers).limit(1)
+    assert.ok(fallbackSupplier, "Expected at least one seeded supplier")
+
     const arrival = addDaysToDateString(getTodayPktIso(), 25)
     const departure = addDaysToDateString(arrival, 9) // 10 inclusive days -> Masar <=10d bracket
 
     await assert.rejects(async () => {
       await withTransaction(async (tx) => {
         await tx.update(schema.agencySettings).set({ sarToPkrRate: 80.0 })
-        await tx.update(schema.visaRates).set({
-          withMasar10DaysSar: 600,
-          pricePkr: 55000,
-        })
+        await tx.delete(schema.visaRateCards)
+        await tx.insert(schema.visaRateCards).values([
+          {
+            supplierId: fallbackSupplier.id,
+            vendorRateRef: "test:visa:short_term_30d",
+            visaBundleType: "visa_only",
+            durationBand: "short_term_30d",
+            currency: "SAR",
+            adultPayable: 470,
+            retailStandalonePkr: 55000,
+            dateScope: "unbounded_base",
+            hygieneStatus: "active",
+          },
+          {
+            supplierId: fallbackSupplier.id,
+            vendorRateRef: "test:visa:masar_10d",
+            visaBundleType: "visa_only",
+            durationBand: "masar_10d",
+            currency: "SAR",
+            adultPayable: 600,
+            retailStandalonePkr: 55000,
+            dateScope: "unbounded_base",
+            hygieneStatus: "active",
+          },
+        ])
 
         const res = await submitCustomApplication(
           {

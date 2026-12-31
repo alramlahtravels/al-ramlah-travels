@@ -151,7 +151,7 @@ describe("Slice 70 (Spec 0050): Ephemeral Flight Canonical Consolidation & Al Ra
     ).toBe(false)
 
     const resolution = buildCanonicalPackageIndexResolution({
-      todayPkt: "2026-12-12",
+      todayPktIso: "2026-12-12",
       packages: [
         {
           id: "curated-1",

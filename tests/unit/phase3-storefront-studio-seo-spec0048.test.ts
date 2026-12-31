@@ -435,6 +435,338 @@ vi.mock("@/lib/domain/vendor-sync", async () => {
 vi.mock("@/db", async () => {
   const mockedSchema =
     await vi.importActual<typeof import("@/db/schema")>("@/db/schema")
+  const { expandVendorPayloadHotelOptions } = await vi.importActual<
+    typeof import("@/lib/domain/vendor-sync-compact")
+  >("@/lib/domain/vendor-sync-compact")
+  const { computeVendorRetailPricePkr } = await vi.importActual<
+    typeof import("@/lib/domain/vendor-sync")
+  >("@/lib/domain/vendor-sync")
+
+  function mapV2Tier(tier: string): string {
+    if (tier === "vip_5star") return "5_star"
+    if (tier === "gold") return "4_star"
+    if (tier === "silver" || tier === "bronze") return "3_star"
+    return "economy"
+  }
+
+  function buildV2RowsFromMockState() {
+    const fgs: Array<Record<string, unknown>> = []
+    const opts: Array<Record<string, unknown>> = []
+    const legs: Array<Record<string, unknown>> = []
+    const depByPkgId = new Map<string, MockDepartureRow>()
+    for (const d of mockState.departures) {
+      if (!depByPkgId.has(d.packageId)) depByPkgId.set(d.packageId, d)
+    }
+
+    const toStarFromLabel = (
+      hotelName: string,
+      explicitStars: number | null | undefined
+    ): number | null => {
+      if (typeof explicitStars === "number" && explicitStars > 0) {
+        return explicitStars
+      }
+      const lower = hotelName.toLowerCase()
+      const hit = mockState.hotels.find(
+        (h) =>
+          h.name.toLowerCase() === lower ||
+          h.name.toLowerCase().includes(lower) ||
+          lower.includes(h.canonicalKey.replace(/-/g, " "))
+      )
+      return hit?.starRating ?? null
+    }
+
+    const matchHotelId = (
+      explicitId: string | null,
+      city: "makkah" | "madinah",
+      hotelName: string
+    ): string | null => {
+      if (!explicitId) return null
+      const rel = mockState.hotels.find(
+        (h) => h.id === explicitId && h.city === city
+      )
+      if (!rel) return null
+      const a = rel.name.toLowerCase().trim()
+      const b = hotelName.toLowerCase().trim()
+      return a === b || b.includes(a) || a.includes(b) ? rel.id : null
+    }
+
+    for (const p of mockState.packages) {
+      const dep = depByPkgId.get(p.id) ?? null
+      const fgId = dep?.id ?? p.id
+      const sup = mockState.suppliers.find((s) => s.id === p.supplierId)
+      const airline = mockState.airlines.find((a) => a.id === p.airlineId)
+      const mode = sup?.umrahMarkupMode ?? p.markupMode ?? "fixed_pkr"
+      const mVal = sup?.umrahMarkupValue ?? p.markupValue ?? 0
+      const retailOf = (net: number | null | undefined, fallback: number) =>
+        typeof net === "number" && net > 0
+          ? computeVendorRetailPricePkr(net, mode, mVal)
+          : fallback > 0
+            ? fallback
+            : null
+
+      fgs.push({
+        id: fgId,
+        batchCode: dep?.batchCode ?? `ART-${p.id.slice(0, 6)}`,
+        supplierId: p.supplierId ?? "00000000-0000-4000-8000-000000000099",
+        vendorExternalRef: p.vendorExternalRef ?? `fg:${p.id}`,
+        upstreamSource: null,
+        canonicalFlightKey: null,
+        packageMode: p.packageMode,
+        departureCityId: dep?.departureCityId ?? null,
+        arrivalAirportCode: "JED",
+        airlineId: p.airlineId,
+        airlineNameSnapshot: airline?.name ?? "Saudia",
+        departureDate: dep?.departureDate ?? null,
+        returnDate: dep?.returnDate ?? null,
+        durationDays: p.durationDays,
+        outboundFlightNo: dep?.outboundFlightNumber ?? "SV-701",
+        outboundDepTime: "08:30",
+        outboundArrTime: "12:15",
+        outboundArrivesNextDay: false,
+        returnFlightNo: dep?.returnFlightNumber ?? "SV-702",
+        returnDepTime: "15:00",
+        returnArrTime: "21:30",
+        returnArrivesNextDay: false,
+        isDirect: true,
+        stopsCount: 0,
+        viaAirportCode: null,
+        segmentsJson: null,
+        outboundBaggageKg: 46,
+        returnBaggageKg: 46,
+        handCarryKg: 7,
+        baggageLabel: dep?.baggageAllowance ?? "46 Kg",
+        inFlightMealIncluded: true,
+        totalSeats: dep?.totalSeats ?? 40,
+        bookedSeats: dep?.bookedSeats ?? 0,
+        localUnconfirmedHolds: 0,
+        seatsPlus: false,
+        status: dep?.status ?? "open",
+        visibilityMode: "live",
+        archivedAt: null,
+      })
+
+      const syncRow = mockState.syncRows.find(
+        (r) => r.publishedPackageId === p.id
+      )
+      const expanded = syncRow
+        ? expandVendorPayloadHotelOptions(syncRow.payloadJson)
+        : []
+
+      if (expanded.length > 0) {
+        expanded.forEach((exp, idx) => {
+          const optId =
+            idx === 0
+              ? p.id
+              : `${p.id.slice(0, 24)}${p.id.slice(-4)}0000${String(idx + 1).padStart(4, "0")}`
+          const mName = exp.makkahHotel?.name ?? "Makkah Hotel"
+          const mdName = exp.madinahHotel?.name ?? null
+          const mStars = toStarFromLabel(mName, exp.makkahHotel?.stars)
+          const mdStars = mdName
+            ? toStarFromLabel(mdName, exp.madinahHotel?.stars)
+            : null
+          const sharing = retailOf(exp.trueNetPkr?.sharing, p.sharingPricePkr)
+          const quint = retailOf(exp.trueNetPkr?.quint, p.quintPricePkr)
+          const quad = retailOf(exp.trueNetPkr?.quad, p.quadPricePkr)
+          const triple = retailOf(exp.trueNetPkr?.triple, p.triplePricePkr)
+          const dbl = retailOf(exp.trueNetPkr?.double, p.doublePricePkr)
+          const lead =
+            [sharing, quint, quad, triple, dbl].find(
+              (v): v is number => typeof v === "number" && v > 0
+            ) ?? null
+          const optTier =
+            mStars === 5
+              ? "5_star"
+              : mStars === 4
+                ? "4_star"
+                : mStars === 3
+                  ? "3_star"
+                  : mapV2Tier(p.tier)
+          opts.push({
+            id: optId,
+            flightGroupId: fgId,
+            slug: p.slug,
+            optionCode: `OPT-${(optId.replace(/-/g, "").slice(-8)).toUpperCase()}`,
+            title: exp.title || p.title,
+            tier: optTier,
+            supplierId: p.supplierId ?? "00000000-0000-4000-8000-000000000099",
+            vendorExternalRef: exp.optionRef,
+            rawOptionRef: exp.optionRef,
+            upstreamSource: null,
+            priceBasis: "b2b_net",
+            comTypeFlag: null,
+            commissionDeductionPkr: 0,
+            totalMakkahNights: exp.makkahNights || p.makkahNights,
+            totalMadinahNights: exp.madinahNights || p.madinahNights,
+            hotelMealPlan: "room_only",
+            includesVisa: p.includesVisa,
+            includesTransport: p.includesTransport,
+            includesZiyarat: p.includesZiyarat,
+            giftedInclusions: p.giftedInclusions ?? [],
+            roomOccupancyRulesJson: null,
+            isLeadOption: idx === 0,
+            isFeatured: p.isFeatured,
+            isPublished: p.isActive,
+            visibilityMode: "live",
+            seoIndexable: true,
+            sharingPkr: sharing,
+            quintPkr: quint,
+            quadPkr: quad,
+            triplePkr: triple,
+            doublePkr: dbl,
+            cwbPkr:
+              exp.trueNetPkr?.childWithoutBed !== null &&
+              exp.trueNetPkr?.childWithoutBed !== undefined
+                ? retailOf(
+                    exp.trueNetPkr.childWithoutBed,
+                    p.childWithoutBedPricePkr
+                  )
+                : p.childWithoutBedPricePkr || null,
+            infantPkr:
+              exp.trueNetPkr?.infant !== null &&
+              exp.trueNetPkr?.infant !== undefined
+                ? exp.trueNetPkr.infant
+                : p.infantPricePkr || null,
+            leadPricePkr: lead,
+            netSharingPkr: exp.trueNetPkr?.sharing ?? null,
+            netQuintPkr: exp.trueNetPkr?.quint ?? null,
+            netQuadPkr: exp.trueNetPkr?.quad ?? null,
+            netTriplePkr: exp.trueNetPkr?.triple ?? null,
+            netDoublePkr: exp.trueNetPkr?.double ?? null,
+            netCwbPkr: exp.trueNetPkr?.childWithoutBed ?? null,
+            netInfantPkr: exp.trueNetPkr?.infant ?? null,
+            customMarkupMode: p.markupMode,
+            customMarkupValue: p.markupValue,
+            lockRetailPrices: p.hasCustomMarkup,
+            lockCuratedHotels: p.isCuratedInStudio,
+            lastSyncedAt: p.lastSyncedAt,
+            archivedAt: null,
+          })
+          legs.push({
+            packageOptionId: optId,
+            legOrder: 1,
+            city: "makkah",
+            hotelId: matchHotelId(p.makkahHotelId, "makkah", mName),
+            hotelNameSnapshot: mName,
+            starsSnapshot: mStars,
+            distanceMetersSnapshot: exp.makkahHotel?.distanceMeters ?? null,
+            isShuttle: Boolean(exp.makkahHotel?.isShuttle),
+            propertyGuarantee:
+              mName.toLowerCase().includes("or similar") ||
+              Boolean(exp.makkahHotel?.orSimilar)
+                ? "or_similar_pool"
+                : "exact",
+            nights: exp.makkahNights || p.makkahNights,
+          })
+          if (mdName) {
+            legs.push({
+              packageOptionId: optId,
+              legOrder: 2,
+              city: "madinah",
+              hotelId: matchHotelId(p.madinahHotelId, "madinah", mdName),
+              hotelNameSnapshot: mdName,
+              starsSnapshot: mdStars,
+              distanceMetersSnapshot: exp.madinahHotel?.distanceMeters ?? null,
+              isShuttle: Boolean(exp.madinahHotel?.isShuttle),
+              propertyGuarantee:
+                mdName.toLowerCase().includes("or similar") ||
+                Boolean(exp.madinahHotel?.orSimilar)
+                  ? "or_similar_pool"
+                  : "exact",
+              nights: exp.madinahNights || p.madinahNights,
+            })
+          }
+        })
+      } else {
+        const lead =
+          [
+            p.sharingPricePkr,
+            p.quintPricePkr,
+            p.quadPricePkr,
+            p.triplePricePkr,
+            p.doublePricePkr,
+          ].find((v) => v > 0) ?? null
+        opts.push({
+          id: p.id,
+          flightGroupId: fgId,
+          slug: p.slug,
+          optionCode: `OPT-${p.id.replace(/-/g, "").slice(-8).toUpperCase()}`,
+          title: p.title,
+          tier: mapV2Tier(p.tier),
+          supplierId: p.supplierId ?? "00000000-0000-4000-8000-000000000099",
+          vendorExternalRef: p.vendorExternalRef ?? `opt:${p.id}`,
+          rawOptionRef: p.vendorExternalRef ?? `opt:${p.id}`,
+          upstreamSource: null,
+          priceBasis: "b2b_net",
+          comTypeFlag: null,
+          commissionDeductionPkr: 0,
+          totalMakkahNights: p.makkahNights,
+          totalMadinahNights: p.madinahNights,
+          hotelMealPlan: "room_only",
+          includesVisa: p.includesVisa,
+          includesTransport: p.includesTransport,
+          includesZiyarat: p.includesZiyarat,
+          giftedInclusions: p.giftedInclusions ?? [],
+          roomOccupancyRulesJson: null,
+          isLeadOption: true,
+          isFeatured: p.isFeatured,
+          isPublished: p.isActive,
+          visibilityMode: "live",
+          seoIndexable: true,
+          sharingPkr: p.sharingPricePkr || null,
+          quintPkr: p.quintPricePkr || null,
+          quadPkr: p.quadPricePkr || null,
+          triplePkr: p.triplePricePkr || null,
+          doublePkr: p.doublePricePkr || null,
+          cwbPkr: p.childWithoutBedPricePkr || null,
+          infantPkr: p.infantPricePkr || null,
+          leadPricePkr: lead,
+          netSharingPkr: p.netSharingPkr,
+          netQuintPkr: p.netQuintPkr,
+          netQuadPkr: p.netQuadPkr,
+          netTriplePkr: p.netTriplePkr,
+          netDoublePkr: p.netDoublePkr,
+          netCwbPkr: p.netChildWithoutBedPkr,
+          netInfantPkr: p.netInfantPkr,
+          customMarkupMode: p.markupMode,
+          customMarkupValue: p.markupValue,
+          lockRetailPrices: p.hasCustomMarkup,
+          lockCuratedHotels: p.isCuratedInStudio,
+          lastSyncedAt: p.lastSyncedAt,
+          archivedAt: null,
+        })
+        if (p.makkahHotelNameSnapshot) {
+          legs.push({
+            packageOptionId: p.id,
+            legOrder: 1,
+            city: "makkah",
+            hotelId: p.makkahHotelId,
+            hotelNameSnapshot: p.makkahHotelNameSnapshot,
+            starsSnapshot: p.makkahStars,
+            distanceMetersSnapshot: p.makkahDistanceMeters,
+            isShuttle: p.makkahIsShuttle,
+            propertyGuarantee: "exact",
+            nights: p.makkahNights,
+          })
+        }
+        if (p.madinahHotelNameSnapshot) {
+          legs.push({
+            packageOptionId: p.id,
+            legOrder: 2,
+            city: "madinah",
+            hotelId: p.madinahHotelId,
+            hotelNameSnapshot: p.madinahHotelNameSnapshot,
+            starsSnapshot: p.madinahStars,
+            distanceMetersSnapshot: p.madinahDistanceMeters,
+            isShuttle: p.madinahIsShuttle,
+            propertyGuarantee: "exact",
+            nights: p.madinahNights,
+          })
+        }
+      }
+    }
+
+    return { fgs, opts, legs }
+  }
 
   function resolveTableRows(
     table: unknown,
@@ -444,6 +776,94 @@ vi.mock("@/db", async () => {
     selectShape?: Record<string, unknown>
   ): unknown[] {
     const { sqlText, params, strings } = inspectWhereParams(whereExpr)
+
+    if (table === mockedSchema.umrahFlightGroups) {
+      const { fgs } = buildV2RowsFromMockState()
+      let rows = [...fgs]
+      if (sqlText.includes('"status" !=')) {
+        rows = rows.filter((f) => f.status !== "closed")
+      }
+      if (sqlText.includes('"umrah_flight_groups"."id" in') && strings.length > 0) {
+        const idSet = new Set(strings)
+        rows = rows.filter((f) => idSet.has(String(f.id)))
+      } else if (sqlText.includes('"umrah_flight_groups"."id" =') && strings.length > 0) {
+        rows = rows.filter((f) => f.id === strings[0])
+      }
+      return limitCount !== null ? rows.slice(0, limitCount) : rows
+    }
+
+    if (table === mockedSchema.umrahPackageOptions) {
+      const { fgs, opts } = buildV2RowsFromMockState()
+      let rows = [...opts]
+      if (sqlText.includes('"is_published" = true')) {
+        rows = rows.filter((o) => o.isPublished === true)
+      } else if (sqlText.includes('"is_published" = false')) {
+        rows = rows.filter((o) => o.isPublished === false)
+      }
+      const idOrSlugSet = new Set(strings.map((s) => s.toLowerCase()))
+      if (
+        (sqlText.includes('"umrah_package_options"."id" =') ||
+          sqlText.includes('"umrah_package_options"."id" in') ||
+          sqlText.includes('"umrah_package_options"."slug" =') ||
+          sqlText.includes('"umrah_package_options"."flight_group_id" in') ||
+          sqlText.includes('"umrah_package_options"."flight_group_id" =')) &&
+        idOrSlugSet.size > 0
+      ) {
+        const matched = rows.filter(
+          (o) =>
+            idOrSlugSet.has(String(o.id).toLowerCase()) ||
+            idOrSlugSet.has(String(o.slug).toLowerCase()) ||
+            idOrSlugSet.has(String(o.flightGroupId).toLowerCase())
+        )
+        rows = matched
+      }
+      if (isCountQuery) {
+        if (selectShape && "totalPackages" in selectShape) {
+          return [
+            {
+              totalPackages: opts.length,
+              activeCount: opts.filter((o) => o.isPublished === true).length,
+            },
+          ]
+        }
+        return [{ count: rows.length }]
+      }
+      if (selectShape && "opt" in selectShape && "fg" in selectShape) {
+        const joined = rows.map((opt) => {
+          const fg =
+            fgs.find((f) => f.id === opt.flightGroupId) ?? fgs[0] ?? null
+          const airline = mockState.airlines.find((a) => a.id === fg?.airlineId)
+          const depCity = mockState.cities.find(
+            (c) => c.id === fg?.departureCityId
+          )
+          const supplier = mockState.suppliers.find(
+            (s) => s.id === opt.supplierId
+          )
+          return {
+            opt,
+            fg,
+            airline: airline ?? null,
+            departureCity: depCity ?? null,
+            supplier: supplier ?? null,
+          }
+        })
+        return limitCount !== null ? joined.slice(0, limitCount) : joined
+      }
+      return limitCount !== null ? rows.slice(0, limitCount) : rows
+    }
+
+    if (table === mockedSchema.umrahPackageStayLegs) {
+      const { legs } = buildV2RowsFromMockState()
+      let rows = [...legs]
+      if (
+        sqlText.includes('"umrah_package_stay_legs"."package_option_id" in') &&
+        strings.length > 0
+      ) {
+        const idSet = new Set(strings)
+        rows = rows.filter((l) => idSet.has(String(l.packageOptionId)))
+      }
+      return limitCount !== null ? rows.slice(0, limitCount) : rows
+    }
 
     if (table === mockedSchema.groupPackages) {
       let rows = [...mockState.packages]

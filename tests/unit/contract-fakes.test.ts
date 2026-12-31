@@ -1,10 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest"
 import {
-  facebookProvider,
-  gmbProvider,
-  instagramProvider,
-} from "@/lib/social/providers"
-import {
   createPresignedUploadUrl,
   createSignedMediaProxyUrl,
   deleteR2Objects,
@@ -13,12 +8,10 @@ import {
 } from "@/lib/storage/r2"
 import { startAiOpenRouterFake } from "../fakes/ai-openrouter.fake"
 import { createR2S3Fake } from "../fakes/r2-s3.fake"
-import { createSocialCore5Fake } from "../fakes/social-core5.fake"
 
 describe("Hermetic Local Contract Fakes Verification (T-039)", () => {
   const originalFetch = globalThis.fetch
   const savedEnv = {
-    GBP_API_APPROVED: process.env.GBP_API_APPROVED,
     R2_ACCOUNT_ID: process.env.R2_ACCOUNT_ID,
     R2_ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID,
     R2_SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY,
@@ -114,64 +107,5 @@ describe("Hermetic Local Contract Fakes Verification (T-039)", () => {
     } finally {
       await aiFake.close()
     }
-  })
-
-  it("3. social-core5.fake.ts enforces IG container polling, FB Page vs User token, and GBP v1 (404 on v4)", async () => {
-    const core5 = createSocialCore5Fake({ igPollsBeforeFinished: 2 })
-    globalThis.fetch = core5.fetchHandler
-    process.env.GBP_API_APPROVED = "true"
-
-    // Instagram Reel polls IN_PROGRESS -> FINISHED before /media_publish
-    const igPublished = await instagramProvider.publishPost({
-      account: {
-        internalAccountId: "ig_biz_lahore",
-        accessToken: "ig_page_tok_123",
-      },
-      post: {
-        id: "post_ig_1",
-        caption: "Haramain VIP Reel #AlRamlahTravels",
-        postFormat: "REEL",
-        media: [{ url: "https://pub-audit.r2.dev/reel.mp4", type: "video" }],
-      },
-      idempotencyKey: "idem_ig_1",
-    })
-    expect(igPublished.externalPostId).toMatch(/^ig_media_/)
-
-    // Facebook rejects User token if accidentally used instead of Page token
-    await expect(
-      facebookProvider.publishPost({
-        account: {
-          internalAccountId: "page_lahore_hq",
-          accessToken: "fb_user_tok_wrong",
-        },
-        post: {
-          id: "post_fb_bad",
-          caption: "Test",
-          postFormat: "FEED",
-          media: [],
-        },
-        idempotencyKey: "idem_fb_bad",
-      })
-    ).rejects.toThrow(/Page Access Token/i)
-
-    // GBP v1 localPosts succeeds, while sunset v4 returns 404
-    const gbpRes = await gmbProvider.publishPost({
-      account: {
-        internalAccountId: "accounts/7701/locations/loc_askari10",
-        accessToken: "ya29.gbp_live_token",
-      },
-      post: {
-        id: "post_gbp_1",
-        caption: "Visit our Askari 10, Lahore Cantt office for Umrah packages.",
-        media: [{ url: "https://pub-audit.r2.dev/poster.jpg", type: "image" }],
-      },
-      idempotencyKey: "idem_gbp_1",
-    })
-    expect(gbpRes.externalPostId).toContain("locations/loc_askari10/localPosts/")
-
-    const v4Res = await fetch(
-      "https://mybusiness.googleapis.com/v4/accounts/7701/locations/loc_askari10/localPosts"
-    )
-    expect(v4Res.status).toBe(404)
   })
 })

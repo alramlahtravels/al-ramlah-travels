@@ -1265,23 +1265,36 @@ describe("Al Ramlah Travels — Domain Logic & Validation Contracts", () => {
         id: "hotel-makkah-1",
         name: "Nada Al Deafah",
         city: "makkah" as const,
-        sharingPriceSar: 120,
-        roomPriceSar: 300,
-        quadPriceSar: 280,
-        triplePriceSar: 320,
-        doublePriceSar: 380,
       },
       {
         id: "hotel-madinah-1",
         name: "Markaz Al Eiman",
         city: "madinah" as const,
+      },
+    ]
+
+    const mockHotelTariffHints = {
+      "hotel-makkah-1": {
+        sharingPriceSar: 120,
+        roomPriceSar: 300,
+        quadPriceSar: 280,
+        triplePriceSar: 320,
+        doublePriceSar: 380,
+        breakfastPriceSarPerPax: 0,
+        halfBoardPriceSarPerPax: 0,
+        fullBoardPriceSarPerPax: 0,
+      },
+      "hotel-madinah-1": {
         sharingPriceSar: 100,
         roomPriceSar: 250,
         quadPriceSar: 240,
         triplePriceSar: 270,
         doublePriceSar: 320,
+        breakfastPriceSarPerPax: 0,
+        halfBoardPriceSarPerPax: 0,
+        fullBoardPriceSarPerPax: 0,
       },
-    ]
+    }
 
     const mockVehicles = [
       {
@@ -1393,11 +1406,12 @@ describe("Al Ramlah Travels — Domain Logic & Validation Contracts", () => {
       }
 
       const catalog = {
-        visaRates: mockVisaRates,
+        visaRateCards: mockVisaRates,
         hotels: mockHotels,
+        hotelTariffHints: mockHotelTariffHints,
         vehicles: mockVehicles,
         transportSectors: mockSectors,
-        transportRates: mockTransportRates,
+        transportRateCards: mockTransportRates,
       }
 
       const hints = calculateApplicationRateHints(application, catalog, 75)
@@ -1449,7 +1463,7 @@ describe("Al Ramlah Travels — Domain Logic & Validation Contracts", () => {
       }
 
       const catalog = {
-        transportRates: mockTransportRates,
+        transportRateCards: mockTransportRates,
         vehicles: mockVehicles,
         transportSectors: mockSectors,
       }

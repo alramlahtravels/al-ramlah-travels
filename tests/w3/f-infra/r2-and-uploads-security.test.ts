@@ -275,7 +275,7 @@ describe("F-INFRA T-014: R2 Production Fail-Closed, Hardened Uploads & Private P
         body: JSON.stringify({
           filename: "reel.mp4",
           contentType: "video/mp4",
-          folder: "social-media",
+          folder: "posters",
           sizeBytes: 12_000_000,
         }),
       })
@@ -290,7 +290,7 @@ describe("F-INFRA T-014: R2 Production Fail-Closed, Hardened Uploads & Private P
         body: JSON.stringify({
           filename: "reel.mp4",
           contentType: "video/mp4",
-          folder: "social-media",
+          folder: "posters",
         }),
       })
     )
@@ -304,7 +304,7 @@ describe("F-INFRA T-014: R2 Production Fail-Closed, Hardened Uploads & Private P
         body: JSON.stringify({
           filename: "huge.mp4",
           contentType: "video/mp4",
-          folder: "social-media",
+          folder: "posters",
           sizeBytes: 300 * 1024 * 1024,
         }),
       })
@@ -328,7 +328,7 @@ describe("F-INFRA T-014: R2 Production Fail-Closed, Hardened Uploads & Private P
             body: JSON.stringify({
               filename: "umrah-reel.mp4",
               contentType: "video/mp4",
-              folder: "social-media",
+              folder: "posters",
               sizeBytes: 15_728_640,
             }),
           })
@@ -351,7 +351,7 @@ describe("F-INFRA T-014: R2 Production Fail-Closed, Hardened Uploads & Private P
             body: JSON.stringify({
               filename: "haramain-story.mov",
               contentType: "video/quicktime",
-              folder: "social-media",
+              folder: "posters",
               sizeBytes: 8_388_608,
             }),
           })

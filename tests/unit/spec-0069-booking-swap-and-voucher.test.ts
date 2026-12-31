@@ -1,6 +1,7 @@
 // covers: AC-1, AC-2, AC-3, AC-4, AC-5, AC-6, AC-7
 import "../setup/hermetic-env"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import * as schema from "@/db/schema"
 import {
   multiHotelOptionSchema,
   parseInquirySnapshotJsonb,
@@ -376,92 +377,84 @@ describe("Spec 0069: FLOW-03, FLOW-09, FLOW-10, FLOW-15, FLOW-21 — Snapshot In
     } as unknown as Parameters<typeof captureGroupPackageSnapshotTx>[0]
 
     const bundle = await captureGroupPackageSnapshotTx(mockTx, {
-      packageRow: {
+      optionRow: {
         id: pkgId,
+        flightGroupId: "77777777-7777-4777-8777-777777777777",
+        optionCode: "OPT-MED-01",
         title: "21 Days Madinah First Umrah",
-        packageMode: "with_flight",
-        durationDays: 21,
-        makkahNights: 10,
-        madinahNights: 10,
-        makkahHotelId: null,
-        madinahHotelId: null,
-        makkahHotelNameSnapshot: "Swissotel Makkah",
-        makkahStars: 5,
-        makkahDistanceMeters: 150,
-        makkahIsShuttle: false,
-        makkahOrSimilar: true,
-        madinahHotelNameSnapshot: "Pullman Zamzam Madinah",
-        madinahStars: 5,
-        madinahDistanceMeters: 200,
-        madinahIsShuttle: false,
-        madinahOrSimilar: false,
-        stayLegsJson: [
-          {
-            leg: 1,
-            city: "madinah",
-            name: "Pullman Zamzam Madinah",
-            nights: 5,
-            stars: 5,
-            distanceMeters: 200,
-            isShuttle: false,
-            orSimilar: false,
-          },
-          {
-            leg: 2,
-            city: "makkah",
-            name: "Swissotel Makkah",
-            nights: 10,
-            stars: 5,
-            distanceMeters: 150,
-            isShuttle: false,
-            orSimilar: true,
-          },
-          {
-            leg: 3,
-            city: "madinah",
-            name: "Pullman Zamzam Madinah",
-            nights: 5,
-            stars: 5,
-            distanceMeters: 200,
-            isShuttle: false,
-            orSimilar: false,
-          },
-        ],
         hotelMealPlan: "breakfast",
-        inFlightMealIncluded: null,
         roomOccupancyRulesJson: null,
         includesVisa: true,
         includesTransport: true,
         includesZiyarat: false,
         giftedInclusions: [],
         supplierId: supId,
-        airlineId: null,
         vendorExternalRef: "UPSKY-ACTIVE",
+        rawOptionRef: null,
         upstreamSource: "upsky_b2b",
         priceBasis: "commission_gross",
-        multiHotelOptions: [],
       },
-      departureRow: {
+      flightGroupRow: {
         id: "77777777-7777-4777-8777-777777777777",
+        supplierId: supId,
         batchCode: "ART-MED-01",
+        packageMode: "with_flight",
+        durationDays: 21,
+        airlineId: null,
+        airlineNameSnapshot: null,
         departureCityId: "88888888-8888-4888-8888-888888888888",
         arrivalAirportCode: "MED",
         departureDate: "2027-04-01",
         returnDate: "2027-04-21",
         totalSeats: 20,
         bookedSeats: 2,
-        outboundFlightNumber: "SV-739",
-        outboundTime: "05:00",
-        returnFlightNumber: "SV-740",
-        returnTime: "16:00",
-        baggageAllowance: "30 KG",
+        outboundFlightNo: "SV-739",
+        outboundDepTime: "05:00",
+        returnFlightNo: "SV-740",
+        returnDepTime: "16:00",
+        baggageLabel: "30 KG",
+        inFlightMealIncluded: null,
         canonicalFlightKey: "LHE:MED:2027-04-01:2027-04-21:SV:SV739:SV740:0:DIRECT",
         vendorExternalRef: "UPSKY-ACTIVE",
         isDirect: true,
         stopsCount: 0,
         viaAirportCode: null,
-        segmentsJson: null,
       },
+      stayLegs: [
+        {
+          legOrder: 1,
+          city: "madinah",
+          hotelId: null,
+          hotelNameSnapshot: "Pullman Zamzam Madinah",
+          nights: 5,
+          starsSnapshot: 5,
+          distanceMetersSnapshot: 200,
+          isShuttle: false,
+          propertyGuarantee: "exact",
+        },
+        {
+          legOrder: 2,
+          city: "makkah",
+          hotelId: null,
+          hotelNameSnapshot: "Swissotel Makkah",
+          nights: 10,
+          starsSnapshot: 5,
+          distanceMetersSnapshot: 150,
+          isShuttle: false,
+          propertyGuarantee: "or_similar",
+        },
+        {
+          legOrder: 3,
+          city: "madinah",
+          hotelId: null,
+          hotelNameSnapshot: "Pullman Zamzam Madinah",
+          nights: 5,
+          starsSnapshot: 5,
+          distanceMetersSnapshot: 200,
+          isShuttle: false,
+          propertyGuarantee: "exact",
+        },
+      ],
       supplierId: supId,
       roomType: "quad",
       pax: { adults: 2, childrenWithBed: 0, childrenWithoutBed: 0, infants: 0 },
@@ -536,40 +529,53 @@ describe("Spec 0069: FLOW-03, FLOW-09, FLOW-10, FLOW-15, FLOW-21 — Snapshot In
     } as unknown as Parameters<typeof captureGroupPackageSnapshotTx>[0]
 
     const bundle = await captureGroupPackageSnapshotTx(mockTx, {
-      packageRow: {
+      optionRow: {
         id: "99999999-9999-4999-8999-999999999999",
+        flightGroupId: "99999999-9999-4999-8999-999999999990",
+        optionCode: "OPT-LAND-01",
         title: "14 Nights Land-Only Haramain Package",
-        packageMode: "land_only",
-        durationDays: 15,
-        makkahNights: 7,
-        madinahNights: 7,
-        makkahHotelId: null,
-        madinahHotelId: null,
-        makkahHotelNameSnapshot: "Voco Makkah",
-        makkahStars: 5,
-        makkahDistanceMeters: 1200,
-        makkahIsShuttle: true,
-        makkahOrSimilar: false,
-        madinahHotelNameSnapshot: "Anwar Al Madinah",
-        madinahStars: 5,
-        madinahDistanceMeters: 100,
-        madinahIsShuttle: false,
-        madinahOrSimilar: false,
-        stayLegsJson: [],
         hotelMealPlan: "room_only",
-        inFlightMealIncluded: null,
         roomOccupancyRulesJson: null,
         includesVisa: true,
         includesTransport: true,
         includesZiyarat: true,
         giftedInclusions: [],
         supplierId: null,
-        airlineId: null,
         vendorExternalRef: null,
+        rawOptionRef: null,
         upstreamSource: null,
-        multiHotelOptions: [],
+        priceBasis: "b2b_net",
       },
-      departureRow: null,
+      flightGroupRow: {
+        id: "99999999-9999-4999-8999-999999999990",
+        packageMode: "land_only",
+        durationDays: 15,
+        inFlightMealIncluded: null,
+      },
+      stayLegs: [
+        {
+          legOrder: 1,
+          city: "makkah",
+          hotelId: null,
+          hotelNameSnapshot: "Voco Makkah",
+          nights: 7,
+          starsSnapshot: 5,
+          distanceMetersSnapshot: 1200,
+          isShuttle: true,
+          propertyGuarantee: "exact",
+        },
+        {
+          legOrder: 2,
+          city: "madinah",
+          hotelId: null,
+          hotelNameSnapshot: "Anwar Al Madinah",
+          nights: 7,
+          starsSnapshot: 5,
+          distanceMetersSnapshot: 100,
+          isShuttle: false,
+          propertyGuarantee: "exact",
+        },
+      ],
       landOnly: {
         preferredArrivalDate: "2027-05-10",
         calculatedDepartureDate: "2027-05-24",
@@ -744,49 +750,52 @@ describe("Spec 0069: FLOW-07 — Drift Evaluator 3 Blind Spots & Adult-Only Tick
                 selectedHotelOptionCode: buildMatrixOptionCode(pkgId, "opt-0"),
                 supplierId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
                 supplierNetCostPkr: 465_000,
-                groupPackageId: pkgId,
-                groupDepartureId: "dep-1",
+                packageOptionId: pkgId,
+                flightGroupId: "dep-1",
                 groupTicketId: null,
                 inquirySnapshotJson: snap,
               },
             ]
           }
           if (step === 2) {
-            // group_departures row
+            // umrah_flight_groups row
             return [
               {
                 id: "dep-1",
-                packageId: pkgId,
                 status: "open",
                 totalSeats: 20,
                 bookedSeats: 2,
                 departureDate: "2027-06-01",
                 returnDate: "2027-06-15",
-                outboundFlightNumber: "SV-739",
-                returnFlightNumber: "SV-740",
+                outboundFlightNo: "SV-739",
+                returnFlightNo: "SV-740",
                 canonicalFlightKey:
                   "LHE:JED:2027-06-01:2027-06-15:SV:SV739:SV740:0:DIRECT",
                 vendorExternalRef: "SAER-100",
+                archivedAt: null,
                 lastSyncedAt: new Date("2027-01-01T12:00:00Z"),
               },
             ]
           }
           if (step === 3) {
-            // group_packages row (lead has different netQuadPkr: 240k, netInfantPkr: 0)
+            // umrah_package_options row (netSharingPkr: 200k, netInfantPkr: 0 offline)
             return [
               {
                 id: pkgId,
-                isActive: true,
+                flightGroupId: "dep-1",
+                isPublished: true,
+                archivedAt: null,
                 supplierId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
                 vendorExternalRef: "SAER-100",
-                netSharingPkr: 0,
+                rawOptionRef: "opt-0",
+                optionCode: buildMatrixOptionCode(pkgId, "opt-0"),
+                netSharingPkr: 200_000,
                 netQuintPkr: null,
-                netQuadPkr: 240_000,
+                netQuadPkr: 210_000,
                 netTriplePkr: null,
                 netDoublePkr: null,
-                netChildWithoutBedPkr: null,
+                netCwbPkr: null,
                 netInfantPkr: 0,
-                multiHotelOptions: [],
                 lastSyncedAt: new Date("2027-01-01T12:00:00Z"),
               },
             ]
@@ -796,7 +805,8 @@ describe("Spec 0069: FLOW-07 — Drift Evaluator 3 Blind Spots & Adult-Only Tick
               {
                 vendorExternalRef: "SAER-100",
                 status: "published",
-                publishedPackageId: pkgId,
+                publishedOptionId: pkgId,
+                publishedFlightGroupId: "dep-1",
                 lastSyncedAt: new Date("2027-01-01T12:00:00Z"),
                 payloadJson: {
                   hotelOptions: [
@@ -1447,8 +1457,8 @@ describe("Spec 0069: Admin Desk Actions — Active-PNR Cancel Guard, Early Unloc
                 exit_airport: "JED",
                 flight_route_type: "direct",
                 customer_price_notes: "Old flight booking",
-                group_package_id: oldPkgId,
-                group_departure_id: oldDepId,
+                package_option_id: oldPkgId,
+                flight_group_id: oldDepId,
                 group_ticket_id: null,
                 selected_room_type: "double",
                 selected_hotel_option_code: null,
@@ -1463,121 +1473,150 @@ describe("Spec 0069: Admin Desk Actions — Active-PNR Cancel Guard, Early Unloc
             ],
           }
         }
-        // Lock oldDepId
+        // Lock oldDepId in umrah_flight_groups
         return {
           rows: [
             {
               id: oldDepId,
-              package_id: oldPkgId,
               departure_date: "2027-08-01",
               total_seats: 20,
               booked_seats: 6,
               status: "open",
+              archived_at: null,
             },
           ],
         }
       }),
-      select: vi.fn().mockImplementation(() => {
-        selectCount += 1
-        const step = selectCount
-        return {
-          from: vi.fn().mockReturnValue({
-            where: vi.fn().mockImplementation(() => {
-              if (step === 1) {
-                // application_payments ledger query (no .limit)
-                return Promise.resolve([
-                  {
-                    amountPkr: 150_000,
-                    entryType: "payment",
-                    verifiedAt: new Date(),
-                    voidedAt: null,
+      select: vi.fn().mockImplementation(() => ({
+        from: vi.fn().mockImplementation((table: unknown) => {
+          const resolveRows = async () => {
+            if (table === schema.applicationPayments) {
+              return [
+                {
+                  amountPkr: 150_000,
+                  entryType: "payment",
+                  verifiedAt: new Date(),
+                  voidedAt: null,
+                },
+              ]
+            }
+            if (table === schema.umrahPackageOptions) {
+              return [
+                {
+                  id: landOnlyPkgId,
+                  flightGroupId: "44444444-4444-4444-8444-444444444440",
+                  optionCode: "OPT-LAND-GOLD",
+                  title: "14N Land-Only Gold",
+                  slug: "14n-land-only-gold",
+                  tier: "gold",
+                  totalMakkahNights: 7,
+                  totalMadinahNights: 7,
+                  hotelMealPlan: "room_only",
+                  roomOccupancyRulesJson: {
+                    doubleMultiple: 2,
+                    tripleMultiple: 1,
+                    quadMultiple: 1,
+                    quintMultiple: 1,
                   },
-                ])
-              }
-              return {
-                limit: vi.fn().mockImplementation(async () => {
-                  if (step === 2) {
-                    // targetPkg (land_only)
-                    return [
-                      {
-                        id: landOnlyPkgId,
-                        title: "14N Land-Only Gold",
-                        slug: "14n-land-only-gold",
-                        tier: "gold",
-                        packageMode: "land_only",
-                        durationDays: 15,
-                        makkahNights: 7,
-                        madinahNights: 7,
-                        airlineId: null,
-                        makkahHotelId: null,
-                        madinahHotelId: null,
-                        makkahHotelNameSnapshot: "Voco Makkah",
-                        makkahDistanceMeters: 1200,
-                        makkahStars: 5,
-                        makkahIsShuttle: true,
-                        makkahOrSimilar: false,
-                        madinahHotelNameSnapshot: "Anwar Madinah",
-                        madinahDistanceMeters: 100,
-                        madinahStars: 5,
-                        madinahIsShuttle: false,
-                        madinahOrSimilar: false,
-                        stayLegsJson: [],
-                        hotelMealPlan: "room_only",
-                        inFlightMealIncluded: null,
-                        roomOccupancyRulesJson: {
-                          doubleMultiple: 2,
-                          tripleMultiple: 1,
-                          quadMultiple: 1,
-                          quintMultiple: 1,
-                        },
-                        includesVisa: true,
-                        includesTransport: true,
-                        includesZiyarat: true,
-                        quadPricePkr: 140_000,
-                        triplePricePkr: 155_000,
-                        doublePricePkr: 175_000,
-                        sharingPricePkr: 0,
-                        quintPricePkr: 0,
-                        childWithoutBedPricePkr: 0,
-                        infantPricePkr: 25_000,
-                        supplierId: null,
-                        vendorExternalRef: null,
-                        upstreamSource: null,
-                        priceBasis: "b2b_net",
-                        netSharingPkr: null,
-                        netQuintPkr: null,
-                        netQuadPkr: 120_000,
-                        netTriplePkr: 135_000,
-                        netDoublePkr: 155_000,
-                        netChildWithoutBedPkr: null,
-                        netInfantPkr: 20_000,
-                        markupMode: null,
-                        markupValue: null,
-                        hasCustomMarkup: false,
-                        giftedInclusions: [],
-                        multiHotelOptions: [],
-                        isActive: true,
-                      },
-                    ]
-                  }
-                  return []
-                }),
-              }
+                  includesVisa: true,
+                  includesTransport: true,
+                  includesZiyarat: true,
+                  giftedInclusions: [],
+                  supplierId: null,
+                  vendorExternalRef: null,
+                  rawOptionRef: null,
+                  upstreamSource: null,
+                  priceBasis: "b2b_net",
+                  quadPkr: 140_000,
+                  triplePkr: 155_000,
+                  doublePkr: 175_000,
+                  sharingPkr: null,
+                  quintPkr: null,
+                  cwbPkr: null,
+                  infantPkr: 25_000,
+                  netSharingPkr: null,
+                  netQuintPkr: null,
+                  netQuadPkr: 120_000,
+                  netTriplePkr: 135_000,
+                  netDoublePkr: 155_000,
+                  netCwbPkr: null,
+                  netInfantPkr: 20_000,
+                  customMarkupMode: null,
+                  customMarkupValue: null,
+                  isPublished: true,
+                  archivedAt: null,
+                },
+              ]
+            }
+            if (table === schema.umrahFlightGroups) {
+              return [
+                {
+                  id: "44444444-4444-4444-8444-444444444440",
+                  packageMode: "land_only",
+                  durationDays: 15,
+                  inFlightMealIncluded: null,
+                  archivedAt: null,
+                },
+              ]
+            }
+            if (table === schema.umrahPackageStayLegs) {
+              return [
+                {
+                  legOrder: 1,
+                  city: "makkah",
+                  hotelId: null,
+                  hotelNameSnapshot: "Voco Makkah",
+                  nights: 7,
+                  starsSnapshot: 5,
+                  distanceMetersSnapshot: 1200,
+                  isShuttle: true,
+                  propertyGuarantee: "exact",
+                },
+                {
+                  legOrder: 2,
+                  city: "madinah",
+                  hotelId: null,
+                  hotelNameSnapshot: "Anwar Madinah",
+                  nights: 7,
+                  starsSnapshot: 5,
+                  distanceMetersSnapshot: 100,
+                  isShuttle: false,
+                  propertyGuarantee: "exact",
+                },
+              ]
+            }
+            selectCount += 1
+            return []
+          }
+          const chain = {
+            where: vi.fn().mockImplementation(() => {
+              const res = resolveRows()
+              return Object.assign(res, {
+                limit: vi.fn().mockImplementation(() => res),
+                orderBy: vi.fn().mockImplementation(() =>
+                  Object.assign(res, {
+                    limit: vi.fn().mockImplementation(() => res),
+                  })
+                ),
+              })
             }),
-          }),
-        }
-      }),
-      update: vi.fn().mockImplementation(() => ({
+            limit: vi.fn().mockImplementation(() => resolveRows()),
+          }
+          return chain
+        }),
+      })),
+      update: vi.fn().mockImplementation((table: unknown) => ({
         set: vi.fn().mockImplementation((vals: Record<string, unknown>) => {
-          if ("bookedSeats" in vals) {
+          if (table === schema.umrahFlightGroups && "bookedSeats" in vals) {
             releasedDepUpdate = vals
-          } else if ("groupPackageId" in vals) {
+          } else if (table === schema.applications && "packageOptionId" in vals) {
             updatedAppValues = vals
           }
           return { where: vi.fn().mockResolvedValue(undefined) }
         }),
       })),
     }
+    void selectCount
     mockWithTransaction.mockImplementation(async (fn) => fn(mockTx))
 
     const res = await swapApprovedApplicationInventoryAction({
@@ -1592,16 +1631,16 @@ describe("Spec 0069: Admin Desk Actions — Active-PNR Cancel Guard, Early Unloc
     expect(res.success).toBe(true)
     if (res.success) {
       expect(res.packageMode).toBe("land_only")
-      expect(res.groupDepartureId).toBeNull()
-      expect(res.groupPackageId).toBe(landOnlyPkgId)
+      expect(res.flightGroupId).toBeNull()
+      expect(res.packageOptionId).toBe(landOnlyPkgId)
       expect(res.supplierPnrCleared).toBe(true)
     }
     // Released 2 seats from old departure (6 -> 4)
     expect(releasedDepUpdate).toMatchObject({ bookedSeats: 4 })
     // Cleared stale supplierPnr, flight fields & refreshed snapshot
     expect(updatedAppValues).toMatchObject({
-      groupDepartureId: null,
-      groupPackageId: landOnlyPkgId,
+      flightGroupId: null,
+      packageOptionId: landOnlyPkgId,
       includeFlights: false,
       entryAirport: null,
       exitAirport: null,

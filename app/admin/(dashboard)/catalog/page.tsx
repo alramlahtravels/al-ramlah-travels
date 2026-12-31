@@ -4,28 +4,28 @@ import { and, asc, desc, eq, isNotNull } from "drizzle-orm"
 import { db } from "@/db"
 import {
   hotels,
-  visaRates,
+  hotelRateCards,
   vehicles,
   transportSectors,
-  transportRates,
+  transportRateCards,
   ziyaratPlaces,
   airlines,
   departureCities,
   hajjPackages,
   suppliers,
-  vendorCatalogRates,
+  visaRateCards,
   heroSlides,
   testimonials,
   faqs,
   agencySettings,
 } from "@/db/schema"
-import { parseVendorCatalogRatesJsonb } from "@/db/schema/jsonb-parsers"
 import { requireAdminPageSession } from "@/lib/auth-guard"
 import {
   CatalogHubClient,
   type WholesaleBenchmarkRecord,
 } from "@/components/admin/hubs/catalog-hub-client"
 import type { SyncedHotelNightlyRateSummary } from "@/components/admin/catalog/hotels-client"
+import type { TransportRateData } from "@/components/admin/catalog/transport-client"
 import type { VisaRateData } from "@/components/admin/catalog/visa-client"
 
 function toPositiveRoundedInt(value: number | null | undefined): number | null {
@@ -33,6 +33,15 @@ function toPositiveRoundedInt(value: number | null | undefined): number | null {
     return null
   }
   return Math.round(value)
+}
+
+function toPositiveFiniteNumber(
+  value: number | null | undefined
+): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return null
+  }
+  return value
 }
 
 export const metadata = {
@@ -68,24 +77,46 @@ export default async function AdminCatalogPage({
 
   const [
     allHotels,
-    allVisaRates,
+    activeVisaCardsRaw,
     allVehicles,
     allSectors,
-    allTransportRates,
+    activeTransportCardsRaw,
     allZiyaratPlaces,
     allAirlines,
     allCities,
     allHajjPackages,
     allSuppliers,
-    wholesaleBenchmarksRaw,
-    syncedHotelRatesRaw,
+    hotelBenchmarksRaw,
+    visaBenchmarksRaw,
+    transportBenchmarksRaw,
+    syncedHotelCardsRaw,
     allSlides,
     allReviews,
     allFaqs,
     settingsRows,
   ] = await Promise.all([
     db.select().from(hotels).orderBy(asc(hotels.sortOrder), asc(hotels.name)),
-    db.select().from(visaRates).orderBy(asc(visaRates.maxDays)),
+    db
+      .select({
+        id: visaRateCards.id,
+        supplierSlug: suppliers.slug,
+        vendorRateRef: visaRateCards.vendorRateRef,
+        visaBundleType: visaRateCards.visaBundleType,
+        durationBand: visaRateCards.durationBand,
+        currency: visaRateCards.currency,
+        adultPayable: visaRateCards.adultPayable,
+        retailStandalonePkr: visaRateCards.retailStandalonePkr,
+        updatedAt: visaRateCards.updatedAt,
+      })
+      .from(visaRateCards)
+      .innerJoin(suppliers, eq(visaRateCards.supplierId, suppliers.id))
+      .where(
+        and(
+          eq(visaRateCards.hygieneStatus, "active"),
+          eq(visaRateCards.visaBundleType, "visa_only")
+        )
+      )
+      .orderBy(desc(visaRateCards.updatedAt)),
     db
       .select()
       .from(vehicles)
@@ -94,7 +125,31 @@ export default async function AdminCatalogPage({
       .select()
       .from(transportSectors)
       .orderBy(asc(transportSectors.sortOrder), asc(transportSectors.code)),
-    isSuperAdmin ? db.select().from(transportRates) : Promise.resolve([]),
+    isSuperAdmin
+      ? db
+          .select({
+            id: transportRateCards.id,
+            supplierSlug: suppliers.slug,
+            sectorId: transportRateCards.sectorId,
+            vehicleId: transportRateCards.vehicleId,
+            currency: transportRateCards.currency,
+            vendorPayableAmount: transportRateCards.vendorPayableAmount,
+            vendorRoePkrPerSar: transportRateCards.vendorRoePkrPerSar,
+          })
+          .from(transportRateCards)
+          .innerJoin(
+            suppliers,
+            eq(transportRateCards.supplierId, suppliers.id)
+          )
+          .where(
+            and(
+              eq(transportRateCards.hygieneStatus, "active"),
+              eq(transportRateCards.bookingMode, "private_vehicle"),
+              isNotNull(transportRateCards.sectorId)
+            )
+          )
+          .orderBy(desc(transportRateCards.updatedAt))
+      : Promise.resolve([]),
     db
       .select()
       .from(ziyaratPlaces)
@@ -117,60 +172,120 @@ export default async function AdminCatalogPage({
     isSuperAdmin
       ? db
           .select({
-            id: vendorCatalogRates.id,
-            supplierId: vendorCatalogRates.supplierId,
+            id: hotelRateCards.id,
+            supplierId: hotelRateCards.supplierId,
             supplierName: suppliers.name,
             supplierCodePrefix: suppliers.codePrefix,
             vendorAdapter: suppliers.vendorAdapter,
-            rateKind: vendorCatalogRates.rateKind,
-            vendorRef: vendorCatalogRates.vendorRef,
-            hotelId: vendorCatalogRates.hotelId,
+            vendorRateRef: hotelRateCards.vendorRateRef,
+            vendorRoomLabel: hotelRateCards.vendorRoomLabel,
+            poolLabel: hotelRateCards.poolLabel,
+            hotelId: hotelRateCards.hotelId,
             hotelName: hotels.name,
             hotelCity: hotels.city,
-            city: vendorCatalogRates.city,
-            title: vendorCatalogRates.title,
-            routeOrVehicle: vendorCatalogRates.routeOrVehicle,
-            primaryNetPkr: vendorCatalogRates.primaryNetPkr,
-            secondaryNetPkr: vendorCatalogRates.secondaryNetPkr,
-            tertiaryNetPkr: vendorCatalogRates.tertiaryNetPkr,
-            currency: vendorCatalogRates.currency,
-            roePkrPerSar: vendorCatalogRates.roePkrPerSar,
-            validFrom: vendorCatalogRates.validFrom,
-            validUntil: vendorCatalogRates.validUntil,
-            mealPlan: vendorCatalogRates.mealPlan,
-            ratesJsonb: vendorCatalogRates.ratesJsonb,
-            includesTransport: vendorCatalogRates.includesTransport,
-            lastSyncedAt: vendorCatalogRates.lastSyncedAt,
+            city: hotelRateCards.city,
+            roomKind: hotelRateCards.roomKind,
+            minOccupancy: hotelRateCards.minOccupancy,
+            maxOccupancy: hotelRateCards.maxOccupancy,
+            currency: hotelRateCards.currency,
+            vendorPayableAmount: hotelRateCards.vendorPayableAmount,
+            vendorRoePkrPerSar: hotelRateCards.vendorRoePkrPerSar,
+            dateScope: hotelRateCards.dateScope,
+            validFrom: hotelRateCards.validFrom,
+            validUntil: hotelRateCards.validUntil,
+            mealPlan: hotelRateCards.mealPlan,
+            isPeakOverride: hotelRateCards.isPeakOverride,
+            hygieneStatus: hotelRateCards.hygieneStatus,
+            lastSyncedAt: hotelRateCards.lastSyncedAt,
           })
-          .from(vendorCatalogRates)
-          .innerJoin(suppliers, eq(vendorCatalogRates.supplierId, suppliers.id))
-          .leftJoin(hotels, eq(vendorCatalogRates.hotelId, hotels.id))
-          .orderBy(desc(vendorCatalogRates.lastSyncedAt))
-          .limit(500)
+          .from(hotelRateCards)
+          .innerJoin(suppliers, eq(hotelRateCards.supplierId, suppliers.id))
+          .leftJoin(hotels, eq(hotelRateCards.hotelId, hotels.id))
+          .orderBy(desc(hotelRateCards.lastSyncedAt))
+          .limit(200)
       : Promise.resolve([]),
     isSuperAdmin
       ? db
           .select({
-            hotelId: vendorCatalogRates.hotelId,
+            id: visaRateCards.id,
+            supplierId: visaRateCards.supplierId,
             supplierName: suppliers.name,
             supplierCodePrefix: suppliers.codePrefix,
-            currency: vendorCatalogRates.currency,
-            roePkrPerSar: vendorCatalogRates.roePkrPerSar,
-            primaryNetPkr: vendorCatalogRates.primaryNetPkr,
-            secondaryNetPkr: vendorCatalogRates.secondaryNetPkr,
-            ratesJsonb: vendorCatalogRates.ratesJsonb,
-            lastSyncedAt: vendorCatalogRates.lastSyncedAt,
+            vendorAdapter: suppliers.vendorAdapter,
+            vendorRateRef: visaRateCards.vendorRateRef,
+            visaBundleType: visaRateCards.visaBundleType,
+            durationBand: visaRateCards.durationBand,
+            currency: visaRateCards.currency,
+            adultPayable: visaRateCards.adultPayable,
+            childPayable: visaRateCards.childPayable,
+            infantPayable: visaRateCards.infantPayable,
+            vendorRoePkrPerSar: visaRateCards.vendorRoePkrPerSar,
+            dateScope: visaRateCards.dateScope,
+            validFrom: visaRateCards.validFrom,
+            validUntil: visaRateCards.validUntil,
+            isPeakOverride: visaRateCards.isPeakOverride,
+            hygieneStatus: visaRateCards.hygieneStatus,
+            lastSyncedAt: visaRateCards.lastSyncedAt,
           })
-          .from(vendorCatalogRates)
-          .innerJoin(suppliers, eq(vendorCatalogRates.supplierId, suppliers.id))
+          .from(visaRateCards)
+          .innerJoin(suppliers, eq(visaRateCards.supplierId, suppliers.id))
+          .orderBy(desc(visaRateCards.lastSyncedAt))
+          .limit(150)
+      : Promise.resolve([]),
+    isSuperAdmin
+      ? db
+          .select({
+            id: transportRateCards.id,
+            supplierId: transportRateCards.supplierId,
+            supplierName: suppliers.name,
+            supplierCodePrefix: suppliers.codePrefix,
+            vendorAdapter: suppliers.vendorAdapter,
+            vendorRateRef: transportRateCards.vendorRateRef,
+            routeLabel: transportRateCards.routeLabel,
+            routeCode: transportRateCards.routeCode,
+            vehicleName: vehicles.name,
+            bookingMode: transportRateCards.bookingMode,
+            currency: transportRateCards.currency,
+            vendorPayableAmount: transportRateCards.vendorPayableAmount,
+            vendorRoePkrPerSar: transportRateCards.vendorRoePkrPerSar,
+            dateScope: transportRateCards.dateScope,
+            validFrom: transportRateCards.validFrom,
+            validUntil: transportRateCards.validUntil,
+            isPeakOverride: transportRateCards.isPeakOverride,
+            hygieneStatus: transportRateCards.hygieneStatus,
+            lastSyncedAt: transportRateCards.lastSyncedAt,
+          })
+          .from(transportRateCards)
+          .innerJoin(
+            suppliers,
+            eq(transportRateCards.supplierId, suppliers.id)
+          )
+          .innerJoin(vehicles, eq(transportRateCards.vehicleId, vehicles.id))
+          .orderBy(desc(transportRateCards.lastSyncedAt))
+          .limit(150)
+      : Promise.resolve([]),
+    isSuperAdmin
+      ? db
+          .select({
+            hotelId: hotelRateCards.hotelId,
+            supplierName: suppliers.name,
+            supplierCodePrefix: suppliers.codePrefix,
+            currency: hotelRateCards.currency,
+            roomKind: hotelRateCards.roomKind,
+            maxOccupancy: hotelRateCards.maxOccupancy,
+            vendorRoePkrPerSar: hotelRateCards.vendorRoePkrPerSar,
+            vendorPayableAmount: hotelRateCards.vendorPayableAmount,
+            lastSyncedAt: hotelRateCards.lastSyncedAt,
+          })
+          .from(hotelRateCards)
+          .innerJoin(suppliers, eq(hotelRateCards.supplierId, suppliers.id))
           .where(
             and(
-              eq(vendorCatalogRates.rateKind, "hotel_nightly"),
-              eq(vendorCatalogRates.isActive, true),
-              isNotNull(vendorCatalogRates.hotelId)
+              eq(hotelRateCards.hygieneStatus, "active"),
+              isNotNull(hotelRateCards.hotelId)
             )
           )
-          .orderBy(desc(vendorCatalogRates.lastSyncedAt))
+          .orderBy(desc(hotelRateCards.lastSyncedAt))
       : Promise.resolve([]),
     db
       .select()
@@ -190,20 +305,7 @@ export default async function AdminCatalogPage({
       : Promise.resolve([]),
   ])
 
-  const safeHotels = isSuperAdmin
-    ? allHotels
-    : allHotels.map((hotel) => ({
-        ...hotel,
-        sharingPriceSar: 0,
-        roomPriceSar: 0,
-        quadPriceSar: 0,
-        triplePriceSar: 0,
-        doublePriceSar: 0,
-        breakfastPriceSarPerPax: 0,
-        lunchPriceSarPerPax: 0,
-        dinnerPriceSarPerPax: 0,
-        fullBoardPriceSarPerPax: 0,
-      }))
+  const sarToPkrRate = isSuperAdmin ? (settingsRows[0]?.sarToPkrRate ?? 75) : 75
 
   const safeVehicles = isSuperAdmin
     ? allVehicles
@@ -221,38 +323,228 @@ export default async function AdminCatalogPage({
         terminalParkingFeeSar: 0,
       }))
 
-  const normalizedVisaRates: VisaRateData[] = allVisaRates.map((rate) => ({
-    id: rate.id,
-    tier: rate.tier === "long_term" ? "long_term" : "short_term",
-    label: rate.label,
-    maxDays: rate.maxDays,
-    pricePkr: rate.pricePkr,
-    priceSar: isSuperAdmin ? rate.priceSar : 0,
-    withoutMasarPriceSar: isSuperAdmin ? rate.withoutMasarPriceSar : null,
-    withMasar10DaysSar: isSuperAdmin ? rate.withMasar10DaysSar : null,
-    withMasar15DaysSar: isSuperAdmin ? rate.withMasar15DaysSar : null,
-    withMasar21DaysSar: isSuperAdmin ? rate.withMasar21DaysSar : null,
-    withMasar28DaysSar: isSuperAdmin ? rate.withMasar28DaysSar : null,
-    notes: rate.notes,
-    updatedAt: rate.updatedAt,
+  const preferredVisaCard = (
+    band:
+      | "short_term_30d"
+      | "long_term_90d"
+      | "masar_10d"
+      | "masar_15d"
+      | "masar_21d"
+      | "masar_28d"
+  ) => {
+    const matches = activeVisaCardsRaw.filter((c) => c.durationBand === band)
+    const direct = matches.find((c) => c.supplierSlug === "direct_adhoc")
+    return direct ?? matches[0] ?? null
+  }
+
+  const cardToSar = (
+    card: (typeof activeVisaCardsRaw)[number] | null,
+    fallbackSar: number
+  ): number => {
+    if (!card) return fallbackSar
+    if (card.currency === "SAR") {
+      return Math.round(Number(card.adultPayable))
+    }
+    return sarToPkrRate > 0
+      ? Math.round(Number(card.adultPayable) / sarToPkrRate)
+      : fallbackSar
+  }
+
+  const shortCard = preferredVisaCard("short_term_30d")
+  const longCard = preferredVisaCard("long_term_90d")
+  const masar10Card = preferredVisaCard("masar_10d")
+  const masar15Card = preferredVisaCard("masar_15d")
+  const masar21Card = preferredVisaCard("masar_21d")
+  const masar28Card = preferredVisaCard("masar_28d")
+
+  const normalizedVisaEntries: VisaRateData[] = [
+    {
+      id: shortCard?.supplierSlug === "direct_adhoc" ? shortCard.id : "",
+      tier: "short_term",
+      label: "Standard Umrah Visa (Up to 30 Days)",
+      maxDays: 30,
+      pricePkr:
+        shortCard?.retailStandalonePkr != null
+          ? Number(shortCard.retailStandalonePkr)
+          : 42500,
+      priceSar: isSuperAdmin ? cardToSar(shortCard, 470) : 0,
+      withoutMasarPriceSar: isSuperAdmin ? cardToSar(shortCard, 470) : null,
+      withMasar10DaysSar: isSuperAdmin ? cardToSar(masar10Card, 500) : null,
+      withMasar15DaysSar: isSuperAdmin ? cardToSar(masar15Card, 515) : null,
+      withMasar21DaysSar: isSuperAdmin ? cardToSar(masar21Card, 530) : null,
+      withMasar28DaysSar: isSuperAdmin ? cardToSar(masar28Card, 545) : null,
+      notes:
+        "Includes Saudi Ministry electronic visa processing & mandatory health coverage.",
+      updatedAt: shortCard?.updatedAt ?? null,
+    },
+    {
+      id: longCard?.supplierSlug === "direct_adhoc" ? longCard.id : "",
+      tier: "long_term",
+      label: "Extended Stay Umrah / Tourist Visa (90 Days)",
+      maxDays: 90,
+      pricePkr:
+        longCard?.retailStandalonePkr != null
+          ? Number(longCard.retailStandalonePkr)
+          : 68000,
+      priceSar: isSuperAdmin ? cardToSar(longCard, 750) : 0,
+      withoutMasarPriceSar: isSuperAdmin ? cardToSar(longCard, 750) : null,
+      withMasar10DaysSar: isSuperAdmin ? cardToSar(longCard, 750) : null,
+      withMasar15DaysSar: isSuperAdmin ? cardToSar(longCard, 750) : null,
+      withMasar21DaysSar: isSuperAdmin ? cardToSar(longCard, 750) : null,
+      withMasar28DaysSar: isSuperAdmin ? cardToSar(longCard, 750) : null,
+      notes:
+        "Extended stay allowance over 30 days up to maximum configured stay threshold.",
+      updatedAt: longCard?.updatedAt ?? null,
+    },
+  ]
+
+  const transportEntryMap = new Map<
+    string,
+    TransportRateData & { isDirect: boolean }
+  >()
+  if (isSuperAdmin) {
+    for (const row of activeTransportCardsRaw) {
+      if (!row.sectorId) continue
+      const roe = toPositiveFiniteNumber(row.vendorRoePkrPerSar) ?? sarToPkrRate
+      const sarAmount =
+        row.currency === "SAR"
+          ? Math.round(Number(row.vendorPayableAmount))
+          : roe > 0
+            ? Math.round(Number(row.vendorPayableAmount) / roe)
+            : 0
+      if (sarAmount <= 0) continue
+
+      const key = `${row.sectorId}:${row.vehicleId}`
+      const isDirect = row.supplierSlug === "direct_adhoc"
+      const existing = transportEntryMap.get(key)
+      if (
+        !existing ||
+        (isDirect && !existing.isDirect) ||
+        (isDirect === existing.isDirect && sarAmount < existing.rateSar)
+      ) {
+        transportEntryMap.set(key, {
+          id: isDirect ? row.id : undefined,
+          sectorId: row.sectorId,
+          vehicleId: row.vehicleId,
+          rateSar: sarAmount,
+          ratePkrOverride: null,
+          notes: null,
+          isDirect,
+        })
+      }
+    }
+  }
+  const normalizedTransportEntries: TransportRateData[] = Array.from(
+    transportEntryMap.values()
+  ).map((entry) => ({
+    id: entry.id,
+    sectorId: entry.sectorId,
+    vehicleId: entry.vehicleId,
+    rateSar: entry.rateSar,
+    ratePkrOverride: entry.ratePkrOverride,
+    notes: entry.notes,
   }))
 
   const wholesaleBenchmarks: WholesaleBenchmarkRecord[] = isSuperAdmin
-    ? wholesaleBenchmarksRaw.map((row) => ({
-        ...row,
-        currency: row.currency === "SAR" ? "SAR" : "PKR",
-        roePkrPerSar:
-          typeof row.roePkrPerSar === "number" &&
-          Number.isFinite(row.roePkrPerSar) &&
-          row.roePkrPerSar > 0
-            ? row.roePkrPerSar
-            : null,
-        validFrom: row.validFrom ?? null,
-        validUntil: row.validUntil ?? null,
-        mealPlan: row.mealPlan ?? null,
-        ratesJsonb: parseVendorCatalogRatesJsonb(row.ratesJsonb),
-        lastSyncedAt: row.lastSyncedAt.toISOString(),
-      }))
+    ? [
+        ...hotelBenchmarksRaw.map((row): WholesaleBenchmarkRecord => ({
+          id: row.id,
+          supplierId: row.supplierId,
+          supplierName: row.supplierName,
+          supplierCodePrefix: row.supplierCodePrefix,
+          vendorAdapter: row.vendorAdapter,
+          rateKind: "hotel_nightly",
+          vendorRef: row.vendorRateRef,
+          hotelId: row.hotelId,
+          hotelName: row.hotelName,
+          hotelCity: row.hotelCity,
+          city: row.city,
+          title:
+            row.hotelName ??
+            row.poolLabel ??
+            row.vendorRoomLabel ??
+            row.vendorRateRef,
+          routeOrVehicle: null,
+          primaryNet: Number(row.vendorPayableAmount),
+          secondaryNet: null,
+          tertiaryNet: null,
+          currency: row.currency === "SAR" ? "SAR" : "PKR",
+          roePkrPerSar: toPositiveFiniteNumber(row.vendorRoePkrPerSar),
+          dateScope: row.dateScope,
+          validityStart: row.validFrom ?? null,
+          validityEnd: row.validUntil ?? null,
+          mealPlan: row.mealPlan ?? null,
+          roomOrBandMeta:
+            row.roomKind === "sharing_bed"
+              ? "Sharing Bed"
+              : `Private (${row.maxOccupancy} pax)`,
+          isPeakOverride: row.isPeakOverride,
+          hygieneStatus: row.hygieneStatus,
+          lastSyncedAt: row.lastSyncedAt.toISOString(),
+        })),
+        ...visaBenchmarksRaw.map((row): WholesaleBenchmarkRecord => ({
+          id: row.id,
+          supplierId: row.supplierId,
+          supplierName: row.supplierName,
+          supplierCodePrefix: row.supplierCodePrefix,
+          vendorAdapter: row.vendorAdapter,
+          rateKind: "umrah_visa",
+          vendorRef: row.vendorRateRef,
+          hotelId: null,
+          hotelName: null,
+          hotelCity: null,
+          city: null,
+          title: `${row.visaBundleType.replace(/_/g, " ")} · ${row.durationBand.replace(/_/g, " ")}`,
+          routeOrVehicle: null,
+          primaryNet: Number(row.adultPayable),
+          secondaryNet:
+            row.childPayable != null ? Number(row.childPayable) : null,
+          tertiaryNet:
+            row.infantPayable != null ? Number(row.infantPayable) : null,
+          currency: row.currency === "SAR" ? "SAR" : "PKR",
+          roePkrPerSar: toPositiveFiniteNumber(row.vendorRoePkrPerSar),
+          dateScope: row.dateScope,
+          validityStart: row.validFrom ?? null,
+          validityEnd: row.validUntil ?? null,
+          mealPlan: null,
+          roomOrBandMeta: row.durationBand.replace(/_/g, " "),
+          isPeakOverride: row.isPeakOverride,
+          hygieneStatus: row.hygieneStatus,
+          lastSyncedAt: row.lastSyncedAt.toISOString(),
+        })),
+        ...transportBenchmarksRaw.map((row): WholesaleBenchmarkRecord => ({
+          id: row.id,
+          supplierId: row.supplierId,
+          supplierName: row.supplierName,
+          supplierCodePrefix: row.supplierCodePrefix,
+          vendorAdapter: row.vendorAdapter,
+          rateKind: "transport_route",
+          vendorRef: row.vendorRateRef,
+          hotelId: null,
+          hotelName: null,
+          hotelCity: null,
+          city: null,
+          title: row.routeLabel,
+          routeOrVehicle: row.vehicleName,
+          primaryNet: Number(row.vendorPayableAmount),
+          secondaryNet: null,
+          tertiaryNet: null,
+          currency: row.currency === "SAR" ? "SAR" : "PKR",
+          roePkrPerSar: toPositiveFiniteNumber(row.vendorRoePkrPerSar),
+          dateScope: row.dateScope,
+          validityStart: row.validFrom ?? null,
+          validityEnd: row.validUntil ?? null,
+          mealPlan: null,
+          roomOrBandMeta: row.bookingMode.replace(/_/g, " "),
+          isPeakOverride: row.isPeakOverride,
+          hygieneStatus: row.hygieneStatus,
+          lastSyncedAt: row.lastSyncedAt.toISOString(),
+        })),
+      ].sort(
+        (a, b) =>
+          new Date(b.lastSyncedAt).getTime() -
+          new Date(a.lastSyncedAt).getTime()
+      )
     : []
 
   const syncedHotelRatesByHotelId: Record<
@@ -260,81 +552,63 @@ export default async function AdminCatalogPage({
     SyncedHotelNightlyRateSummary
   > = {}
   if (isSuperAdmin) {
-    for (const row of syncedHotelRatesRaw) {
-      if (!row.hotelId || syncedHotelRatesByHotelId[row.hotelId]) continue
+    for (const row of syncedHotelCardsRaw) {
+      if (!row.hotelId) continue
+      const amount = toPositiveRoundedInt(Number(row.vendorPayableAmount))
+      if (amount === null) continue
       const currency: "SAR" | "PKR" = row.currency === "SAR" ? "SAR" : "PKR"
-      const roe =
-        typeof row.roePkrPerSar === "number" &&
-        Number.isFinite(row.roePkrPerSar) &&
-        row.roePkrPerSar > 0
-          ? row.roePkrPerSar
-          : null
-      const parsedRates = parseVendorCatalogRatesJsonb(row.ratesJsonb)
+      const roe = toPositiveFiniteNumber(row.vendorRoePkrPerSar)
 
-      const sharing =
-        currency === "SAR"
-          ? toPositiveRoundedInt(parsedRates?.sharing)
-          : (toPositiveRoundedInt(parsedRates?.sharing) ??
-            toPositiveRoundedInt(row.primaryNetPkr))
-      const quad = toPositiveRoundedInt(parsedRates?.quad)
-      const triple = toPositiveRoundedInt(parsedRates?.triple)
-      const double = toPositiveRoundedInt(parsedRates?.double)
-      const room =
-        currency === "SAR"
-          ? toPositiveRoundedInt(parsedRates?.room)
-          : (toPositiveRoundedInt(parsedRates?.room) ??
-            toPositiveRoundedInt(row.secondaryNetPkr))
-
-      let primaryNet: number | null = null
-      let secondaryNet: number | null = null
-      if (currency === "SAR") {
-        const sarValues = [sharing, quad, triple, double, room].filter(
-          (val): val is number => val !== null
-        )
-        if (sarValues.length > 0) {
-          primaryNet = Math.min(...sarValues)
-        } else if (row.primaryNetPkr > 0) {
-          primaryNet = roe
-            ? Math.round(row.primaryNetPkr / roe)
-            : Math.round(row.primaryNetPkr)
+      const existing = syncedHotelRatesByHotelId[row.hotelId]
+      if (!existing) {
+        const entry: SyncedHotelNightlyRateSummary = {
+          currency,
+          supplierName: row.supplierName,
+          supplierCodePrefix: row.supplierCodePrefix,
+          roePkrPerSar: roe,
+          sharing: null,
+          quad: null,
+          triple: null,
+          double: null,
+          room: null,
+          primaryNet: amount,
+          secondaryNet: null,
+          lastSyncedAt: row.lastSyncedAt.toISOString(),
         }
-        if (room !== null) {
-          secondaryNet = room
-        } else if (row.secondaryNetPkr && row.secondaryNetPkr > 0) {
-          secondaryNet = roe
-            ? Math.round(row.secondaryNetPkr / roe)
-            : Math.round(row.secondaryNetPkr)
+        if (row.roomKind === "sharing_bed") {
+          entry.sharing = amount
+        } else if (row.maxOccupancy === 4) {
+          entry.quad = amount
+        } else if (row.maxOccupancy === 3) {
+          entry.triple = amount
+        } else if (row.maxOccupancy === 2) {
+          entry.double = amount
+        } else {
+          entry.room = amount
+          entry.secondaryNet = amount
         }
-      } else {
-        primaryNet = toPositiveRoundedInt(row.primaryNetPkr)
-        secondaryNet = toPositiveRoundedInt(row.secondaryNetPkr)
-      }
-
-      if (
-        sharing === null &&
-        quad === null &&
-        triple === null &&
-        double === null &&
-        room === null &&
-        primaryNet === null &&
-        secondaryNet === null
-      ) {
+        syncedHotelRatesByHotelId[row.hotelId] = entry
         continue
       }
 
-      syncedHotelRatesByHotelId[row.hotelId] = {
-        currency,
-        supplierName: row.supplierName,
-        supplierCodePrefix: row.supplierCodePrefix,
-        roePkrPerSar: roe,
-        sharing,
-        quad,
-        triple,
-        double,
-        room,
-        primaryNet,
-        secondaryNet,
-        lastSyncedAt: row.lastSyncedAt.toISOString(),
+      if (existing.currency !== currency) continue
+
+      if (row.roomKind === "sharing_bed" && existing.sharing === null) {
+        existing.sharing = amount
+      } else if (row.roomKind === "private_room") {
+        if (row.maxOccupancy === 4 && existing.quad === null) {
+          existing.quad = amount
+        } else if (row.maxOccupancy === 3 && existing.triple === null) {
+          existing.triple = amount
+        } else if (row.maxOccupancy === 2 && existing.double === null) {
+          existing.double = amount
+        } else if (existing.room === null) {
+          existing.room = amount
+          existing.secondaryNet = amount
+        }
+      }
+      if (existing.primaryNet === null || amount < existing.primaryNet) {
+        existing.primaryNet = amount
       }
     }
   }
@@ -342,13 +616,14 @@ export default async function AdminCatalogPage({
   return (
     <CatalogHubClient
       initialTab={activeTab}
-      hotels={safeHotels}
+      hotels={allHotels}
       syncedHotelRatesByHotelId={syncedHotelRatesByHotelId}
-      visaRates={normalizedVisaRates}
-      sarToPkrRate={isSuperAdmin ? (settingsRows[0]?.sarToPkrRate ?? 75) : 0}
+      visaEntries={normalizedVisaEntries}
+      activeVisaCardCount={activeVisaCardsRaw.length}
+      sarToPkrRate={isSuperAdmin ? sarToPkrRate : 0}
       vehicles={safeVehicles}
       transportSectors={safeSectors}
-      transportRates={isSuperAdmin ? allTransportRates : []}
+      transportEntries={normalizedTransportEntries}
       ziyaratPlaces={allZiyaratPlaces}
       airlines={allAirlines}
       departureCities={allCities}

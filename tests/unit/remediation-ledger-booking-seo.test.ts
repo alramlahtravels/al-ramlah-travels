@@ -513,92 +513,132 @@ function makePortalAppRecord(rawToken: string) {
   }
 }
 
-function makeStandardGroupPackageRow(
-  overrides?: Partial<typeof schema.groupPackages.$inferSelect>
+function makeStandardPackageOptionRow(
+  overrides?: Partial<typeof schema.umrahPackageOptions.$inferSelect>
 ) {
   return {
     id: PKG_ID,
-    title: "15-Day Haramain Economy Package",
+    flightGroupId: DEP_ID,
     slug: "15-day-haramain-economy",
-    tier: "economy" as const,
-    packageMode: "with_flight" as const,
-    durationDays: 15,
-    makkahNights: 7,
-    madinahNights: 7,
-    airlineId: null,
-    makkahHotelId: null,
-    madinahHotelId: null,
-    makkahHotelNameSnapshot: "Al Kiswah Towers",
-    makkahDistanceMeters: 900,
-    makkahStars: 3,
-    makkahIsShuttle: true,
-    madinahHotelNameSnapshot: "Emaar Royal Madinah",
-    madinahDistanceMeters: 200,
-    madinahStars: 3,
-    madinahIsShuttle: false,
+    optionCode: "OPT-ECON0001",
+    title: "15-Day Haramain Economy Package",
+    tier: "3_star" as const,
+    supplierId: null,
+    vendorExternalRef: null,
+    rawOptionRef: null,
+    upstreamSource: null,
+    priceBasis: "b2b_net" as const,
+    comTypeFlag: null,
+    commissionDeductionPkr: 0,
+    totalMakkahNights: 7,
+    totalMadinahNights: 7,
+    hotelMealPlan: "room_only" as const,
     includesVisa: true,
     includesTransport: true,
     includesZiyarat: true,
-    quadPricePkr: 250_000,
-    triplePricePkr: 280_000,
-    doublePricePkr: 310_000,
-    sharingPricePkr: 240_000,
-    quintPricePkr: 245_000,
-    childWithoutBedPricePkr: 180_000,
-    infantPricePkr: 60_000,
-    supplierId: null,
-    vendorExternalRef: null,
+    giftedInclusions: [],
+    roomOccupancyRulesJson: null,
+    isLeadOption: true,
+    isFeatured: false,
+    isPublished: true,
+    visibilityMode: "live" as const,
+    seoIndexable: true,
+    quarantineReason: null,
     netSharingPkr: 215_000,
     netQuintPkr: 218_000,
     netQuadPkr: 220_000,
     netTriplePkr: 245_000,
     netDoublePkr: 270_000,
-    netChildWithoutBedPkr: 160_000,
+    netCwbPkr: 160_000,
     netInfantPkr: 50_000,
-    markupMode: null,
-    markupValue: null,
-    hasCustomMarkup: false,
-    isCuratedInStudio: true,
+    sharingPkr: 240_000,
+    quintPkr: 245_000,
+    quadPkr: 250_000,
+    triplePkr: 280_000,
+    doublePkr: 310_000,
+    cwbPkr: 180_000,
+    infantPkr: 60_000,
+    leadPricePkr: 240_000,
+    promoDiscountPkr: null,
+    promoEndsAt: null,
+    customMarkupMode: null,
+    customMarkupValue: null,
+    lockRetailPrices: false,
+    lockCuratedHotels: false,
+    archivedAt: null,
     lastSyncedAt: null,
-    giftedInclusions: [],
-    multiHotelOptions: [],
-    highlights: [],
-    isFeatured: false,
-    isActive: true,
-    sortOrder: 1,
     createdAt: new Date("2026-12-01T00:00:00.000Z"),
     updatedAt: new Date("2026-12-01T00:00:00.000Z"),
+    stayLegs: [
+      {
+        legOrder: 1,
+        city: "makkah" as const,
+        hotelNameSnapshot: "Al Kiswah Towers",
+        starsSnapshot: 3,
+        distanceMetersSnapshot: 900,
+        isShuttle: true,
+        nights: 7,
+      },
+      {
+        legOrder: 2,
+        city: "madinah" as const,
+        hotelNameSnapshot: "Emaar Royal Madinah",
+        starsSnapshot: 3,
+        distanceMetersSnapshot: 200,
+        isShuttle: false,
+        nights: 7,
+      },
+    ],
     ...overrides,
   }
 }
 
-function makeStandardDepartureRow(
-  overrides?: Partial<typeof schema.groupDepartures.$inferSelect>
+function makeStandardFlightGroupRow(
+  overrides?: Partial<typeof schema.umrahFlightGroups.$inferSelect>
 ) {
   return {
     id: DEP_ID,
-    packageId: PKG_ID,
     batchCode: "ART-LHE-2027-01",
+    supplierId: null,
+    vendorExternalRef: null,
+    upstreamSource: null,
+    canonicalFlightKey: null,
+    packageMode: "with_flight" as const,
     departureCityId: "55555555-5555-4555-8555-555555555555",
+    arrivalAirportCode: "JED",
+    airlineId: null,
+    airlineNameSnapshot: "Saudia",
     departureDate: "2027-02-10",
     returnDate: "2027-02-24",
+    durationDays: 15,
+    outboundFlightNo: "SV-735",
+    outboundDepTime: null,
+    outboundArrTime: null,
+    outboundArrivesNextDay: false,
+    returnFlightNo: "SV-736",
+    returnDepTime: null,
+    returnArrTime: null,
+    returnArrivesNextDay: false,
+    isDirect: true,
+    stopsCount: 0,
+    viaAirportCode: null,
+    segmentsJson: null,
+    outboundBaggageKg: 23,
+    returnBaggageKg: 46,
+    handCarryKg: 7,
+    baggageLabel: "23-KG Outbound / 46-KG Return",
+    inFlightMealIncluded: true,
     totalSeats: 10,
     bookedSeats: 5,
+    vendorAvailableSeats: 5,
+    localUnconfirmedHolds: 0,
     vendorReportedSeats: 5,
+    seatsPlus: false,
     status: "open" as const,
     closedReason: null,
-    quadPriceOverridePkr: null,
-    triplePriceOverridePkr: null,
-    doublePriceOverridePkr: null,
-    sharingPriceOverridePkr: null,
-    quintPriceOverridePkr: null,
-    vendorExternalRef: null,
+    visibilityMode: "live" as const,
+    archivedAt: null,
     lastSyncedAt: null,
-    outboundFlightNumber: "SV-735",
-    returnFlightNumber: "SV-736",
-    flightScheduleSummary: null,
-    routingNote: null,
-    baggageAllowance: "23-KG Outbound / 46-KG Return",
     createdAt: new Date("2026-12-01T00:00:00.000Z"),
     updatedAt: new Date("2026-12-01T00:00:00.000Z"),
     ...overrides,
@@ -965,11 +1005,11 @@ describe("E-048: submitGroupBookingApplication preserves, validates, seats & pri
 
   it("retains CWB through Zod, counts CWB in flight seats/passports/traveller slots (0 beds), and computes retail + wholesale net pricing", async () => {
     mockState.selectHandler = (table) => {
-      if (table === schema.groupPackages) {
-        return [makeStandardGroupPackageRow()]
+      if (table === schema.umrahPackageOptions) {
+        return [makeStandardPackageOptionRow()]
       }
-      if (table === schema.groupDepartures) {
-        return [makeStandardDepartureRow({ totalSeats: 10, bookedSeats: 5 })]
+      if (table === schema.umrahFlightGroups) {
+        return [makeStandardFlightGroupRow({ totalSeats: 10, bookedSeats: 5 })]
       }
       return []
     }
@@ -1033,12 +1073,12 @@ describe("E-048: submitGroupBookingApplication preserves, validates, seats & pri
 
   it("rejects group booking when CWB pushes flight seat count over departure remaining seats", async () => {
     mockState.selectHandler = (table) => {
-      if (table === schema.groupPackages) {
-        return [makeStandardGroupPackageRow()]
+      if (table === schema.umrahPackageOptions) {
+        return [makeStandardPackageOptionRow()]
       }
-      if (table === schema.groupDepartures) {
+      if (table === schema.umrahFlightGroups) {
         // Only 4 seats left; 2A + 2C + 1CWB = 5 seated pilgrims
-        return [makeStandardDepartureRow({ totalSeats: 10, bookedSeats: 6 })]
+        return [makeStandardFlightGroupRow({ totalSeats: 10, bookedSeats: 6 })]
       }
       return []
     }
@@ -1064,16 +1104,16 @@ describe("E-048: submitGroupBookingApplication preserves, validates, seats & pri
 
   it("rejects group booking when childrenWithoutBed > 0 but option has no published CWB rate", async () => {
     mockState.selectHandler = (table) => {
-      if (table === schema.groupPackages) {
+      if (table === schema.umrahPackageOptions) {
         return [
-          makeStandardGroupPackageRow({
-            childWithoutBedPricePkr: 0,
-            netChildWithoutBedPkr: null,
+          makeStandardPackageOptionRow({
+            cwbPkr: 0,
+            netCwbPkr: null,
           }),
         ]
       }
-      if (table === schema.groupDepartures) {
-        return [makeStandardDepartureRow({ totalSeats: 10, bookedSeats: 2 })]
+      if (table === schema.umrahFlightGroups) {
+        return [makeStandardFlightGroupRow({ totalSeats: 10, bookedSeats: 2 })]
       }
       return []
     }
@@ -1098,11 +1138,11 @@ describe("E-048: submitGroupBookingApplication preserves, validates, seats & pri
 
   it("treats CWB as 0 hotel beds and rejects under-minimum private rooms via resolveWholeRoomMultipleValidation (Spec 0066 AC-2)", async () => {
     mockState.selectHandler = (table) => {
-      if (table === schema.groupPackages) {
-        return [makeStandardGroupPackageRow()]
+      if (table === schema.umrahPackageOptions) {
+        return [makeStandardPackageOptionRow()]
       }
-      if (table === schema.groupDepartures) {
-        return [makeStandardDepartureRow({ totalSeats: 10, bookedSeats: 2 })]
+      if (table === schema.umrahFlightGroups) {
+        return [makeStandardFlightGroupRow({ totalSeats: 10, bookedSeats: 2 })]
       }
       return []
     }
@@ -1126,18 +1166,23 @@ describe("E-048: submitGroupBookingApplication preserves, validates, seats & pri
     expect(mockState.inserts).toHaveLength(0)
   })
 
-  it("resolves matrix option CWB retail and wholesale net rates from resolveServerBookingOptionPricing", async () => {
+  it("resolves matrix option CWB retail and wholesale net rates from V2 umrahPackageOptions", async () => {
     mockState.selectHandler = (table) => {
-      if (table === schema.groupPackages) {
+      if (table === schema.umrahPackageOptions) {
         return [
-          makeStandardGroupPackageRow({
-            childWithoutBedPricePkr: 0,
-            netChildWithoutBedPkr: null,
+          makeStandardPackageOptionRow({
+            optionCode: "OPT-MATRIX-CWB",
+            doublePkr: 260_000,
+            netDoublePkr: 230_000,
+            cwbPkr: 175_000,
+            netCwbPkr: 155_000,
+            infantPkr: 55_000,
+            netInfantPkr: 45_000,
           }),
         ]
       }
-      if (table === schema.groupDepartures) {
-        return [makeStandardDepartureRow({ totalSeats: 10, bookedSeats: 2 })]
+      if (table === schema.umrahFlightGroups) {
+        return [makeStandardFlightGroupRow({ totalSeats: 10, bookedSeats: 2 })]
       }
       return []
     }

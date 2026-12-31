@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { useState, useTransition } from "react"
+import Link from "next/link"
 import { useRouter } from "next/navigation"
 import Image from "next/image"
 import { HotelData, HotelDialog } from "./hotel-dialog"
@@ -369,7 +370,7 @@ function MergeHotelDialogBody({
         return
       }
 
-      const migratedSummary = `${res.stats.vendorCatalogRatesMigrated} vendor rates, ${res.stats.applicationStaysMigrated} stays, and ${res.stats.makkahPackagesMigrated + res.stats.madinahPackagesMigrated} packages migrated`
+      const migratedSummary = `${res.stats.hotelRateCardsMigrated} hotel rate cards, ${res.stats.applicationStaysMigrated} stays, and ${res.stats.stayLegsMigrated} stay legs migrated`
       toast.add({
         title: "Duplicate hotel merged",
         description: `${source.name} merged into ${res.data.name} (${migratedSummary}).`,
@@ -546,14 +547,16 @@ function MergeHotelDialogBody({
             <li>
               Migrates all{" "}
               <code className="font-mono text-foreground">hotel_aliases</code>,{" "}
-              <code className="font-mono text-foreground">group_packages</code>{" "}
+              <code className="font-mono text-foreground">
+                umrah_package_stay_legs
+              </code>{" "}
               references,{" "}
               <code className="font-mono text-foreground">
                 application_hotel_stays
               </code>
               , and{" "}
               <code className="font-mono text-foreground">
-                vendor_catalog_rates
+                hotel_rate_cards
               </code>{" "}
               to{" "}
               <span className="font-medium text-foreground">
@@ -842,7 +845,23 @@ export function HotelsClient({
             Madinah Al-Munawwarah.
           </p>
         </div>
-        {canManageCatalog && <HotelDialog />}
+        {canManageCatalog && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              nativeButton={false}
+              render={<Link href="/admin/inventory?tab=rates" />}
+              className="cursor-pointer gap-1.5 bg-background"
+            >
+              <Coins className="size-3.5 text-gold-text" aria-hidden="true" />
+              <span>D-10 Rate Cards</span>
+              <ExternalLink className="size-3.5" aria-hidden="true" />
+            </Button>
+            <HotelDialog />
+          </div>
+        )}
       </div>
 
       {notice && (
@@ -1339,80 +1358,52 @@ export function HotelsClient({
                           const syncedRate = hotel.id
                             ? syncedRatesByHotelId?.[hotel.id]
                             : undefined
-                          const hasManualRates = Boolean(
-                            hotel.roomPriceSar ||
-                              hotel.sharingPriceSar ||
-                              hotel.quadPriceSar ||
-                              hotel.triplePriceSar ||
-                              hotel.doublePriceSar
-                          )
-                          const useSyncedPrimary =
-                            !hasManualRates && Boolean(syncedRate)
-                          const displayCurrency = useSyncedPrimary
-                            ? syncedRate!.currency
-                            : "SAR"
-                          const syncedSameCurrency =
-                            syncedRate && syncedRate.currency === "SAR"
-                              ? syncedRate
-                              : undefined
-
-                          const hasSyncedTierBreakdown = Boolean(
-                            syncedRate &&
-                              (syncedRate.sharing ||
-                                syncedRate.quad ||
-                                syncedRate.triple ||
-                                syncedRate.double)
-                          )
-
-                          const roomVal = hotel.roomPriceSar
-                            ? hotel.roomPriceSar
-                            : useSyncedPrimary
-                              ? (syncedRate?.room ??
-                                (!hasSyncedTierBreakdown
-                                  ? syncedRate?.secondaryNet
-                                  : null) ??
-                                null)
-                              : (syncedSameCurrency?.room ?? null)
-                          const shareVal = hotel.sharingPriceSar
-                            ? hotel.sharingPriceSar
-                            : useSyncedPrimary
-                              ? (syncedRate?.sharing ??
-                                (!hasSyncedTierBreakdown
-                                  ? syncedRate?.primaryNet
-                                  : null) ??
-                                null)
-                              : (syncedSameCurrency?.sharing ?? null)
-                          const quadVal = hotel.quadPriceSar
-                            ? hotel.quadPriceSar
-                            : useSyncedPrimary
-                              ? (syncedRate?.quad ?? null)
-                              : (syncedSameCurrency?.quad ?? null)
-                          const tripleVal = hotel.triplePriceSar
-                            ? hotel.triplePriceSar
-                            : useSyncedPrimary
-                              ? (syncedRate?.triple ?? null)
-                              : (syncedSameCurrency?.triple ?? null)
-                          const doubleVal = hotel.doublePriceSar
-                            ? hotel.doublePriceSar
-                            : useSyncedPrimary
-                              ? (syncedRate?.double ?? null)
-                              : (syncedSameCurrency?.double ?? null)
-
-                          const anySyncedValueShown =
-                            useSyncedPrimary ||
-                            Boolean(
-                              syncedSameCurrency &&
-                                ((!hotel.roomPriceSar &&
-                                  syncedSameCurrency.room) ||
-                                  (!hotel.sharingPriceSar &&
-                                    syncedSameCurrency.sharing) ||
-                                  (!hotel.quadPriceSar &&
-                                    syncedSameCurrency.quad) ||
-                                  (!hotel.triplePriceSar &&
-                                    syncedSameCurrency.triple) ||
-                                  (!hotel.doublePriceSar &&
-                                    syncedSameCurrency.double))
+                          if (!syncedRate) {
+                            return (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-secondary/45 px-2.5 py-2 text-xs">
+                                <span className="flex items-center gap-1.5 text-muted-foreground">
+                                  <Coins
+                                    className="size-3.5 text-gold-text"
+                                    aria-hidden="true"
+                                  />
+                                  <span>No active D-10 rate cards yet</span>
+                                </span>
+                                <Link
+                                  href="/admin/inventory?tab=rates"
+                                  className="inline-flex items-center gap-1 font-semibold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                                >
+                                  <span>Manage Rates</span>
+                                  <ExternalLink
+                                    className="size-3"
+                                    aria-hidden="true"
+                                  />
+                                </Link>
+                              </div>
                             )
+                          }
+
+                          const displayCurrency = syncedRate.currency
+                          const hasSyncedTierBreakdown = Boolean(
+                            syncedRate.sharing ||
+                              syncedRate.quad ||
+                              syncedRate.triple ||
+                              syncedRate.double
+                          )
+                          const roomVal =
+                            syncedRate.room ??
+                            (!hasSyncedTierBreakdown
+                              ? syncedRate.secondaryNet
+                              : null) ??
+                            null
+                          const shareVal =
+                            syncedRate.sharing ??
+                            (!hasSyncedTierBreakdown
+                              ? syncedRate.primaryNet
+                              : null) ??
+                            null
+                          const quadVal = syncedRate.quad ?? null
+                          const tripleVal = syncedRate.triple ?? null
+                          const doubleVal = syncedRate.double ?? null
 
                           return (
                             <div className="flex flex-col gap-2 rounded-lg bg-secondary/45 p-2.5 text-xs">
@@ -1423,15 +1414,13 @@ export function HotelsClient({
                                     aria-hidden="true"
                                   />
                                   <span>{`Rates (${displayCurrency} / Night)`}</span>
-                                  {anySyncedValueShown && syncedRate && (
-                                    <Badge
-                                      variant="outline"
-                                      title={`Synced from ${syncedRate.supplierName} (${syncedRate.supplierCodePrefix})`}
-                                      className="h-4 border-gold-border/70 bg-accent/40 px-1.5 text-[10px] font-semibold text-gold-text"
-                                    >
-                                      {`Synced · ${syncedRate.supplierCodePrefix}`}
-                                    </Badge>
-                                  )}
+                                  <Badge
+                                    variant="outline"
+                                    title={`Active hotel_rate_cards from ${syncedRate.supplierName} (${syncedRate.supplierCodePrefix})`}
+                                    className="h-4 border-gold-border/70 bg-accent/40 px-1.5 text-[10px] font-semibold text-gold-text"
+                                  >
+                                    {`D-10 · ${syncedRate.supplierCodePrefix}`}
+                                  </Badge>
                                 </span>
                                 {roomVal ? (
                                   <span className="font-normal text-muted-foreground tabular-nums">
@@ -1484,20 +1473,18 @@ export function HotelsClient({
                                   </span>
                                 </div>
                               </div>
-                              {hasManualRates &&
-                                syncedRate &&
-                                syncedRate.currency === "PKR" &&
-                                syncedRate.primaryNet && (
-                                  <p className="text-[10px] text-muted-foreground">
-                                    Synced ({syncedRate.supplierCodePrefix}): PKR{" "}
-                                    <span className="font-mono font-semibold text-foreground tabular-nums">
-                                      {syncedRate.primaryNet.toLocaleString(
-                                        "en-PK"
-                                      )}
-                                    </span>{" "}
-                                    / night
-                                  </p>
-                                )}
+                              <div className="flex items-center justify-end">
+                                <Link
+                                  href="/admin/inventory?tab=rates"
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                                >
+                                  <span>Manage D-10 Rates</span>
+                                  <ExternalLink
+                                    className="size-3"
+                                    aria-hidden="true"
+                                  />
+                                </Link>
+                              </div>
                             </div>
                           )
                         })()}

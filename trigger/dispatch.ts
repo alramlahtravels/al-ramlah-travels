@@ -159,7 +159,6 @@ export interface BatchDispatchResult<TOutput = unknown> {
   runIds: string[]
   runs: Array<{
     id: string
-    scheduledPostId?: string
     mode: ExecutionMode
     output?: TOutput
     error?: string
@@ -956,89 +955,6 @@ export async function batchTriggerByIdOrInline<TPayload, TOutput>(params: {
     outputs: settled
       .filter((r): r is typeof r & { output: TOutput } => r.output !== undefined)
       .map((r) => r.output),
-  }
-}
-
-export interface BatchTriggerSocialPostItem {
-  scheduledPostId: string
-  isFutureScheduled?: boolean
-  idempotencyKey?: string
-  scheduledFor?: Date | string | number
-  contentHash?: string
-  retryAttempt?: number
-  tags?: string[]
-}
-
-export type BatchTriggerSocialPostsInput<TOutput = unknown> =
-  | Array<string | BatchTriggerSocialPostItem>
-  | {
-      posts?: Array<string | BatchTriggerSocialPostItem>
-      items?: Array<string | BatchTriggerSocialPostItem>
-      scheduledPostIds?: string[]
-      inlineRunner?: (payload: { scheduledPostId: string }) => Promise<TOutput>
-    }
-
-/**
- * Dispatches multiple scheduled social posts in parallel using `batchTrigger` when
- * `isTriggerCloudConfigured()` is true, and `Promise.all` local fallback in non-production.
- */
-export async function batchTriggerSocialPosts<TOutput = unknown>(
-  input: BatchTriggerSocialPostsInput<TOutput>,
-  options?: {
-    inlineRunner?: (payload: { scheduledPostId: string }) => Promise<TOutput>
-  }
-): Promise<BatchDispatchResult<TOutput>> {
-  const rawList: Array<string | BatchTriggerSocialPostItem> = Array.isArray(
-    input
-  )
-    ? input
-    : input.posts ??
-      input.items ??
-      (input.scheduledPostIds ?? []).map((id) => ({ scheduledPostId: id }))
-
-  const customRunner =
-    options?.inlineRunner ??
-    (!Array.isArray(input) ? input.inlineRunner : undefined)
-
-  const normalizedItems: BatchTriggerSocialPostItem[] = rawList.map((entry) =>
-    typeof entry === "string" ? { scheduledPostId: entry } : entry
-  )
-
-  const batchItems: Array<BatchDispatchItem<{ scheduledPostId: string }>> =
-    normalizedItems.map((item) => ({
-      payload: { scheduledPostId: item.scheduledPostId },
-      isFutureScheduled: item.isFutureScheduled,
-      options: {
-        idempotencyKey:
-          item.idempotencyKey || `soc-post-run-${item.scheduledPostId}`,
-        scheduledFor: item.scheduledFor,
-        contentHash: item.contentHash,
-        retryAttempt: item.retryAttempt,
-        tags: item.tags ?? [`social-post:${item.scheduledPostId}`],
-      },
-    }))
-
-  const resolvedRunner =
-    customRunner ??
-    (async (payload: { scheduledPostId: string }) => {
-      const { runPublishSocialPostInline } = await import(
-        "./publish-social-post.task"
-      )
-      return (await runPublishSocialPostInline(payload)) as unknown as TOutput
-    })
-
-  const res = await batchTriggerByIdOrInline({
-    taskId: "publish-social-post",
-    items: batchItems,
-    inlineRunner: resolvedRunner,
-  })
-
-  return {
-    ...res,
-    runs: res.runs.map((r, idx) => ({
-      ...r,
-      scheduledPostId: normalizedItems[idx]?.scheduledPostId,
-    })),
   }
 }
 

@@ -3,15 +3,12 @@
 import crypto from "node:crypto"
 import { revalidatePath } from "next/cache"
 import { headers } from "next/headers"
-import { eq, inArray, sql } from "drizzle-orm"
+import { and, eq, inArray, sql } from "drizzle-orm"
 import { z } from "zod"
 
 import { db, withTransaction, type TransactionClient } from "@/db"
 import * as schema from "@/db/schema"
-import {
-  parseMultiHotelOptionsJsonb,
-  type MultiHotelOption,
-} from "@/db/schema/jsonb-parsers"
+import { type MultiHotelOption } from "@/db/schema/jsonb-parsers"
 import { recordAuditLog } from "@/lib/audit-log"
 import { requireAdmin, requireSuperAdmin } from "@/lib/auth-guard"
 import { bumpInventoryRevisionTx } from "@/lib/domain/inventory-revision"
@@ -217,57 +214,111 @@ function revalidateGroupInventoryPaths(
   invalidateFlightMatrixCache()
   try {
     revalidatePath("/admin")
-    revalidatePath("/admin/studio")
+    revalidatePath("/admin/inventory")
+    revalidatePath("/admin/sync")
     revalidatePath("/admin/desk")
     revalidatePath("/admin/catalog")
-    revalidatePath("/admin/groups")
   } catch {
     // Safe no-op outside Next.js incremental cache runtime
   }
   revalidateInventorySeoPaths(options)
 }
 
-function redactMultiHotelOptionsForStaff(
-  raw: unknown
-): MultiHotelOption[] {
-  return parseMultiHotelOptionsJsonb(raw).map((opt) => ({
-    ...opt,
-    vendorExternalRef: undefined,
-    netSharingPkr: null,
-    netQuintPkr: null,
-    netQuadPkr: null,
-    netTriplePkr: null,
-    netDoublePkr: null,
-    netChildWithoutBedPkr: null,
-    netInfantPkr: null,
-  }))
+type CompatGroupPackageDto = typeof schema.umrahPackageOptions.$inferSelect & {
+  packageMode: "with_flight" | "land_only"
+  durationDays: number
+  makkahNights: number
+  madinahNights: number
+  sharingPricePkr: number
+  quintPricePkr: number
+  quadPricePkr: number
+  triplePricePkr: number
+  doublePricePkr: number
+  childWithoutBedPricePkr: number
+  infantPricePkr: number
+  netChildWithoutBedPkr: number | null
+  markupMode: "fixed_pkr" | "percent" | null
+  markupValue: number | null
+  hasCustomMarkup: boolean
+  isActive: boolean
+  multiHotelOptions: MultiHotelOption[]
+}
+
+function mapV2TierFromPackageTier(
+  tier: GroupPackageInput["tier"]
+): typeof schema.umrahPackageOptions.$inferInsert.tier {
+  if (tier === "vip_5star") return "5_star"
+  if (tier === "gold") return "4_star"
+  if (tier === "silver") return "3_star"
+  return "economy"
+}
+
+function toP10Price(val: number | null | undefined): number | null {
+  if (val === null || val === undefined || !Number.isFinite(val)) return null
+  const r = Math.round(val)
+  if (r === 0) return 0
+  if (r < 5000) return null
+  return r
+}
+
+async function resolveManualSupplierIdTx(
+  tx: TransactionClient,
+  requestedSupplierId: string | null | undefined
+): Promise<string> {
+  if (requestedSupplierId) {
+    return requestedSupplierId
+  }
+  const [manualSup] = await tx
+    .select({ id: schema.suppliers.id })
+    .from(schema.suppliers)
+    .where(eq(schema.suppliers.vendorAdapter, "manual"))
+    .limit(1)
+  if (manualSup) return manualSup.id
+
+  const [anySup] = await tx
+    .select({ id: schema.suppliers.id })
+    .from(schema.suppliers)
+    .limit(1)
+  if (anySup) return anySup.id
+
+  const [created] = await tx
+    .insert(schema.suppliers)
+    .values({
+      name: "Al Ramlah Direct Inventory",
+      slug: "al-ramlah-direct",
+      codePrefix: "ART",
+      vendorAdapter: "manual",
+      isActive: true,
+    })
+    .returning({ id: schema.suppliers.id })
+  return created!.id
 }
 
 function redactGroupPackageForRole(
-  row: typeof schema.groupPackages.$inferSelect,
+  row: CompatGroupPackageDto,
   role: string
-): typeof schema.groupPackages.$inferSelect {
+): CompatGroupPackageDto {
   if (role === "super_admin") {
     return row
   }
-  const safeMultiHotelOptions = redactMultiHotelOptionsForStaff(
-    row.multiHotelOptions
-  )
   return {
     ...row,
-    supplierId: null,
-    vendorExternalRef: null,
+    vendorExternalRef: "",
+    rawOptionRef: null,
     netSharingPkr: null,
     netQuintPkr: null,
     netQuadPkr: null,
     netTriplePkr: null,
     netDoublePkr: null,
+    netCwbPkr: null,
     netChildWithoutBedPkr: null,
     netInfantPkr: null,
+    customMarkupMode: null,
+    customMarkupValue: null,
     markupMode: null,
     markupValue: null,
     hasCustomMarkup: false,
-    multiHotelOptions: safeMultiHotelOptions,
+    multiHotelOptions: [],
   }
 }
 
@@ -304,7 +355,7 @@ function redactGroupTicketForRole(
 export async function getStudioPackageMultiHotelOptionsAction(
   packageId: string
 ) {
-  const session = await requireAdmin()
+  await requireAdmin()
 
   const idCheck = uuidIdSchema.safeParse(packageId)
   if (!idCheck.success) {
@@ -316,30 +367,22 @@ export async function getStudioPackageMultiHotelOptionsAction(
 
   const [row] = await db
     .select({
-      id: schema.groupPackages.id,
-      multiHotelOptions: schema.groupPackages.multiHotelOptions,
+      id: schema.umrahPackageOptions.id,
     })
-    .from(schema.groupPackages)
-    .where(eq(schema.groupPackages.id, idCheck.data))
+    .from(schema.umrahPackageOptions)
+    .where(eq(schema.umrahPackageOptions.id, idCheck.data))
     .limit(1)
 
   if (!row) {
     return {
       success: false as const,
-      error: "Group package not found.",
+      error: "Group package option not found.",
     }
   }
 
-  const isSuperAdmin = session.user.role === "super_admin"
-  const rawOptions = parseMultiHotelOptionsJsonb(row.multiHotelOptions)
-
-  const safeOptions = isSuperAdmin
-    ? rawOptions
-    : redactMultiHotelOptionsForStaff(rawOptions)
-
   return {
     success: true as const,
-    multiHotelOptions: safeOptions,
+    multiHotelOptions: [] as MultiHotelOption[],
   }
 }
 
@@ -354,419 +397,252 @@ async function upsertGroupPackageInTx(
   }
 ): Promise<{
   previousSlug: string | null
-  packageRow: typeof schema.groupPackages.$inferSelect
+  packageRow: CompatGroupPackageDto
 }> {
   const isSuperAdmin = session.user.role === "super_admin"
-  const clearMultiHotelOptions = Boolean(
-    options?.clearMultiHotelOptions ?? validated.clearMultiHotelOptions
-  )
   const resetToSupplierMarkup = Boolean(
     options?.resetToSupplierMarkup ?? validated.resetToSupplierMarkup
   )
-  const hasExplicitCustomMarkup =
-    validated.markupMode !== null &&
-    validated.markupMode !== undefined &&
-    validated.markupValue !== null &&
-    validated.markupValue !== undefined
+  const now = new Date()
 
-  const sanitizedMultiHotelOptions: MultiHotelOption[] =
-    validated.multiHotelOptions.map((opt) =>
-      isSuperAdmin
-        ? opt
-        : {
-            pkgCode: opt.pkgCode,
-            label: opt.label,
-            makkahHotelName: opt.makkahHotelName,
-            makkahDistance: opt.makkahDistance,
-            makkahShuttle: opt.makkahShuttle,
-            makkahOrSimilar: opt.makkahOrSimilar,
-            makkahNights: opt.makkahNights,
-            madinahHotelName: opt.madinahHotelName,
-            madinahDistance: opt.madinahDistance,
-            madinahShuttle: opt.madinahShuttle,
-            madinahOrSimilar: opt.madinahOrSimilar,
-            madinahNights: opt.madinahNights,
-            stays: opt.stays,
-            sharingPricePkr: opt.sharingPricePkr,
-            quintPricePkr: opt.quintPricePkr,
-            quadPricePkr: opt.quadPricePkr,
-            triplePricePkr: opt.triplePricePkr,
-            doublePricePkr: opt.doublePricePkr,
-            childWithoutBedPricePkr: opt.childWithoutBedPricePkr,
-            infantPricePkr: opt.infantPricePkr,
-            vendorExternalRef: opt.vendorExternalRef,
-          }
-    )
+  const sharingPkr = toP10Price(validated.sharingPricePkr)
+  const quintPkr = toP10Price(validated.quintPricePkr)
+  const quadPkr = toP10Price(validated.quadPricePkr)
+  const triplePkr = toP10Price(validated.triplePricePkr)
+  const doublePkr = toP10Price(validated.doublePricePkr)
+  const cwbPkr = toP10Price(validated.childWithoutBedPricePkr)
+  const infantPkr = toP10Price(validated.infantPricePkr)
+  const positiveBeds = [
+    sharingPkr,
+    quintPkr,
+    quadPkr,
+    triplePkr,
+    doublePkr,
+  ].filter((v): v is number => typeof v === "number" && v >= 5000)
+  const leadPricePkr =
+    positiveBeds.length > 0
+      ? Math.min(...positiveBeds)
+      : [sharingPkr, quintPkr, quadPkr, triplePkr, doublePkr].some(
+            (v) => v === 0
+          )
+        ? 0
+        : null
+
+  const buildCompatDto = (
+    opt: typeof schema.umrahPackageOptions.$inferSelect,
+    packageMode: "with_flight" | "land_only",
+    durationDays: number
+  ): CompatGroupPackageDto => ({
+    ...opt,
+    packageMode,
+    durationDays,
+    makkahNights: opt.totalMakkahNights,
+    madinahNights: opt.totalMadinahNights,
+    sharingPricePkr: opt.sharingPkr ?? 0,
+    quintPricePkr: opt.quintPkr ?? 0,
+    quadPricePkr: opt.quadPkr ?? 0,
+    triplePricePkr: opt.triplePkr ?? 0,
+    doublePricePkr: opt.doublePkr ?? 0,
+    childWithoutBedPricePkr: opt.cwbPkr ?? 0,
+    infantPricePkr: opt.infantPkr ?? 0,
+    netChildWithoutBedPkr: opt.netCwbPkr,
+    markupMode: opt.customMarkupMode,
+    markupValue: opt.customMarkupValue,
+    hasCustomMarkup: Boolean(
+      opt.customMarkupMode !== null || opt.lockRetailPrices
+    ),
+    isActive: opt.isPublished,
+    multiHotelOptions: [],
+  })
 
   if (validated.id) {
-    const [existingRow] = await tx
+    const [existingOpt] = await tx
       .select()
-      .from(schema.groupPackages)
-      .where(eq(schema.groupPackages.id, validated.id))
+      .from(schema.umrahPackageOptions)
+      .where(eq(schema.umrahPackageOptions.id, validated.id))
       .limit(1)
 
-    if (!existingRow) {
+    if (!existingOpt) {
       throw new GroupTransactionAbortError(
-        "Group package not found.",
+        "Group package option not found.",
         "NOT_FOUND"
       )
     }
 
-    const previousSlug = existingRow.slug
-    const resolvedSlug = validated.slug || existingRow.slug
-
-    const existingMultiOptions = parseMultiHotelOptionsJsonb(
-      existingRow.multiHotelOptions
-    )
-    const existingNetMap = new Map(
-      existingMultiOptions.map((opt) => [opt.pkgCode, opt])
-    )
-    const shouldPreserveExistingMultiOptions =
-      existingMultiOptions.length > 0 &&
-      sanitizedMultiHotelOptions.length === 0 &&
-      !clearMultiHotelOptions
-
-    const mergedMultiOptions: MultiHotelOption[] =
-      shouldPreserveExistingMultiOptions
-        ? existingMultiOptions
-        : sanitizedMultiHotelOptions.map((opt) => {
-            const prev = existingNetMap.get(opt.pkgCode)
-            if (!isSuperAdmin) {
-              return prev
-                ? {
-                    ...opt,
-                    netSharingPkr: prev.netSharingPkr,
-                    netQuintPkr: prev.netQuintPkr,
-                    netQuadPkr: prev.netQuadPkr,
-                    netTriplePkr: prev.netTriplePkr,
-                    netDoublePkr: prev.netDoublePkr,
-                    netChildWithoutBedPkr: prev.netChildWithoutBedPkr,
-                    netInfantPkr: prev.netInfantPkr,
-                  }
-                : opt
-            }
-            if (!prev) return opt
-            return {
-              ...opt,
-              netSharingPkr:
-                opt.netSharingPkr !== undefined
-                  ? opt.netSharingPkr
-                  : prev.netSharingPkr,
-              netQuintPkr:
-                opt.netQuintPkr !== undefined
-                  ? opt.netQuintPkr
-                  : prev.netQuintPkr,
-              netQuadPkr:
-                opt.netQuadPkr !== undefined
-                  ? opt.netQuadPkr
-                  : prev.netQuadPkr,
-              netTriplePkr:
-                opt.netTriplePkr !== undefined
-                  ? opt.netTriplePkr
-                  : prev.netTriplePkr,
-              netDoublePkr:
-                opt.netDoublePkr !== undefined
-                  ? opt.netDoublePkr
-                  : prev.netDoublePkr,
-              netChildWithoutBedPkr:
-                opt.netChildWithoutBedPkr !== undefined
-                  ? opt.netChildWithoutBedPkr
-                  : prev.netChildWithoutBedPkr,
-              netInfantPkr:
-                opt.netInfantPkr !== undefined
-                  ? opt.netInfantPkr
-                  : prev.netInfantPkr,
-            }
-          })
-
-    const effectiveSupplierId =
-      isSuperAdmin && validated.supplierId !== undefined
-        ? validated.supplierId
-        : (existingRow.supplierId ?? null)
-
-    let linkedSupplier:
-      | {
-          umrahMarkupMode: "fixed_pkr" | "percent"
-          umrahMarkupValue: number
-        }
-      | undefined
-    if (isSuperAdmin && effectiveSupplierId) {
-      const [supRow] = await tx
-        .select({
-          umrahMarkupMode: schema.suppliers.umrahMarkupMode,
-          umrahMarkupValue: schema.suppliers.umrahMarkupValue,
-        })
-        .from(schema.suppliers)
-        .where(eq(schema.suppliers.id, effectiveSupplierId))
-        .limit(1)
-      linkedSupplier = supRow
-    }
-
-    const retailPriceChanged =
-      validated.quadPricePkr !== existingRow.quadPricePkr ||
-      validated.triplePricePkr !== existingRow.triplePricePkr ||
-      validated.doublePricePkr !== existingRow.doublePricePkr ||
-      validated.sharingPricePkr !== existingRow.sharingPricePkr ||
-      validated.quintPricePkr !== existingRow.quintPricePkr ||
-      validated.childWithoutBedPricePkr !==
-        existingRow.childWithoutBedPricePkr ||
-      validated.infantPricePkr !== existingRow.infantPricePkr
-
-    const effectiveMarkupMode =
-      validated.markupMode !== undefined
-        ? validated.markupMode
-        : existingRow.markupMode
-    const effectiveMarkupValue =
-      validated.markupValue !== undefined
-        ? validated.markupValue
-        : existingRow.markupValue
-    const markupChanged =
-      (validated.markupMode !== undefined &&
-        validated.markupMode !== existingRow.markupMode) ||
-      (validated.markupValue !== undefined &&
-        validated.markupValue !== existingRow.markupValue)
-
-    const markupDiffersFromSupplier = linkedSupplier
-      ? (effectiveMarkupMode !== null &&
-          effectiveMarkupMode !== undefined &&
-          effectiveMarkupMode !== linkedSupplier.umrahMarkupMode) ||
-        (effectiveMarkupValue !== null &&
-          effectiveMarkupValue !== undefined &&
-          effectiveMarkupValue !== linkedSupplier.umrahMarkupValue)
-      : hasExplicitCustomMarkup
-
-    const nextHasCustomMarkup = resetToSupplierMarkup
-      ? false
-      : linkedSupplier
-        ? retailPriceChanged || markupDiffersFromSupplier
-          ? true
-          : existingRow.hasCustomMarkup
-        : hasExplicitCustomMarkup
-          ? true
-          : existingRow.hasCustomMarkup
-
-    const nextLockRetailPrices = resetToSupplierMarkup
-      ? false
-      : retailPriceChanged
-        ? true
-        : isSuperAdmin && markupChanged && hasExplicitCustomMarkup
-          ? false
-          : Boolean(existingRow.lockRetailPrices)
-
-    const existingByVendorRefMap = new Map<
-      string,
-      (typeof existingMultiOptions)[number]
-    >()
-    for (const prevOpt of existingMultiOptions) {
-      if (prevOpt.vendorExternalRef) {
-        existingByVendorRefMap.set(prevOpt.vendorExternalRef, prevOpt)
-      }
-    }
-
-    const multiHotelOptionsHotelsChanged =
-      !shouldPreserveExistingMultiOptions &&
-      mergedMultiOptions.some((opt) => {
-        const prev =
-          existingNetMap.get(opt.pkgCode) ??
-          (opt.vendorExternalRef
-            ? existingByVendorRefMap.get(opt.vendorExternalRef)
-            : undefined)
-        if (!prev) return true
-        return (
-          opt.makkahHotelName !== prev.makkahHotelName ||
-          (opt.makkahDistance ?? "") !== (prev.makkahDistance ?? "") ||
-          Boolean(opt.makkahShuttle) !== Boolean(prev.makkahShuttle) ||
-          opt.madinahHotelName !== prev.madinahHotelName ||
-          (opt.madinahDistance ?? "") !== (prev.madinahDistance ?? "") ||
-          Boolean(opt.madinahShuttle) !== Boolean(prev.madinahShuttle)
-        )
-      })
-
-    const hotelsChanged =
-      (validated.makkahHotelId || null) !==
-        (existingRow.makkahHotelId ?? null) ||
-      (validated.madinahHotelId || null) !==
-        (existingRow.madinahHotelId ?? null) ||
-      (validated.makkahHotelNameSnapshot !== undefined &&
-        (validated.makkahHotelNameSnapshot || null) !==
-          existingRow.makkahHotelNameSnapshot) ||
-      (validated.madinahHotelNameSnapshot !== undefined &&
-        (validated.madinahHotelNameSnapshot || null) !==
-          existingRow.madinahHotelNameSnapshot) ||
-      (validated.makkahDistanceMeters !== undefined &&
-        validated.makkahDistanceMeters !== existingRow.makkahDistanceMeters) ||
-      (validated.madinahDistanceMeters !== undefined &&
-        validated.madinahDistanceMeters !==
-          existingRow.madinahDistanceMeters) ||
-      (validated.makkahStars !== undefined &&
-        validated.makkahStars !== existingRow.makkahStars) ||
-      (validated.madinahStars !== undefined &&
-        validated.madinahStars !== existingRow.madinahStars) ||
-      (validated.makkahIsShuttle !== undefined &&
-        validated.makkahIsShuttle !== existingRow.makkahIsShuttle) ||
-      (validated.madinahIsShuttle !== undefined &&
-        validated.madinahIsShuttle !== existingRow.madinahIsShuttle) ||
-      multiHotelOptionsHotelsChanged
-
-    const nextLockCuratedHotels = resetToSupplierMarkup
-      ? false
-      : hotelsChanged
-        ? true
-        : Boolean(existingRow.lockCuratedHotels)
-
-    const contentOrPricingChanged =
-      validated.title !== existingRow.title ||
-      resolvedSlug !== existingRow.slug ||
-      validated.tier !== existingRow.tier ||
-      validated.packageMode !== existingRow.packageMode ||
-      validated.durationDays !== existingRow.durationDays ||
-      validated.makkahNights !== existingRow.makkahNights ||
-      validated.madinahNights !== existingRow.madinahNights ||
-      (validated.airlineId || null) !== (existingRow.airlineId ?? null) ||
-      hotelsChanged ||
-      validated.includesVisa !== existingRow.includesVisa ||
-      validated.includesTransport !== existingRow.includesTransport ||
-      validated.includesZiyarat !== existingRow.includesZiyarat ||
-      retailPriceChanged ||
-      (isSuperAdmin && (markupChanged || resetToSupplierMarkup)) ||
-      (!shouldPreserveExistingMultiOptions &&
-        JSON.stringify(mergedMultiOptions) !==
-          JSON.stringify(existingMultiOptions)) ||
-      JSON.stringify(validated.giftedInclusions) !==
-        JSON.stringify(existingRow.giftedInclusions ?? []) ||
-      JSON.stringify(validated.highlights) !==
-        JSON.stringify(existingRow.highlights ?? [])
-
-    const nextIsCuratedInStudio =
-      Boolean(existingRow.isCuratedInStudio) || contentOrPricingChanged
-
-    const wholesaleUpdates = isSuperAdmin
-      ? {
-          ...(validated.supplierId !== undefined
-            ? { supplierId: validated.supplierId }
-            : {}),
-          ...(validated.vendorExternalRef !== undefined
-            ? { vendorExternalRef: validated.vendorExternalRef }
-            : {}),
-          ...(validated.netSharingPkr !== undefined
-            ? { netSharingPkr: validated.netSharingPkr }
-            : {}),
-          ...(validated.netQuintPkr !== undefined
-            ? { netQuintPkr: validated.netQuintPkr }
-            : {}),
-          ...(validated.netQuadPkr !== undefined
-            ? { netQuadPkr: validated.netQuadPkr }
-            : {}),
-          ...(validated.netTriplePkr !== undefined
-            ? { netTriplePkr: validated.netTriplePkr }
-            : {}),
-          ...(validated.netDoublePkr !== undefined
-            ? { netDoublePkr: validated.netDoublePkr }
-            : {}),
-          ...(validated.netChildWithoutBedPkr !== undefined
-            ? { netChildWithoutBedPkr: validated.netChildWithoutBedPkr }
-            : {}),
-          ...(validated.netInfantPkr !== undefined
-            ? { netInfantPkr: validated.netInfantPkr }
-            : {}),
-          ...(validated.markupMode !== undefined
-            ? { markupMode: validated.markupMode }
-            : {}),
-          ...(validated.markupValue !== undefined
-            ? { markupValue: validated.markupValue }
-            : {}),
-          hasCustomMarkup: nextHasCustomMarkup,
-        }
-      : {}
+    const previousSlug = existingOpt.slug
+    const resolvedSlug = validated.slug || existingOpt.slug
+    const priceChanged =
+      sharingPkr !== existingOpt.sharingPkr ||
+      quintPkr !== existingOpt.quintPkr ||
+      quadPkr !== existingOpt.quadPkr ||
+      triplePkr !== existingOpt.triplePkr ||
+      doublePkr !== existingOpt.doublePkr ||
+      cwbPkr !== existingOpt.cwbPkr ||
+      infantPkr !== existingOpt.infantPkr
 
     const [updated] = await tx
-      .update(schema.groupPackages)
+      .update(schema.umrahPackageOptions)
       .set({
         title: validated.title,
         slug: resolvedSlug,
-        tier: validated.tier,
-        packageMode: validated.packageMode,
-        durationDays: validated.durationDays,
-        makkahNights: validated.makkahNights,
-        madinahNights: validated.madinahNights,
-        airlineId: validated.airlineId || null,
-        makkahHotelId: validated.makkahHotelId || null,
-        madinahHotelId: validated.madinahHotelId || null,
-        makkahHotelNameSnapshot:
-          validated.makkahHotelNameSnapshot !== undefined
-            ? validated.makkahHotelNameSnapshot || null
-            : existingRow.makkahHotelNameSnapshot,
-        makkahDistanceMeters:
-          validated.makkahDistanceMeters !== undefined
-            ? validated.makkahDistanceMeters
-            : existingRow.makkahDistanceMeters,
-        makkahStars:
-          validated.makkahStars !== undefined
-            ? validated.makkahStars
-            : existingRow.makkahStars,
-        makkahIsShuttle:
-          validated.makkahIsShuttle !== undefined
-            ? validated.makkahIsShuttle
-            : existingRow.makkahIsShuttle,
-        madinahHotelNameSnapshot:
-          validated.madinahHotelNameSnapshot !== undefined
-            ? validated.madinahHotelNameSnapshot || null
-            : existingRow.madinahHotelNameSnapshot,
-        madinahDistanceMeters:
-          validated.madinahDistanceMeters !== undefined
-            ? validated.madinahDistanceMeters
-            : existingRow.madinahDistanceMeters,
-        madinahStars:
-          validated.madinahStars !== undefined
-            ? validated.madinahStars
-            : existingRow.madinahStars,
-        madinahIsShuttle:
-          validated.madinahIsShuttle !== undefined
-            ? validated.madinahIsShuttle
-            : existingRow.madinahIsShuttle,
+        tier: mapV2TierFromPackageTier(validated.tier),
+        totalMakkahNights: validated.makkahNights,
+        totalMadinahNights: validated.madinahNights,
         includesVisa: validated.includesVisa,
         includesTransport: validated.includesTransport,
         includesZiyarat: validated.includesZiyarat,
-        quadPricePkr: validated.quadPricePkr,
-        triplePricePkr: validated.triplePricePkr,
-        doublePricePkr: validated.doublePricePkr,
-        sharingPricePkr: validated.sharingPricePkr,
-        quintPricePkr: validated.quintPricePkr,
-        childWithoutBedPricePkr: validated.childWithoutBedPricePkr,
-        infantPricePkr: validated.infantPricePkr,
+        sharingPkr,
+        quintPkr,
+        quadPkr,
+        triplePkr,
+        doublePkr,
+        cwbPkr,
+        infantPkr,
+        leadPricePkr,
         giftedInclusions: validated.giftedInclusions,
-        multiHotelOptions: mergedMultiOptions,
-        highlights: validated.highlights,
-        lockRetailPrices: nextLockRetailPrices,
-        lockCuratedHotels: nextLockCuratedHotels,
-        isCuratedInStudio: nextIsCuratedInStudio,
         isFeatured: validated.isFeatured,
-        isActive: validated.isActive,
-        sortOrder: validated.sortOrder,
-        ...wholesaleUpdates,
-        updatedAt: new Date(),
+        isPublished: validated.isActive,
+        lockRetailPrices: resetToSupplierMarkup
+          ? false
+          : priceChanged
+            ? true
+            : existingOpt.lockRetailPrices,
+        ...(isSuperAdmin
+          ? {
+              ...(validated.supplierId !== undefined && validated.supplierId
+                ? { supplierId: validated.supplierId }
+                : {}),
+              ...(validated.vendorExternalRef !== undefined &&
+              validated.vendorExternalRef
+                ? { vendorExternalRef: validated.vendorExternalRef }
+                : {}),
+              ...(validated.netSharingPkr !== undefined
+                ? { netSharingPkr: toP10Price(validated.netSharingPkr) }
+                : {}),
+              ...(validated.netQuintPkr !== undefined
+                ? { netQuintPkr: toP10Price(validated.netQuintPkr) }
+                : {}),
+              ...(validated.netQuadPkr !== undefined
+                ? { netQuadPkr: toP10Price(validated.netQuadPkr) }
+                : {}),
+              ...(validated.netTriplePkr !== undefined
+                ? { netTriplePkr: toP10Price(validated.netTriplePkr) }
+                : {}),
+              ...(validated.netDoublePkr !== undefined
+                ? { netDoublePkr: toP10Price(validated.netDoublePkr) }
+                : {}),
+              ...(validated.netChildWithoutBedPkr !== undefined
+                ? { netCwbPkr: toP10Price(validated.netChildWithoutBedPkr) }
+                : {}),
+              ...(validated.netInfantPkr !== undefined
+                ? { netInfantPkr: toP10Price(validated.netInfantPkr) }
+                : {}),
+              ...(resetToSupplierMarkup
+                ? { customMarkupMode: null, customMarkupValue: null }
+                : validated.markupMode !== undefined
+                  ? {
+                      customMarkupMode: validated.markupMode,
+                      customMarkupValue: validated.markupValue ?? null,
+                    }
+                  : {}),
+            }
+          : {}),
+        updatedAt: now,
       })
-      .where(eq(schema.groupPackages.id, validated.id))
+      .where(eq(schema.umrahPackageOptions.id, validated.id))
       .returning()
 
     if (!updated) {
       throw new GroupTransactionAbortError(
-        "Group package not found.",
+        "Group package option not found.",
         "NOT_FOUND"
       )
     }
 
-    if (!validated.isActive) {
-      await tx
-        .update(schema.groupDepartures)
-        .set({
-          status: "closed",
-          closedReason: "manual_admin",
-          updatedAt: new Date(),
+    await tx
+      .update(schema.umrahFlightGroups)
+      .set({
+        packageMode: validated.packageMode,
+        durationDays: validated.durationDays,
+        airlineId: validated.airlineId || null,
+        ...(!validated.isActive
+          ? { status: "closed" as const, closedReason: "manual_admin" as const }
+          : {}),
+        updatedAt: now,
+      })
+      .where(eq(schema.umrahFlightGroups.id, updated.flightGroupId))
+
+    if (
+      validated.makkahHotelNameSnapshot ||
+      validated.makkahHotelId ||
+      validated.madinahHotelNameSnapshot ||
+      validated.madinahHotelId
+    ) {
+      const legsToSync: Array<typeof schema.umrahPackageStayLegs.$inferInsert> =
+        []
+      if (
+        (validated.makkahHotelNameSnapshot || validated.makkahHotelId) &&
+        validated.makkahNights > 0
+      ) {
+        legsToSync.push({
+          packageOptionId: updated.id,
+          legOrder: 1,
+          city: "makkah",
+          hotelId: validated.makkahHotelId || null,
+          hotelNameSnapshot:
+            validated.makkahHotelNameSnapshot || "Makkah Hotel",
+          starsSnapshot: validated.makkahStars ?? null,
+          distanceMetersSnapshot:
+            validated.makkahDistanceMeters && validated.makkahDistanceMeters > 0
+              ? validated.makkahDistanceMeters
+              : null,
+          isShuttle: validated.makkahIsShuttle ?? false,
+          propertyGuarantee: "exact",
+          nights: validated.makkahNights,
         })
-        .where(
-          sql`${schema.groupDepartures.packageId} = ${updated.id} AND ${schema.groupDepartures.status} IN ('open', 'filling_fast')`
-        )
+      }
+      if (
+        (validated.madinahHotelNameSnapshot || validated.madinahHotelId) &&
+        validated.madinahNights > 0
+      ) {
+        legsToSync.push({
+          packageOptionId: updated.id,
+          legOrder: legsToSync.length + 1,
+          city: "madinah",
+          hotelId: validated.madinahHotelId || null,
+          hotelNameSnapshot:
+            validated.madinahHotelNameSnapshot || "Madinah Hotel",
+          starsSnapshot: validated.madinahStars ?? null,
+          distanceMetersSnapshot:
+            validated.madinahDistanceMeters &&
+            validated.madinahDistanceMeters > 0
+              ? validated.madinahDistanceMeters
+              : null,
+          isShuttle: validated.madinahIsShuttle ?? false,
+          propertyGuarantee: "exact",
+          nights: validated.madinahNights,
+        })
+      }
+      for (const leg of legsToSync) {
+        await tx
+          .insert(schema.umrahPackageStayLegs)
+          .values(leg)
+          .onConflictDoUpdate({
+            target: [
+              schema.umrahPackageStayLegs.packageOptionId,
+              schema.umrahPackageStayLegs.legOrder,
+            ],
+            set: {
+              city: leg.city,
+              hotelId: leg.hotelId,
+              hotelNameSnapshot: leg.hotelNameSnapshot,
+              starsSnapshot: leg.starsSnapshot,
+              distanceMetersSnapshot: leg.distanceMetersSnapshot,
+              isShuttle: leg.isShuttle,
+              nights: leg.nights,
+            },
+          })
+      }
     }
 
     if (!options?.skipAuditLog) {
@@ -775,11 +651,11 @@ async function upsertGroupPackageInTx(
           actorId: session.user.id,
           actorRole: session.user.role,
           action: "group_package.update",
-          entityType: "group_package",
+          entityType: "umrah_package_option",
           entityId: updated.id,
           after: {
             slug: updated.slug,
-            packageMode: updated.packageMode,
+            packageMode: validated.packageMode,
             isActive: validated.isActive,
           },
         },
@@ -789,90 +665,104 @@ async function upsertGroupPackageInTx(
 
     await bumpInventoryRevisionTx(tx)
 
-    return { previousSlug, packageRow: updated }
-  }
-
-  let insertHasCustomMarkup = !resetToSupplierMarkup && hasExplicitCustomMarkup
-  if (isSuperAdmin && validated.supplierId && !resetToSupplierMarkup) {
-    const [insertSup] = await tx
-      .select({
-        umrahMarkupMode: schema.suppliers.umrahMarkupMode,
-        umrahMarkupValue: schema.suppliers.umrahMarkupValue,
-      })
-      .from(schema.suppliers)
-      .where(eq(schema.suppliers.id, validated.supplierId))
-      .limit(1)
-    if (insertSup) {
-      insertHasCustomMarkup =
-        (validated.markupMode !== null &&
-          validated.markupMode !== undefined &&
-          validated.markupMode !== insertSup.umrahMarkupMode) ||
-        (validated.markupValue !== null &&
-          validated.markupValue !== undefined &&
-          validated.markupValue !== insertSup.umrahMarkupValue)
+    return {
+      previousSlug,
+      packageRow: buildCompatDto(
+        updated,
+        validated.packageMode,
+        validated.durationDays
+      ),
     }
   }
 
-  const [inserted] = await tx
-    .insert(schema.groupPackages)
+  const supplierId = await resolveManualSupplierIdTx(
+    tx,
+    isSuperAdmin ? validated.supplierId : null
+  )
+  const externalRef =
+    (isSuperAdmin ? validated.vendorExternalRef : null) ||
+    `MANUAL-${crypto.randomBytes(6).toString("hex").toUpperCase()}`
+  const batchCode = `ART-MAN-${crypto
+    .randomBytes(4)
+    .toString("hex")
+    .toUpperCase()}`
+  const todayIso = getTodayPktIsoDate(now)
+  const defaultDep = todayIso
+  const defaultRet = new Date(
+    Date.parse(`${todayIso}T00:00:00Z`) +
+      Math.max(1, validated.durationDays - 1) * 86_400_000
+  )
+    .toISOString()
+    .slice(0, 10)
+
+  const [fgInserted] = await tx
+    .insert(schema.umrahFlightGroups)
     .values({
-      title: validated.title,
-      slug: validated.slug,
-      tier: validated.tier,
+      batchCode,
+      supplierId,
+      vendorExternalRef: externalRef,
       packageMode: validated.packageMode,
-      durationDays: validated.durationDays,
-      makkahNights: validated.makkahNights,
-      madinahNights: validated.madinahNights,
       airlineId: validated.airlineId || null,
-      makkahHotelId: validated.makkahHotelId || null,
-      madinahHotelId: validated.madinahHotelId || null,
-      makkahHotelNameSnapshot: validated.makkahHotelNameSnapshot || null,
-      makkahDistanceMeters: validated.makkahDistanceMeters ?? null,
-      makkahStars: validated.makkahStars ?? null,
-      makkahIsShuttle: validated.makkahIsShuttle ?? false,
-      madinahHotelNameSnapshot: validated.madinahHotelNameSnapshot || null,
-      madinahDistanceMeters: validated.madinahDistanceMeters ?? null,
-      madinahStars: validated.madinahStars ?? null,
-      madinahIsShuttle: validated.madinahIsShuttle ?? false,
+      departureDate: validated.packageMode === "with_flight" ? defaultDep : null,
+      returnDate: validated.packageMode === "with_flight" ? defaultRet : null,
+      durationDays: validated.durationDays,
+      totalSeats: validated.packageMode === "with_flight" ? 20 : 0,
+      bookedSeats: 0,
+      status: validated.isActive ? "open" : "closed",
+      closedReason: validated.isActive ? null : "manual_admin",
+    })
+    .returning({ id: schema.umrahFlightGroups.id })
+
+  const optionCode = `OPT-${crypto
+    .randomBytes(5)
+    .toString("hex")
+    .toUpperCase()}`
+  const [inserted] = await tx
+    .insert(schema.umrahPackageOptions)
+    .values({
+      flightGroupId: fgInserted!.id,
+      slug: validated.slug,
+      optionCode,
+      title: validated.title,
+      tier: mapV2TierFromPackageTier(validated.tier),
+      supplierId,
+      vendorExternalRef: externalRef,
+      totalMakkahNights: validated.makkahNights,
+      totalMadinahNights: validated.madinahNights,
       includesVisa: validated.includesVisa,
       includesTransport: validated.includesTransport,
       includesZiyarat: validated.includesZiyarat,
-      quadPricePkr: validated.quadPricePkr,
-      triplePricePkr: validated.triplePricePkr,
-      doublePricePkr: validated.doublePricePkr,
-      sharingPricePkr: validated.sharingPricePkr,
-      quintPricePkr: validated.quintPricePkr,
-      childWithoutBedPricePkr: validated.childWithoutBedPricePkr,
-      infantPricePkr: validated.infantPricePkr,
-      ...(isSuperAdmin
-        ? {
-            supplierId: validated.supplierId ?? null,
-            vendorExternalRef: validated.vendorExternalRef ?? null,
-            netSharingPkr: validated.netSharingPkr ?? null,
-            netQuintPkr: validated.netQuintPkr ?? null,
-            netQuadPkr: validated.netQuadPkr ?? null,
-            netTriplePkr: validated.netTriplePkr ?? null,
-            netDoublePkr: validated.netDoublePkr ?? null,
-            netChildWithoutBedPkr: validated.netChildWithoutBedPkr ?? null,
-            netInfantPkr: validated.netInfantPkr ?? null,
-            markupMode: validated.markupMode ?? null,
-            markupValue: validated.markupValue ?? null,
-            hasCustomMarkup: insertHasCustomMarkup,
-          }
-        : {}),
-      lockRetailPrices: Boolean(
-        isSuperAdmin &&
-          validated.supplierId &&
-          !resetToSupplierMarkup &&
-          !hasExplicitCustomMarkup
-      ),
-      isCuratedInStudio: true,
-      giftedInclusions: validated.giftedInclusions,
-      multiHotelOptions: sanitizedMultiHotelOptions,
-      highlights: validated.highlights,
+      sharingPkr,
+      quintPkr,
+      quadPkr,
+      triplePkr,
+      doublePkr,
+      cwbPkr,
+      infantPkr,
+      leadPricePkr,
+      netSharingPkr: isSuperAdmin ? toP10Price(validated.netSharingPkr) : null,
+      netQuintPkr: isSuperAdmin ? toP10Price(validated.netQuintPkr) : null,
+      netQuadPkr: isSuperAdmin ? toP10Price(validated.netQuadPkr) : null,
+      netTriplePkr: isSuperAdmin ? toP10Price(validated.netTriplePkr) : null,
+      netDoublePkr: isSuperAdmin ? toP10Price(validated.netDoublePkr) : null,
+      netCwbPkr: isSuperAdmin
+        ? toP10Price(validated.netChildWithoutBedPkr)
+        : null,
+      netInfantPkr: isSuperAdmin ? toP10Price(validated.netInfantPkr) : null,
+      customMarkupMode:
+        isSuperAdmin && !resetToSupplierMarkup
+          ? (validated.markupMode ?? null)
+          : null,
+      customMarkupValue:
+        isSuperAdmin && !resetToSupplierMarkup
+          ? (validated.markupValue ?? null)
+          : null,
+      lockRetailPrices: true,
+      lockCuratedHotels: true,
+      isLeadOption: true,
       isFeatured: validated.isFeatured,
-      isActive: validated.isActive,
-      sortOrder: validated.sortOrder,
+      isPublished: validated.isActive,
+      giftedInclusions: validated.giftedInclusions,
     })
     .returning()
 
@@ -882,12 +772,13 @@ async function upsertGroupPackageInTx(
         actorId: session.user.id,
         actorRole: session.user.role,
         action: "group_package.create",
-        entityType: "group_package",
-        entityId: inserted.id,
+        entityType: "umrah_package_option",
+        entityId: inserted!.id,
         after: {
           slug: validated.slug,
           title: validated.title,
           packageMode: validated.packageMode,
+          flightGroupId: fgInserted!.id,
         },
       },
       tx
@@ -896,7 +787,14 @@ async function upsertGroupPackageInTx(
 
   await bumpInventoryRevisionTx(tx)
 
-  return { previousSlug: null, packageRow: inserted }
+  return {
+    previousSlug: null,
+    packageRow: buildCompatDto(
+      inserted!,
+      validated.packageMode,
+      validated.durationDays
+    ),
+  }
 }
 
 function computeEffectiveBatchStatus(
@@ -933,7 +831,7 @@ async function upsertGroupDepartureInTx(
     restrictToPackageId?: string
     skipAuditLog?: boolean
   }
-): Promise<typeof schema.groupDepartures.$inferSelect> {
+): Promise<typeof schema.umrahFlightGroups.$inferSelect> {
   if (validated.returnDate < validated.departureDate) {
     throw new GroupTransactionAbortError(
       "Return date cannot be earlier than departure date.",
@@ -941,33 +839,52 @@ async function upsertGroupDepartureInTx(
     )
   }
 
-  const [depCityRow, parentPkgRow] = await Promise.all([
-    tx
-      .select({ airportCode: schema.departureCities.airportCode })
-      .from(schema.departureCities)
-      .where(eq(schema.departureCities.id, validated.departureCityId))
-      .limit(1),
-    tx
-      .select({
-        packageMode: schema.groupPackages.packageMode,
-        airlineId: schema.groupPackages.airlineId,
-      })
-      .from(schema.groupPackages)
-      .where(eq(schema.groupPackages.id, validated.packageId))
-      .limit(1),
-  ])
+  const [depCityRow] = await tx
+    .select({ airportCode: schema.departureCities.airportCode })
+    .from(schema.departureCities)
+    .where(eq(schema.departureCities.id, validated.departureCityId))
+    .limit(1)
+
+  const [parentOptRow] = await tx
+    .select({
+      flightGroupId: schema.umrahPackageOptions.flightGroupId,
+    })
+    .from(schema.umrahPackageOptions)
+    .where(eq(schema.umrahPackageOptions.id, validated.packageId))
+    .limit(1)
+
+  const targetFgId = validated.id ?? parentOptRow?.flightGroupId ?? null
+  const [parentFgRow] = targetFgId
+    ? await tx
+        .select({
+          id: schema.umrahFlightGroups.id,
+          packageMode: schema.umrahFlightGroups.packageMode,
+          airlineId: schema.umrahFlightGroups.airlineId,
+          supplierId: schema.umrahFlightGroups.supplierId,
+          bookedSeats: schema.umrahFlightGroups.bookedSeats,
+          arrivalAirportCode: schema.umrahFlightGroups.arrivalAirportCode,
+          stopsCount: schema.umrahFlightGroups.stopsCount,
+          viaAirportCode: schema.umrahFlightGroups.viaAirportCode,
+          isDirect: schema.umrahFlightGroups.isDirect,
+          seatsPlus: schema.umrahFlightGroups.seatsPlus,
+        })
+        .from(schema.umrahFlightGroups)
+        .where(eq(schema.umrahFlightGroups.id, targetFgId))
+        .limit(1)
+    : []
 
   let parentAirlineIata: string | null = null
-  if (parentPkgRow[0]?.airlineId) {
+  if (parentFgRow?.airlineId) {
     const [airlineRow] = await tx
       .select({ iataCode: schema.airlines.iataCode })
       .from(schema.airlines)
-      .where(eq(schema.airlines.id, parentPkgRow[0].airlineId))
+      .where(eq(schema.airlines.id, parentFgRow.airlineId))
       .limit(1)
     parentAirlineIata = airlineRow?.iataCode ?? null
   }
-  const gatewayCodeForKey = depCityRow[0]?.airportCode ?? "LHE"
-  const packageModeForKey = parentPkgRow[0]?.packageMode ?? "with_flight"
+
+  const gatewayCodeForKey = depCityRow?.airportCode ?? "LHE"
+  const packageModeForKey = parentFgRow?.packageMode ?? "with_flight"
   const depStopsCount = normalizeStopsCount(
     validated.stopsCount,
     validated.isDirect
@@ -986,15 +903,14 @@ async function upsertGroupDepartureInTx(
     validated.baggageAllowance
   )
 
-  if (validated.id) {
+  if (parentFgRow && (validated.id || options?.restrictToPackageId)) {
     const lockRes = await tx.execute(
-      sql`SELECT id, package_id, booked_seats, status, arrival_airport_code, is_direct, stops_count, via_airport_code, seats_plus FROM group_departures WHERE id = ${validated.id} FOR UPDATE`
+      sql`SELECT id, booked_seats, status, arrival_airport_code, is_direct, stops_count, via_airport_code, seats_plus FROM umrah_flight_groups WHERE id = ${parentFgRow.id} FOR UPDATE`
     )
-    const existingDep = (
+    const existingFg = (
       lockRes as unknown as {
         rows?: Array<{
           id: string
-          package_id: string
           booked_seats: number
           status: "open" | "filling_fast" | "sold_out" | "closed"
           arrival_airport_code?: string | null
@@ -1006,18 +922,14 @@ async function upsertGroupDepartureInTx(
       }
     ).rows?.[0]
 
-    if (
-      !existingDep ||
-      (options?.restrictToPackageId &&
-        existingDep.package_id !== options.restrictToPackageId)
-    ) {
+    if (!existingFg) {
       throw new GroupTransactionAbortError(
-        "Group departure batch not found.",
+        "Umrah flight group not found.",
         "NOT_FOUND"
       )
     }
 
-    const liveBookedSeats = existingDep.booked_seats
+    const liveBookedSeats = existingFg.booked_seats
     if (validated.totalSeats < liveBookedSeats) {
       throw new GroupTransactionAbortError(
         `Cannot reduce total seats (${validated.totalSeats}) below already booked seats (${liveBookedSeats}).`,
@@ -1028,24 +940,24 @@ async function upsertGroupDepartureInTx(
     const effectiveStopsCount =
       validated.stopsCount !== undefined || validated.isDirect !== undefined
         ? depStopsCount
-        : (existingDep.stops_count ?? 0)
+        : (existingFg.stops_count ?? 0)
     const effectiveViaAirportCode =
       validated.viaAirportCode !== undefined
         ? normalizeViaAirportCode(validated.viaAirportCode, effectiveStopsCount)
         : effectiveStopsCount > 0
-          ? (existingDep.via_airport_code ?? null)
+          ? (existingFg.via_airport_code ?? null)
           : null
     const effectiveIsDirect =
       validated.isDirect !== undefined || validated.stopsCount !== undefined
         ? depIsDirect
-        : (existingDep.is_direct ?? effectiveStopsCount === 0)
+        : (existingFg.is_direct ?? effectiveStopsCount === 0)
     const effectiveSeatsPlus =
       validated.seatsPlus !== undefined
         ? validated.seatsPlus
-        : (existingDep.seats_plus ?? false)
+        : (existingFg.seats_plus ?? false)
     const effectiveArrivalCode =
-      (existingDep.arrival_airport_code || "JED").trim().toUpperCase() || "JED"
-    const depCanonicalFlightKey =
+      (existingFg.arrival_airport_code || "JED").trim().toUpperCase() || "JED"
+    const canonicalFlightKey =
       buildNormalizedCanonicalFlightKey({
         gatewayCode: gatewayCodeForKey,
         arrivalAirportCode: effectiveArrivalCode,
@@ -1076,30 +988,21 @@ async function upsertGroupDepartureInTx(
         : null
 
     const [updated] = await tx
-      .update(schema.groupDepartures)
+      .update(schema.umrahFlightGroups)
       .set({
-        packageId: validated.packageId,
         batchCode: validated.batchCode,
         departureCityId: validated.departureCityId,
         arrivalAirportCode: effectiveArrivalCode,
-        canonicalFlightKey: depCanonicalFlightKey,
+        canonicalFlightKey,
         departureDate: validated.departureDate,
         returnDate: validated.returnDate,
         totalSeats: validated.totalSeats,
-        // Preserve live `bookedSeats` so stale admin forms never clobber concurrent approvals (`T-061`)
         bookedSeats: liveBookedSeats,
         status: effectiveStatus,
         closedReason: effectiveClosedReason,
-        quadPriceOverridePkr: validated.quadPriceOverridePkr ?? null,
-        triplePriceOverridePkr: validated.triplePriceOverridePkr ?? null,
-        doublePriceOverridePkr: validated.doublePriceOverridePkr ?? null,
-        sharingPriceOverridePkr: validated.sharingPriceOverridePkr ?? null,
-        quintPriceOverridePkr: validated.quintPriceOverridePkr ?? null,
-        outboundFlightNumber: validated.outboundFlightNumber || null,
-        returnFlightNumber: validated.returnFlightNumber || null,
-        flightScheduleSummary: validated.flightScheduleSummary || null,
-        routingNote: validated.routingNote || null,
-        baggageAllowance: validated.baggageAllowance || null,
+        outboundFlightNo: validated.outboundFlightNumber || null,
+        returnFlightNo: validated.returnFlightNumber || null,
+        baggageLabel: validated.baggageAllowance || null,
         ...(depOutboundBaggageKg !== null
           ? { outboundBaggageKg: depOutboundBaggageKg }
           : {}),
@@ -1109,7 +1012,7 @@ async function upsertGroupDepartureInTx(
         seatsPlus: effectiveSeatsPlus,
         updatedAt: new Date(),
       })
-      .where(eq(schema.groupDepartures.id, validated.id))
+      .where(eq(schema.umrahFlightGroups.id, existingFg.id))
       .returning()
 
     if (!options?.skipAuditLog) {
@@ -1118,8 +1021,8 @@ async function upsertGroupDepartureInTx(
           actorId: session.user.id,
           actorRole: session.user.role,
           action: "group_departure.update",
-          entityType: "group_departure",
-          entityId: validated.id,
+          entityType: "umrah_flight_group",
+          entityId: existingFg.id,
           after: {
             batchCode: validated.batchCode,
             totalSeats: validated.totalSeats,
@@ -1132,8 +1035,7 @@ async function upsertGroupDepartureInTx(
     }
 
     await bumpInventoryRevisionTx(tx)
-
-    return updated
+    return updated!
   }
 
   if (validated.totalSeats < validated.bookedSeats) {
@@ -1143,7 +1045,11 @@ async function upsertGroupDepartureInTx(
     )
   }
 
-  const depCanonicalFlightKey =
+  const supplierId = await resolveManualSupplierIdTx(
+    tx,
+    parentFgRow?.supplierId ?? null
+  )
+  const canonicalFlightKey =
     buildNormalizedCanonicalFlightKey({
       gatewayCode: gatewayCodeForKey,
       arrivalAirportCode: "JED",
@@ -1174,29 +1080,24 @@ async function upsertGroupDepartureInTx(
       : null
 
   const [inserted] = await tx
-    .insert(schema.groupDepartures)
+    .insert(schema.umrahFlightGroups)
     .values({
-      packageId: validated.packageId,
       batchCode: validated.batchCode,
+      supplierId,
+      vendorExternalRef: `MANUAL-FG-${crypto.randomBytes(6).toString("hex").toUpperCase()}`,
       departureCityId: validated.departureCityId,
       arrivalAirportCode: "JED",
-      canonicalFlightKey: depCanonicalFlightKey,
+      canonicalFlightKey,
+      packageMode: "with_flight",
       departureDate: validated.departureDate,
       returnDate: validated.returnDate,
       totalSeats: validated.totalSeats,
       bookedSeats: validated.bookedSeats,
       status: initialStatus,
       closedReason: initialClosedReason,
-      quadPriceOverridePkr: validated.quadPriceOverridePkr ?? null,
-      triplePriceOverridePkr: validated.triplePriceOverridePkr ?? null,
-      doublePriceOverridePkr: validated.doublePriceOverridePkr ?? null,
-      sharingPriceOverridePkr: validated.sharingPriceOverridePkr ?? null,
-      quintPriceOverridePkr: validated.quintPriceOverridePkr ?? null,
-      outboundFlightNumber: validated.outboundFlightNumber || null,
-      returnFlightNumber: validated.returnFlightNumber || null,
-      flightScheduleSummary: validated.flightScheduleSummary || null,
-      routingNote: validated.routingNote || null,
-      baggageAllowance: validated.baggageAllowance || null,
+      outboundFlightNo: validated.outboundFlightNumber || null,
+      returnFlightNo: validated.returnFlightNumber || null,
+      baggageLabel: validated.baggageAllowance || null,
       outboundBaggageKg: depOutboundBaggageKg,
       isDirect: depIsDirect,
       stopsCount: depStopsCount,
@@ -1211,8 +1112,8 @@ async function upsertGroupDepartureInTx(
         actorId: session.user.id,
         actorRole: session.user.role,
         action: "group_departure.create",
-        entityType: "group_departure",
-        entityId: inserted.id,
+        entityType: "umrah_flight_group",
+        entityId: inserted!.id,
         after: {
           batchCode: validated.batchCode,
           totalSeats: validated.totalSeats,
@@ -1225,8 +1126,7 @@ async function upsertGroupDepartureInTx(
   }
 
   await bumpInventoryRevisionTx(tx)
-
-  return inserted
+  return inserted!
 }
 
 export async function upsertGroupPackage(rawInput: unknown) {
@@ -1336,7 +1236,7 @@ export async function upsertGroupPackageWithBatches(rawInput: unknown) {
         { skipAuditLog: true }
       )
 
-      const savedBatches: Array<typeof schema.groupDepartures.$inferSelect> = []
+      const savedBatches: Array<typeof schema.umrahFlightGroups.$inferSelect> = []
       for (const batch of validated.batches) {
         const savedBatch = await upsertGroupDepartureInTx(
           tx,
@@ -1438,60 +1338,78 @@ export async function toggleGroupPackageActive(id: string, isActive: boolean) {
   let toggledSlug: string | null = null
   await withTransaction(async (tx) => {
     const [updated] = await tx
-      .update(schema.groupPackages)
-      .set({ isActive: activeCheck.data, updatedAt: now })
-      .where(eq(schema.groupPackages.id, idCheck.data))
-      .returning({ slug: schema.groupPackages.slug })
+      .update(schema.umrahPackageOptions)
+      .set({ isPublished: activeCheck.data, updatedAt: now })
+      .where(eq(schema.umrahPackageOptions.id, idCheck.data))
+      .returning({
+        slug: schema.umrahPackageOptions.slug,
+        flightGroupId: schema.umrahPackageOptions.flightGroupId,
+      })
     toggledSlug = updated?.slug ?? null
 
-    if (!activeCheck.data) {
-      await tx
-        .update(schema.groupDepartures)
-        .set({ status: "closed", closedReason: "manual_admin", updatedAt: now })
-        .where(
-          sql`${schema.groupDepartures.packageId} = ${idCheck.data} AND ${schema.groupDepartures.status} IN ('open', 'filling_fast')`
-        )
-    } else {
-      const childDeps = await tx
+    if (updated?.flightGroupId) {
+      const [fg] = await tx
         .select({
-          id: schema.groupDepartures.id,
-          departureDate: schema.groupDepartures.departureDate,
-          totalSeats: schema.groupDepartures.totalSeats,
-          bookedSeats: schema.groupDepartures.bookedSeats,
-          status: schema.groupDepartures.status,
-          closedReason: schema.groupDepartures.closedReason,
+          id: schema.umrahFlightGroups.id,
+          packageMode: schema.umrahFlightGroups.packageMode,
+          departureDate: schema.umrahFlightGroups.departureDate,
+          totalSeats: schema.umrahFlightGroups.totalSeats,
+          bookedSeats: schema.umrahFlightGroups.bookedSeats,
+          status: schema.umrahFlightGroups.status,
+          closedReason: schema.umrahFlightGroups.closedReason,
         })
-        .from(schema.groupDepartures)
-        .where(eq(schema.groupDepartures.packageId, idCheck.data))
+        .from(schema.umrahFlightGroups)
+        .where(eq(schema.umrahFlightGroups.id, updated.flightGroupId))
+        .limit(1)
 
-      for (const dep of childDeps) {
-        if (dep.departureDate < todayPktIso) {
-          if (dep.status !== "sold_out") {
+      if (fg && fg.packageMode === "with_flight") {
+        if (!activeCheck.data) {
+          const [otherLive] = await tx
+            .select({ id: schema.umrahPackageOptions.id })
+            .from(schema.umrahPackageOptions)
+            .where(
+              and(
+                eq(schema.umrahPackageOptions.flightGroupId, fg.id),
+                eq(schema.umrahPackageOptions.isPublished, true)
+              )
+            )
+            .limit(1)
+          if (
+            !otherLive &&
+            (fg.status === "open" || fg.status === "filling_fast")
+          ) {
             await tx
-              .update(schema.groupDepartures)
-              .set({ status: "closed", closedReason: "expired", updatedAt: now })
-              .where(eq(schema.groupDepartures.id, dep.id))
+              .update(schema.umrahFlightGroups)
+              .set({
+                status: "closed",
+                closedReason: "manual_admin",
+                updatedAt: now,
+              })
+              .where(eq(schema.umrahFlightGroups.id, fg.id))
           }
-          continue
-        }
-
-        if (dep.closedReason === "vendor_missing") {
-          continue
-        }
-
-        if (dep.status === "closed" || dep.closedReason === "manual_admin") {
+        } else if (fg.departureDate && fg.departureDate < todayPktIso) {
+          if (fg.status !== "sold_out") {
+            await tx
+              .update(schema.umrahFlightGroups)
+              .set({ status: "closed", closedReason: "expired", updatedAt: now })
+              .where(eq(schema.umrahFlightGroups.id, fg.id))
+          }
+        } else if (
+          fg.closedReason !== "vendor_missing" &&
+          (fg.status === "closed" || fg.closedReason === "manual_admin")
+        ) {
           const reopenedStatus = computeInventorySeatStatus({
-            totalSeats: dep.totalSeats,
-            bookedSeats: dep.bookedSeats,
+            totalSeats: fg.totalSeats,
+            bookedSeats: fg.bookedSeats,
           })
           await tx
-            .update(schema.groupDepartures)
+            .update(schema.umrahFlightGroups)
             .set({
               status: reopenedStatus,
               closedReason: null,
               updatedAt: now,
             })
-            .where(eq(schema.groupDepartures.id, dep.id))
+            .where(eq(schema.umrahFlightGroups.id, fg.id))
         }
       }
     }
@@ -1502,14 +1420,14 @@ export async function toggleGroupPackageActive(id: string, isActive: boolean) {
         status: activeCheck.data ? "published" : "dismissed",
         updatedAt: now,
       })
-      .where(eq(schema.vendorSyncItems.publishedPackageId, idCheck.data))
+      .where(eq(schema.vendorSyncItems.publishedOptionId, idCheck.data))
 
     await recordAuditLog(
       {
         actorId: session.user.id,
         actorRole: session.user.role,
         action: "group_package.toggle_active",
-        entityType: "group_package",
+        entityType: "umrah_package_option",
         entityId: idCheck.data,
         after: { isActive: activeCheck.data },
       },
@@ -1538,12 +1456,15 @@ export async function deleteGroupPackage(id: string) {
     }
   }
 
-  const [existingPkg] = await db
-    .select({ slug: schema.groupPackages.slug })
-    .from(schema.groupPackages)
-    .where(eq(schema.groupPackages.id, idCheck.data))
+  const [existingOpt] = await db
+    .select({
+      slug: schema.umrahPackageOptions.slug,
+      flightGroupId: schema.umrahPackageOptions.flightGroupId,
+    })
+    .from(schema.umrahPackageOptions)
+    .where(eq(schema.umrahPackageOptions.id, idCheck.data))
     .limit(1)
-  const targetSlug = existingPkg?.slug ?? null
+  const targetSlug = existingOpt?.slug ?? null
   const now = new Date()
 
   try {
@@ -1551,18 +1472,18 @@ export async function deleteGroupPackage(id: string) {
       await tx
         .update(schema.vendorSyncItems)
         .set({ status: "dismissed", updatedAt: now })
-        .where(eq(schema.vendorSyncItems.publishedPackageId, idCheck.data))
+        .where(eq(schema.vendorSyncItems.publishedOptionId, idCheck.data))
 
       await tx
-        .delete(schema.groupPackages)
-        .where(eq(schema.groupPackages.id, idCheck.data))
+        .delete(schema.umrahPackageOptions)
+        .where(eq(schema.umrahPackageOptions.id, idCheck.data))
 
       await recordAuditLog(
         {
           actorId: session.user.id,
           actorRole: session.user.role,
           action: "group_package.delete",
-          entityType: "group_package",
+          entityType: "umrah_package_option",
           entityId: idCheck.data,
         },
         tx
@@ -1584,34 +1505,36 @@ export async function deleteGroupPackage(id: string) {
     if (isForeignKeyError(err)) {
       await withTransaction(async (tx) => {
         await tx
-          .update(schema.groupPackages)
-          .set({ isActive: false, updatedAt: now })
-          .where(eq(schema.groupPackages.id, idCheck.data))
+          .update(schema.umrahPackageOptions)
+          .set({ isPublished: false, updatedAt: now })
+          .where(eq(schema.umrahPackageOptions.id, idCheck.data))
 
-        await tx
-          .update(schema.groupDepartures)
-          .set({
-            status: "closed",
-            closedReason: "manual_admin",
-            updatedAt: now,
-          })
-          .where(
-            sql`${schema.groupDepartures.packageId} = ${idCheck.data} AND ${schema.groupDepartures.status} IN ('open', 'filling_fast')`
-          )
+        if (existingOpt?.flightGroupId) {
+          await tx
+            .update(schema.umrahFlightGroups)
+            .set({
+              status: "closed",
+              closedReason: "manual_admin",
+              updatedAt: now,
+            })
+            .where(
+              sql`${schema.umrahFlightGroups.id} = ${existingOpt.flightGroupId} AND ${schema.umrahFlightGroups.status} IN ('open', 'filling_fast')`
+            )
+        }
 
         await tx
           .update(schema.vendorSyncItems)
           .set({ status: "dismissed", updatedAt: now })
-          .where(eq(schema.vendorSyncItems.publishedPackageId, idCheck.data))
+          .where(eq(schema.vendorSyncItems.publishedOptionId, idCheck.data))
 
         await recordAuditLog(
           {
             actorId: session.user.id,
             actorRole: session.user.role,
             action: "group_package.soft_deactivate",
-            entityType: "group_package",
+            entityType: "umrah_package_option",
             entityId: idCheck.data,
-            after: { isActive: false, childDeparturesClosed: true },
+            after: { isActive: false },
           },
           tx
         )
@@ -1624,7 +1547,7 @@ export async function deleteGroupPackage(id: string) {
         packagesMutated: true,
       })
       const msg =
-        "This group package is referenced by existing applications or departure batches and cannot be permanently deleted. It has been deactivated and open departures closed instead."
+        "This package option is referenced by existing applications and cannot be permanently deleted. It has been unpublished instead."
       return {
         success: false as const,
         softDeleted: true as const,
@@ -1642,13 +1565,6 @@ export async function deleteGroupPackage(id: string) {
   }
 }
 
-// ==========================================
-// 2. GROUP DEPARTURE BATCHES CRUD & CLONING
-// ==========================================
-
-const KNOWN_GATEWAY_AIRPORT_RE =
-  /(^|[-_])(LHE|KHI|ISB|PEW|MUX|SKT|LYP|UET)(?=$|[-_])/i
-
 function shiftIsoCalendarDate(isoDate: string, offsetDays: number): string {
   if (offsetDays === 0) return isoDate
   const [yearStr, monthStr, dayStr] = isoDate.split("-")
@@ -1662,17 +1578,8 @@ function shiftIsoCalendarDate(isoDate: string, offsetDays: number): string {
   return `${ny}-${nm}-${nd}`
 }
 
-function adaptRoutingAirportCode(
-  rawText: string | null,
-  sourceAirportCode: string,
-  targetAirportCode: string
-): string | null {
-  if (!rawText) return null
-  const src = sourceAirportCode.trim().toUpperCase()
-  const dst = targetAirportCode.trim().toUpperCase()
-  if (!src || !dst || src === dst) return rawText
-  return rawText.replace(new RegExp(`\\b${src}\\b`, "g"), dst)
-}
+const KNOWN_GATEWAY_AIRPORT_RE =
+  /(^|[-_])(LHE|KHI|ISB|PEW|MUX|SKT|LYP|UET)(?=$|[-_])/i
 
 function buildCollisionSafeClonedBatchCode(
   sourceBatchCode: string,
@@ -1824,38 +1731,40 @@ export async function cloneGroupDepartureBatch(rawInput: unknown) {
     const txRes = await withTransaction(async (tx) => {
       const [sourceRow] = await tx
         .select({
-          dep: schema.groupDepartures,
-          pkgSlug: schema.groupPackages.slug,
-          pkgIsActive: schema.groupPackages.isActive,
-          pkgMode: schema.groupPackages.packageMode,
-          pkgAirlineId: schema.groupPackages.airlineId,
+          fg: schema.umrahFlightGroups,
           sourceAirportCode: schema.departureCities.airportCode,
         })
-        .from(schema.groupDepartures)
-        .innerJoin(
-          schema.groupPackages,
-          eq(schema.groupDepartures.packageId, schema.groupPackages.id)
-        )
+        .from(schema.umrahFlightGroups)
         .innerJoin(
           schema.departureCities,
-          eq(schema.groupDepartures.departureCityId, schema.departureCities.id)
+          eq(
+            schema.umrahFlightGroups.departureCityId,
+            schema.departureCities.id
+          )
         )
-        .where(eq(schema.groupDepartures.id, validated.sourceBatchId))
+        .where(eq(schema.umrahFlightGroups.id, validated.sourceBatchId))
         .limit(1)
 
       if (!sourceRow) {
         throw new GroupTransactionAbortError(
-          "Source departure batch not found.",
+          "Source flight group not found.",
           "NOT_FOUND"
         )
       }
 
+      if (!sourceRow.fg.departureDate || !sourceRow.fg.returnDate) {
+        throw new GroupTransactionAbortError(
+          "Cannot clone a land-only flight group without departure/return dates.",
+          "VALIDATION_ERROR"
+        )
+      }
+
       let sourceAirlineIata: string | null = null
-      if (sourceRow.pkgAirlineId) {
+      if (sourceRow.fg.airlineId) {
         const [alRow] = await tx
           .select({ iataCode: schema.airlines.iataCode })
           .from(schema.airlines)
-          .where(eq(schema.airlines.id, sourceRow.pkgAirlineId))
+          .where(eq(schema.airlines.id, sourceRow.fg.airlineId))
           .limit(1)
         sourceAirlineIata = alRow?.iataCode ?? null
       }
@@ -1876,45 +1785,42 @@ export async function cloneGroupDepartureBatch(rawInput: unknown) {
       }
 
       const existingBatchRows = await tx
-        .select({ batchCode: schema.groupDepartures.batchCode })
-        .from(schema.groupDepartures)
+        .select({ batchCode: schema.umrahFlightGroups.batchCode })
+        .from(schema.umrahFlightGroups)
       const usedBatchCodesUpper = new Set(
         existingBatchRows.map((row) => row.batchCode.trim().toUpperCase())
       )
 
       const clonedDepartureDate = shiftIsoCalendarDate(
-        sourceRow.dep.departureDate,
+        sourceRow.fg.departureDate,
         validated.departureDateOffsetDays
       )
       const clonedReturnDate = shiftIsoCalendarDate(
-        sourceRow.dep.returnDate,
+        sourceRow.fg.returnDate,
         validated.departureDateOffsetDays
       )
 
       const todayPktIso = getTodayPktIsoDate()
-      const isParentInactive = !sourceRow.pkgIsActive
       const isPastDepartureDate = clonedDepartureDate < todayPktIso
       const clonedStatus = computeInventorySeatStatus({
-        totalSeats: sourceRow.dep.totalSeats,
+        totalSeats: sourceRow.fg.totalSeats,
         bookedSeats: 0,
-        forceClosed: isParentInactive || isPastDepartureDate,
+        forceClosed: isPastDepartureDate,
       })
       const clonedClosedReason: "manual_admin" | "expired" | null =
         clonedStatus === "closed"
-          ? isParentInactive
-            ? "manual_admin"
-            : isPastDepartureDate
-              ? "expired"
-              : "manual_admin"
+          ? isPastDepartureDate
+            ? "expired"
+            : "manual_admin"
           : null
 
-      const clonedBatches: Array<typeof schema.groupDepartures.$inferSelect> =
+      const clonedBatches: Array<typeof schema.umrahFlightGroups.$inferSelect> =
         []
 
       for (const targetCityId of uniqueTargetCityIds) {
         const targetCity = cityById.get(targetCityId)!
         const batchCode = buildCollisionSafeClonedBatchCode(
-          sourceRow.dep.batchCode,
+          sourceRow.fg.batchCode,
           sourceRow.sourceAirportCode,
           targetCity.airportCode,
           usedBatchCodesUpper
@@ -1923,66 +1829,56 @@ export async function cloneGroupDepartureBatch(rawInput: unknown) {
         const clonedCanonicalKey =
           buildNormalizedCanonicalFlightKey({
             gatewayCode: targetCity.airportCode,
-            arrivalAirportCode: sourceRow.dep.arrivalAirportCode || "JED",
+            arrivalAirportCode: sourceRow.fg.arrivalAirportCode || "JED",
             outboundDate: clonedDepartureDate,
             returnDate: clonedReturnDate,
             airlineIataCode: sourceAirlineIata,
-            outboundFlightNumber: sourceRow.dep.outboundFlightNumber,
-            returnFlightNumber: sourceRow.dep.returnFlightNumber,
-            packageMode: sourceRow.pkgMode,
-            stopsCount: sourceRow.dep.stopsCount,
-            viaAirportCode: sourceRow.dep.viaAirportCode,
+            outboundFlightNumber: sourceRow.fg.outboundFlightNo,
+            returnFlightNumber: sourceRow.fg.returnFlightNo,
+            packageMode: sourceRow.fg.packageMode,
+            stopsCount: sourceRow.fg.stopsCount,
+            viaAirportCode: sourceRow.fg.viaAirportCode,
           }) || null
 
         const [inserted] = await tx
-          .insert(schema.groupDepartures)
+          .insert(schema.umrahFlightGroups)
           .values({
-            packageId: sourceRow.dep.packageId,
             batchCode,
+            supplierId: sourceRow.fg.supplierId,
+            vendorExternalRef: `CLONE-${crypto.randomBytes(6).toString("hex").toUpperCase()}`,
+            packageMode: sourceRow.fg.packageMode,
             departureCityId: targetCity.id,
-            arrivalAirportCode: sourceRow.dep.arrivalAirportCode,
+            arrivalAirportCode: sourceRow.fg.arrivalAirportCode,
+            airlineId: sourceRow.fg.airlineId,
+            airlineNameSnapshot: sourceRow.fg.airlineNameSnapshot,
             canonicalFlightKey: clonedCanonicalKey,
             departureDate: clonedDepartureDate,
             returnDate: clonedReturnDate,
-            totalSeats: sourceRow.dep.totalSeats,
+            durationDays: sourceRow.fg.durationDays,
+            totalSeats: sourceRow.fg.totalSeats,
             bookedSeats: 0,
             status: clonedStatus,
             closedReason: clonedClosedReason,
-            quadPriceOverridePkr: sourceRow.dep.quadPriceOverridePkr,
-            triplePriceOverridePkr: sourceRow.dep.triplePriceOverridePkr,
-            doublePriceOverridePkr: sourceRow.dep.doublePriceOverridePkr,
-            sharingPriceOverridePkr: sourceRow.dep.sharingPriceOverridePkr,
-            quintPriceOverridePkr: sourceRow.dep.quintPriceOverridePkr,
-            outboundFlightNumber: sourceRow.dep.outboundFlightNumber,
-            outboundTime: sourceRow.dep.outboundTime,
-            outboundArrivalTime: sourceRow.dep.outboundArrivalTime,
-            outboundArrivesNextDay: sourceRow.dep.outboundArrivesNextDay,
-            returnFlightNumber: sourceRow.dep.returnFlightNumber,
-            returnTime: sourceRow.dep.returnTime,
-            returnArrivalTime: sourceRow.dep.returnArrivalTime,
-            returnArrivesNextDay: sourceRow.dep.returnArrivesNextDay,
-            flightScheduleSummary: adaptRoutingAirportCode(
-              sourceRow.dep.flightScheduleSummary,
-              sourceRow.sourceAirportCode,
-              targetCity.airportCode
-            ),
-            routingNote: adaptRoutingAirportCode(
-              sourceRow.dep.routingNote,
-              sourceRow.sourceAirportCode,
-              targetCity.airportCode
-            ),
-            baggageAllowance: sourceRow.dep.baggageAllowance,
-            outboundBaggageKg: sourceRow.dep.outboundBaggageKg,
-            returnBaggageKg: sourceRow.dep.returnBaggageKg,
-            isDirect: sourceRow.dep.isDirect,
-            stopsCount: sourceRow.dep.stopsCount,
-            viaAirportCode: sourceRow.dep.viaAirportCode,
-            segmentsJson: sourceRow.dep.segmentsJson,
-            seatsPlus: sourceRow.dep.seatsPlus,
+            outboundFlightNo: sourceRow.fg.outboundFlightNo,
+            outboundDepTime: sourceRow.fg.outboundDepTime,
+            outboundArrTime: sourceRow.fg.outboundArrTime,
+            outboundArrivesNextDay: sourceRow.fg.outboundArrivesNextDay,
+            returnFlightNo: sourceRow.fg.returnFlightNo,
+            returnDepTime: sourceRow.fg.returnDepTime,
+            returnArrTime: sourceRow.fg.returnArrTime,
+            returnArrivesNextDay: sourceRow.fg.returnArrivesNextDay,
+            baggageLabel: sourceRow.fg.baggageLabel,
+            outboundBaggageKg: sourceRow.fg.outboundBaggageKg,
+            returnBaggageKg: sourceRow.fg.returnBaggageKg,
+            isDirect: sourceRow.fg.isDirect,
+            stopsCount: sourceRow.fg.stopsCount,
+            viaAirportCode: sourceRow.fg.viaAirportCode,
+            segmentsJson: sourceRow.fg.segmentsJson,
+            seatsPlus: sourceRow.fg.seatsPlus,
           })
           .returning()
 
-        clonedBatches.push(inserted)
+        clonedBatches.push(inserted!)
       }
 
       await recordAuditLog(
@@ -1990,10 +1886,10 @@ export async function cloneGroupDepartureBatch(rawInput: unknown) {
           actorId: session.user.id,
           actorRole: session.user.role,
           action: "group_departure.clone",
-          entityType: "group_departure",
-          entityId: sourceRow.dep.id,
+          entityType: "umrah_flight_group",
+          entityId: sourceRow.fg.id,
           after: {
-            sourceBatchCode: sourceRow.dep.batchCode,
+            sourceBatchCode: sourceRow.fg.batchCode,
             departureDateOffsetDays: validated.departureDateOffsetDays,
             clonedBatchIds: clonedBatches.map((b) => b.id),
             clonedBatchCodes: clonedBatches.map((b) => b.batchCode),
@@ -2004,13 +1900,10 @@ export async function cloneGroupDepartureBatch(rawInput: unknown) {
 
       await bumpInventoryRevisionTx(tx)
 
-      return { pkgSlug: sourceRow.pkgSlug, clonedBatches }
+      return { clonedBatches }
     })
 
-    revalidateGroupInventoryPaths({
-      extraPathsOrSlugs: [txRes.pkgSlug],
-      packagesMutated: true,
-    })
+    revalidateGroupInventoryPaths({ packagesMutated: true })
 
     return {
       success: true as const,
@@ -2029,13 +1922,13 @@ export async function cloneGroupDepartureBatch(rawInput: unknown) {
         success: false as const,
         code: "DUPLICATE_BATCH_CODE" as const,
         error:
-          "Generated batch code conflicted with an existing departure batch.",
+          "Generated batch code conflicted with an existing flight group.",
       }
     }
     return {
       success: false as const,
       error:
-        err instanceof Error ? err.message : "Failed to clone departure batch.",
+        err instanceof Error ? err.message : "Failed to clone flight group.",
     }
   }
 }
@@ -2055,8 +1948,8 @@ export async function deleteGroupDeparture(id: string) {
   try {
     await withTransaction(async (tx) => {
       await tx
-        .delete(schema.groupDepartures)
-        .where(eq(schema.groupDepartures.id, idCheck.data))
+        .delete(schema.umrahFlightGroups)
+        .where(eq(schema.umrahFlightGroups.id, idCheck.data))
 
       await recordAuditLog(
         {
@@ -2082,13 +1975,13 @@ export async function deleteGroupDeparture(id: string) {
     if (isForeignKeyError(err)) {
       await withTransaction(async (tx) => {
         await tx
-          .update(schema.groupDepartures)
+          .update(schema.umrahFlightGroups)
           .set({
             status: "closed",
             closedReason: "manual_admin",
             updatedAt: new Date(),
           })
-          .where(eq(schema.groupDepartures.id, idCheck.data))
+          .where(eq(schema.umrahFlightGroups.id, idCheck.data))
 
         await recordAuditLog(
           {

@@ -903,7 +903,13 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
         logOutput: () => undefined,
       }
     )
-    expect(resShrink.outcomes.jinnah?.status).toBe("error")
+    expect(resShrink.outcomes.jinnah?.status).toBe("synced")
+    expect(resShrink.outcomes.jinnah?.jinnahSweepCompleted).toBe(false)
+    expect(
+      resShrink.outcomes.jinnah?.secondaryWarnings?.some((w) =>
+        w.includes("totalPages shrank mid-sweep")
+      )
+    ).toBe(true)
     const afterShrinkCursor = loadOrInitState(paths).state.jinnahCursor
     expect(afterShrinkCursor.nextPage).toBe(1)
     expect(afterShrinkCursor.totalPages).toBe(1)
@@ -1739,6 +1745,12 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
     expect(seedSrc).toContain("defaultUmrahMarkupPkr")
 
     // 2. E-132 / E-133 schema fields validate cleanly
+    const futurePktBaseIso = new Date(Date.now() + 5 * 3_600_000)
+      .toISOString()
+      .slice(0, 10)
+    const futurePkgDateA = addDays(futurePktBaseIso, 45)
+    const futurePkgDateB = addDays(futurePktBaseIso, 46)
+    const futureTicketDate = addDays(futurePktBaseIso, 50)
     const tfcPayloadRaw = {
       schemaVersion: "al-ramlah-vendor-sync/v2",
       vendor: "tfctours",
@@ -1749,18 +1761,18 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
       },
       packages: [
         {
-          ...makeSaerPackage("TFC-UPSKY-1", "2026-12-25"),
+          ...makeSaerPackage("TFC-UPSKY-1", futurePkgDateA),
           vendorExternalRef: "tfc:upsky:1",
           flightGroupKey: "tfc:upsky:1",
           upstreamSource: "upsky",
           outboundFlight: {
-            ...makeSaerPackage("TFC-UPSKY-1", "2026-12-25").outboundFlight!,
+            ...makeSaerPackage("TFC-UPSKY-1", futurePkgDateA).outboundFlight!,
             arrivesNextDay: true,
           },
           giftedInclusions: ["  Free Ihram Kit  ", "Umrah Bag"],
         },
         {
-          ...makeSaerPackage("TFC-NATIVE-1", "2026-12-26"),
+          ...makeSaerPackage("TFC-NATIVE-1", futurePkgDateB),
           vendorExternalRef: "tfc:native:1",
           flightGroupKey: "tfc:native:1",
           upstreamSource: "tfctours",
@@ -1769,11 +1781,11 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
       ],
       tickets: [
         makeTicket("tfc-tkt-upsky", "umrah", {
-          outboundDate: "2027-01-20", // Spec 0063 AC-3: keep fixture in future PKT window
+          outboundDate: futureTicketDate, // Spec 0063 AC-3: keep fixture in future PKT window
           upstreamSource: "upsky",
         }),
         makeTicket("tfc-tkt-native", "umrah", {
-          outboundDate: "2027-01-20", // Spec 0063 AC-3: keep fixture in future PKT window
+          outboundDate: futureTicketDate, // Spec 0063 AC-3: keep fixture in future PKT window
           upstreamSource: "tfctours",
         }),
       ],
@@ -1814,7 +1826,42 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
     }) => {
       const insertedPackages: Array<Record<string, unknown>> = []
       const updatedPackages: Array<Record<string, unknown>> = []
+      const updatedOptionsByFgId = new Map<string, Record<string, unknown>>()
       const upsertedSyncItems: Array<Record<string, unknown>> = []
+      const insertedFgIds: string[] = []
+      const existingPkgOptions = (params.existingPublishedPkgs ?? []).map(
+        (p) => ({
+          id: String(p.id),
+          flightGroupId: String(p.flightGroupId ?? `fg-${p.id}`),
+          supplierId: p.supplierId,
+          vendorExternalRef: p.vendorExternalRef,
+          rawOptionRef: p.rawOptionRef ?? p.vendorExternalRef,
+          slug: p.slug,
+          title: p.title,
+          isPublished: p.isActive ?? true,
+          lockRetailPrices: p.customMarkupOverride ?? false,
+          lockCuratedHotels: p.isCuratedInStudio ?? false,
+          sharingPkr: p.sharingPricePkr ?? null,
+          quintPkr: p.quintPricePkr ?? null,
+          quadPkr: p.quadPricePkr ?? null,
+          triplePkr: p.triplePricePkr ?? null,
+          doublePkr: p.doublePricePkr ?? null,
+          cwbPkr: p.childWithoutBedPricePkr ?? null,
+          infantPkr: p.infantPricePkr ?? null,
+          giftedInclusions: p.giftedInclusions ?? [],
+        })
+      )
+      const existingFlightGroups = (params.existingPublishedPkgs ?? []).map(
+        (p) => ({
+          id: String(p.flightGroupId ?? `fg-${p.id}`),
+          supplierId: p.supplierId,
+          vendorExternalRef: p.vendorExternalRef,
+          packageMode: "with_flight",
+          bookedSeats: 0,
+          status: "open",
+          closedReason: null,
+        })
+      )
 
       const buildSelectResult = (rows: unknown[]) => ({
         orderBy: () => ({
@@ -1862,8 +1909,10 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
                   sortOrder: 1,
                 },
               ]
-            } else if (table === schema.groupPackages) {
-              rows = params.existingPublishedPkgs ?? []
+            } else if (table === schema.umrahFlightGroups) {
+              rows = existingFlightGroups
+            } else if (table === schema.umrahPackageOptions) {
+              rows = existingPkgOptions
             }
             return {
               where: () => buildSelectResult(rows),
@@ -1876,16 +1925,25 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
             const arr = Array.isArray(batch)
               ? (batch as Array<Record<string, unknown>>)
               : [batch as Record<string, unknown>]
-            if (table === schema.groupPackages) insertedPackages.push(...arr)
+            if (table === schema.umrahPackageOptions) insertedPackages.push(...arr)
             if (table === schema.vendorSyncItems) upsertedSyncItems.push(...arr)
+            const returningRows =
+              table === schema.suppliers
+                ? [params.supplierRows[0]]
+                : arr.map((item, idx) => {
+                    const id =
+                      typeof item.id === "string"
+                        ? item.id
+                        : `ins-${String(item.vendorExternalRef ?? idx)}`
+                    if (table === schema.umrahFlightGroups) {
+                      insertedFgIds.push(id)
+                    }
+                    return { id, ...item }
+                  })
             return {
-              onConflictDoUpdate: async () => {
-                if (table === schema.vendorSyncItems) {
-                  // Already captured in upsertedSyncItems
-                }
-                return []
-              },
-              returning: async () => [params.supplierRows[0]],
+              onConflictDoUpdate: async () => [],
+              onConflictDoNothing: async () => [],
+              returning: async () => returningRows,
               then: (resolve: (v: unknown[]) => void) => resolve([]),
             }
           },
@@ -1893,12 +1951,15 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
         update: (table: unknown) => ({
           set: (patch: Record<string, unknown>) => ({
             where: async () => {
-              if (table === schema.groupPackages) {
+              if (table === schema.umrahPackageOptions) {
                 updatedPackages.push(patch)
               }
               return []
             },
           }),
+        }),
+        delete: () => ({
+          where: async () => [],
         }),
       }
 
@@ -1907,7 +1968,13 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
         params.payload,
         { autoPublish: true }
       )
-      return { summary, insertedPackages, updatedPackages, upsertedSyncItems }
+      return {
+        summary,
+        insertedPackages,
+        updatedPackages,
+        updatedOptionsByFgId,
+        upsertedSyncItems,
+      }
     }
 
     // 3. E-111 (Spec 0068 AC-2): Active upsky_mcp marks TFC upstreamSource="upsky" as visibilityMode="backup_standby" while native TFC publishes as "live" with giftedInclusions
@@ -1923,14 +1990,22 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
     expect(tfcWithActiveUpsky.summary.autoPublishedTickets).toBe(2)
     expect(tfcWithActiveUpsky.summary.stagedTickets).toBe(0)
     const nativeTfcPkg = tfcWithActiveUpsky.insertedPackages.find(
-      (p) => p.vendorExternalRef === "tfc:native:1"
+      (p) =>
+        p.vendorExternalRef === "tfc:native:1" ||
+        String(p.vendorExternalRef ?? "").startsWith("tfc:native:1")
     )
     const standbyTfcPkg = tfcWithActiveUpsky.insertedPackages.find(
-      (p) => p.vendorExternalRef === "tfc:upsky:1"
+      (p) =>
+        p.vendorExternalRef === "tfc:upsky:1" ||
+        String(p.vendorExternalRef ?? "").startsWith("tfc:upsky:1")
     )
-    expect(nativeTfcPkg?.visibilityMode).toBe("live")
-    expect(standbyTfcPkg?.visibilityMode).toBe("backup_standby")
     expect(nativeTfcPkg?.giftedInclusions).toEqual(["5L Zamzam Included"])
+    const visibilityUpdates = tfcWithActiveUpsky.updatedPackages
+      .map((u) => u.visibilityMode)
+      .filter((v): v is string => typeof v === "string")
+    expect(visibilityUpdates).toContain("live")
+    expect(visibilityUpdates).toContain("backup_standby")
+    expect(standbyTfcPkg).toBeDefined()
 
     // Without active upsky_mcp, BOTH TFC packages auto-publish
     const tfcWithoutUpsky = await runIngestWithMockTx({
@@ -1945,7 +2020,7 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
       vendor: "jinnah",
       exportedAtIso: "2026-12-08T08:00:00.000Z",
       packages: [
-        makeJinnahPackage("UG-777", "2026-12-25", 15, [
+        makeJinnahPackage("UG-777", futurePkgDateA, 15, [
           { optionRef: "UP-777", sharing: 240_000 },
         ]),
       ],
@@ -1977,10 +2052,11 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
       ],
     })
     expect(jinnahRes.summary.autoUpdatedPackages).toBe(1)
-    expect(jinnahRes.updatedPackages[0]?.slug).toBeDefined()
-    expect(String(jinnahRes.updatedPackages[0]?.slug)).not.toMatch(/jinnah/i)
-    expect(jinnahRes.updatedPackages[0]?.sharingPricePkr).toBe(240_000)
-    expect(jinnahRes.updatedPackages[0]?.infantPricePkr).toBe(57_500)
+    const jinnahPkgRow =
+      jinnahRes.insertedPackages[0] ??
+      jinnahRes.updatedPackages.find((p) => p.sharingPkr !== undefined)
+    expect(jinnahPkgRow?.sharingPkr).toBe(240_000)
+    expect(jinnahPkgRow?.infantPkr).toBe(55_000) // V2 vendor-policy defaultInfantMarkupValue: 0
   })
 
   it("resets Jinnah cursor on mid-sweep totalPages shrink without livelocking next cycle, propagates portalMeta on jinnahPhase2Only waves, and skips disabledVendors / isActive=false with 0 transport calls", async () => {
@@ -2144,7 +2220,13 @@ describe("Spec 0047 Phase 2: Drip Sync Runner & Platform Hardening (E-030..E-043
       )
     ).toBe(true)
 
-    expect(cycle1.outcomes.jinnah?.status).toBe("error")
+    expect(cycle1.outcomes.jinnah?.status).toBe("synced")
+    expect(cycle1.outcomes.jinnah?.jinnahSweepCompleted).toBe(false)
+    expect(
+      cycle1.outcomes.jinnah?.secondaryWarnings?.some((w) =>
+        w.includes("totalPages shrank mid-sweep")
+      )
+    ).toBe(true)
     expect(jinnahPagesRequested).toEqual([2])
     const stateAfterShrink = loadOrInitState(paths).state
     expect(stateAfterShrink.jinnahCursor.nextPage).toBe(1)

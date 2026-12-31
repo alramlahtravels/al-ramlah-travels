@@ -124,12 +124,26 @@ export interface GroupItineraryMultiHotelOptionInput {
   madinahShuttle?: boolean
 }
 
+export interface GroupItineraryStayLegInput {
+  legOrder: number
+  city: "makkah" | "madinah"
+  hotelNameSnapshot: string
+  starsSnapshot?: number | null
+  distanceMetersSnapshot?: number | null
+  isShuttle?: boolean | null
+  propertyGuarantee?: "exact" | "or_similar_pool" | null
+  nights: number
+  checkInDate?: string | null
+  checkOutDate?: string | null
+}
+
 export interface GroupItineraryPackageInput {
   id?: string | null
   title?: string | null
   packageMode?: "with_flight" | "land_only" | null
   makkahNights?: number | null
   madinahNights?: number | null
+  stayLegs?: ReadonlyArray<GroupItineraryStayLegInput> | null
   makkahHotel?: GroupItineraryHotelInput | null
   madinahHotel?: GroupItineraryHotelInput | null
   makkahHotelNameSnapshot?: string | null
@@ -594,6 +608,48 @@ function buildResolvedHotelsFromLegacyPackage(
       resolutionTier: "unavailable",
       snapshotUnavailable: true,
       snapshotUnavailableMessage: SNAPSHOT_UNAVAILABLE_MESSAGE,
+    }
+  }
+
+  // Non-option single-hotel V2 stay legs (no selectedHotelOptionCode or direct V2 package option)
+  const v2Legs = groupPackage.stayLegs ?? []
+  if (v2Legs.length > 0) {
+    const sorted = [...v2Legs].sort((a, b) => a.legOrder - b.legOrder)
+    const makkahLeg = sorted.find((l) => l.city === "makkah")
+    const madinahLeg = sorted.find((l) => l.city === "madinah")
+    const mapLeg = (l: GroupItineraryStayLegInput): ResolvedGroupHotelStay => ({
+      leg: l.legOrder,
+      city: l.city,
+      hotelName: l.hotelNameSnapshot,
+      starRating:
+        typeof l.starsSnapshot === "number" && l.starsSnapshot >= 1 && l.starsSnapshot <= 5
+          ? Math.round(l.starsSnapshot)
+          : null,
+      distanceLabel: formatItineraryDistanceLabel(
+        l.distanceMetersSnapshot ?? null,
+        l.isShuttle ?? false,
+        null
+      ),
+      nights: Math.max(0, Math.round(l.nights)),
+      isShuttle: Boolean(l.isShuttle),
+      orSimilar: l.propertyGuarantee === "or_similar_pool",
+      checkInDate: l.checkInDate ?? null,
+      checkOutDate: l.checkOutDate ?? null,
+    })
+    const makkahHotel = makkahLeg ? mapLeg(makkahLeg) : null
+    const madinahHotel = madinahLeg ? mapLeg(madinahLeg) : null
+    return {
+      makkahHotel,
+      madinahHotel,
+      selectedOptionLabel:
+        makkahHotel || madinahHotel
+          ? sorted.map((l) => l.hotelNameSnapshot).join(" & ")
+          : null,
+      matchedOption: Boolean(makkahHotel || madinahHotel),
+      resolutionTier:
+        makkahHotel || madinahHotel ? "legacy_package_master" : "unavailable",
+      snapshotUnavailable: false,
+      snapshotUnavailableMessage: null,
     }
   }
 
@@ -1143,7 +1199,7 @@ export async function resolveGroupBookingItineraryWithSync(
       .from(schema.vendorSyncItems)
       .where(
         and(
-          eq(schema.vendorSyncItems.publishedPackageId, packageId),
+          eq(schema.vendorSyncItems.publishedOptionId, packageId),
           eq(schema.vendorSyncItems.itemKind, "umrah_package"),
           eq(schema.vendorSyncItems.status, "published")
         )

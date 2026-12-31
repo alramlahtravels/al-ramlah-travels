@@ -178,8 +178,6 @@ export interface PlannerHotelItem {
   availableMealPlans: Array<
     "room_only" | "breakfast" | "half_board" | "full_board"
   >
-  validFrom?: string | null
-  validUntil?: string | null
   locationNotes?: string | null
   isFeatured: boolean
   isActive?: boolean

@@ -9,7 +9,6 @@ import * as schema from "@/db/schema"
 import {
   parseFlightSegmentsJsonb,
   parseRoomOccupancyRulesJsonb,
-  parseStayLegsJsonb,
 } from "@/db/schema/jsonb-parsers"
 import {
   getTodayPktIso,
@@ -25,6 +24,10 @@ import {
   buildCustomInquirySnapshot,
   captureGroupPackageSnapshotTx,
   captureGroupTicketSnapshotTx,
+  mapV2StayLegsToStayLegs,
+  pickV2OptionNetPrice,
+  pickV2OptionRetailPrice,
+  resolveV2PackageOptionTx,
 } from "@/lib/domain/inquiry-snapshot"
 import { addDaysToIsoDate } from "@/lib/domain/vendor-sync"
 import { buildHonestFlightSector } from "@/lib/umrah/display-formatters"
@@ -39,7 +42,6 @@ import {
   sanitizeAttributionInput,
   type AttributionPayload,
 } from "@/lib/seo/utm"
-import { resolveServerBookingOptionPricing } from "@/lib/umrah/flight-matrix-engine"
 import {
   resolveWholeRoomMultipleValidation,
   type RoomOccupancyRules,
@@ -379,7 +381,15 @@ const sharedBookingFields = {
 
 const umrahPackageInstantSchema = z.object({
   kind: z.literal("umrah_package"),
-  packageId: z.string().uuid("Invalid Umrah package ID"),
+  packageOptionId: z
+    .union([z.string().uuid(), z.literal(""), z.null(), z.undefined()])
+    .optional(),
+  flightGroupId: z
+    .union([z.string().uuid(), z.literal(""), z.null(), z.undefined()])
+    .optional(),
+  packageId: z
+    .union([z.string().uuid(), z.literal(""), z.null(), z.undefined()])
+    .optional(),
   departureId: z
     .union([z.string().uuid(), z.literal(""), z.null(), z.undefined()])
     .optional(),
@@ -633,30 +643,22 @@ export async function createInstantCatalogBookingAction(
 
   try {
     if (data.kind === "umrah_package") {
-      const serverPricing = await resolveServerBookingOptionPricing({
-        packageId: data.packageId,
-        departureId: data.departureId || null,
-        optionCode: data.optionCode ?? null,
-        roomType: data.roomType,
-      })
+      const requestedOptionId = (
+        data.packageOptionId ||
+        data.packageId ||
+        ""
+      ).trim()
+      const requestedFlightGroupId =
+        (data.flightGroupId || data.departureId || "").trim() || null
 
-      if (!serverPricing) {
+      if (!requestedOptionId) {
         return {
           success: false,
-          error:
-            "Selected Umrah flight package or hotel combination is currently unavailable.",
+          error: "A valid Umrah package option ID is required.",
+          fieldErrors: { packageId: "Invalid Umrah package ID" },
         }
       }
 
-      if (serverPricing.unitRetailPkr <= 0) {
-        return {
-          success: false,
-          error:
-            "Selected room occupancy tier is available On Request only. Please choose a published room tier or contact our concierge.",
-        }
-      }
-
-      const isLandOnly = serverPricing.packageMode === "land_only"
       const cleanPreferredArrivalDate =
         typeof data.preferredArrivalDate === "string" &&
         data.preferredArrivalDate.trim().length > 0
@@ -680,15 +682,6 @@ export async function createInstantCatalogBookingAction(
         }
       }
 
-      const landOnlyArrivalDate = isLandOnly ? cleanPreferredArrivalDate : null
-      const landOnlyDepartureDate =
-        isLandOnly && landOnlyArrivalDate
-          ? addDaysToIsoDate(
-              landOnlyArrivalDate,
-              Math.max(1, serverPricing.durationDays - 1)
-            )
-          : null
-
       const childrenWithBed = data.children
       const childrenWithoutBed = data.childrenWithoutBed ?? 0
       const totalChildren = childrenWithBed + childrenWithoutBed
@@ -696,39 +689,46 @@ export async function createInstantCatalogBookingAction(
       const pkgBedAndSeatCount = adults + totalChildren
       const pkgTotalPassportCount = pkgBedAndSeatCount + infants
 
-      if (
-        childrenWithoutBed > 0 &&
-        serverPricing.childWithoutBedRetailPkr <= 0
-      ) {
-        return {
-          success: false,
-          error:
-            "Child-Without-Bed pricing is not available for this option. Please add children with bed or request a custom quote.",
-          fieldErrors: {
-            childrenWithoutBed:
-              "Child-Without-Bed pricing is unavailable for this option.",
-          },
-        }
-      }
-
       const txResult = await withTransaction(async (tx) => {
-        const [pkgRow] = await tx
-          .select()
-          .from(schema.groupPackages)
-          .where(
-            and(
-              eq(schema.groupPackages.id, serverPricing.packageId),
-              eq(schema.groupPackages.isActive, true)
-            )
-          )
-          .limit(1)
+        const resolved = await resolveV2PackageOptionTx(tx, {
+          packageOptionId: requestedOptionId,
+          flightGroupId: requestedFlightGroupId,
+          optionCode: data.optionCode ?? null,
+          requirePublished: true,
+          excludeArchived: true,
+        })
 
-        if (!pkgRow) {
-          throw new Error("Selected Umrah package is no longer active.")
+        if (!resolved.ok) {
+          throw new Error(resolved.error)
+        }
+
+        const { option: optRow, flightGroup: fgRow, stayLegs } = resolved.data
+        const isLandOnly = fgRow.packageMode === "land_only"
+
+        const unitRetailPkr = pickV2OptionRetailPrice(optRow, data.roomType)
+        if (unitRetailPkr <= 0) {
+          throw new Error(
+            "Selected room occupancy tier is available On Request only. Please choose a published room tier or contact our concierge."
+          )
+        }
+        const unitNetPkr = pickV2OptionNetPrice(optRow, data.roomType)
+        const cwbRetailPkr = Math.max(0, Math.round(optRow.cwbPkr ?? 0))
+        const cwbNetPkr = optRow.netCwbPkr ?? null
+        const infantRetailPkr = Math.max(0, Math.round(optRow.infantPkr ?? 0))
+        const infantNetPkr = optRow.netInfantPkr ?? null
+
+        if (childrenWithoutBed > 0 && cwbRetailPkr <= 0) {
+          throw new BookingRoomValidationError(
+            "Child-Without-Bed pricing is not available for this option. Please add children with bed or request a custom quote.",
+            {
+              childrenWithoutBed:
+                "Child-Without-Bed pricing is unavailable for this option.",
+            }
+          )
         }
 
         const roomRules: RoomOccupancyRules = parseRoomOccupancyRulesJsonb(
-          pkgRow.roomOccupancyRulesJson
+          optRow.roomOccupancyRulesJson
         )
         const roomValidation = resolveWholeRoomMultipleValidation(
           data.roomType,
@@ -744,61 +744,53 @@ export async function createInstantCatalogBookingAction(
           })
         }
 
-        let liveDeparture:
-          typeof schema.groupDepartures.$inferSelect | undefined
-        if (serverPricing.departureId) {
-          const [dep] = await tx
-            .select()
-            .from(schema.groupDepartures)
-            .where(
-              and(
-                eq(schema.groupDepartures.id, serverPricing.departureId),
-                eq(schema.groupDepartures.packageId, serverPricing.packageId)
-              )
-            )
-            .limit(1)
-          if (!dep) {
-            throw new Error(
-              "Selected departure batch does not belong to this Umrah package."
-            )
-          }
-          if (dep.status !== "open" && dep.status !== "filling_fast") {
+        if (!isLandOnly) {
+          if (fgRow.status !== "open" && fgRow.status !== "filling_fast") {
             throw new Error(
               "This departure batch is closed or sold out. Please select another departure."
             )
           }
-          if (dep.departureDate < todayPktIso) {
+          if (fgRow.departureDate && fgRow.departureDate < todayPktIso) {
             throw new Error(
               "This departure date has already passed. Please choose an upcoming flight."
             )
           }
-          const seatsLeft = dep.totalSeats - dep.bookedSeats
+          const seatsLeft = fgRow.totalSeats - fgRow.bookedSeats
           if (seatsLeft < pkgBedAndSeatCount) {
             throw new Error(
-              `Only ${Math.max(0, seatsLeft)} seat(s) remain on ${dep.batchCode}, which cannot accommodate ${pkgBedAndSeatCount} seated pilgrim(s).`
+              `Only ${Math.max(0, seatsLeft)} seat(s) remain on ${fgRow.batchCode}, which cannot accommodate ${pkgBedAndSeatCount} seated pilgrim(s).`
             )
           }
-          liveDeparture = dep
         }
 
-        const hasUnpricedInfant =
-          infants > 0 && serverPricing.infantRetailPkr <= 0
+        const durationDays =
+          fgRow.durationDays ??
+          optRow.totalMakkahNights + optRow.totalMadinahNights + 1
+        const landOnlyArrivalDate = isLandOnly
+          ? cleanPreferredArrivalDate
+          : null
+        const landOnlyDepartureDate =
+          isLandOnly && landOnlyArrivalDate
+            ? addDaysToIsoDate(
+                landOnlyArrivalDate,
+                Math.max(1, durationDays - 1)
+              )
+            : null
+
+        const hasUnpricedInfant = infants > 0 && infantRetailPkr <= 0
         const agreedTotalPkr =
-          hotelBedCount * serverPricing.unitRetailPkr +
-          childrenWithoutBed * serverPricing.childWithoutBedRetailPkr +
-          infants * serverPricing.infantRetailPkr
+          hotelBedCount * unitRetailPkr +
+          childrenWithoutBed * cwbRetailPkr +
+          infants * infantRetailPkr
         const effectiveInfantNetPkr =
-          serverPricing.infantNetPkr !== null && serverPricing.infantNetPkr > 0
-            ? serverPricing.infantNetPkr
-            : serverPricing.infantRetailPkr
+          infantNetPkr !== null && infantNetPkr > 0
+            ? infantNetPkr
+            : infantRetailPkr
         const effectiveChildWithoutBedNetPkr =
-          serverPricing.childWithoutBedNetPkr !== null &&
-          serverPricing.childWithoutBedNetPkr > 0
-            ? serverPricing.childWithoutBedNetPkr
-            : serverPricing.childWithoutBedRetailPkr
+          cwbNetPkr !== null && cwbNetPkr > 0 ? cwbNetPkr : cwbRetailPkr
         const supplierNetCostPkr =
-          serverPricing.unitNetPkr !== null && serverPricing.unitNetPkr > 0
-            ? hotelBedCount * serverPricing.unitNetPkr +
+          unitNetPkr !== null && unitNetPkr > 0
+            ? hotelBedCount * unitNetPkr +
               childrenWithoutBed * effectiveChildWithoutBedNetPkr +
               infants * effectiveInfantNetPkr
             : 0
@@ -810,17 +802,19 @@ export async function createInstantCatalogBookingAction(
         const referenceNumber = await allocateUniqueReferenceNumber(tx)
         const now = new Date()
 
-        const hotelPairLabel = serverPricing.madinahHotelName
-          ? `${serverPricing.makkahHotelName} & ${serverPricing.madinahHotelName}`
-          : serverPricing.makkahHotelName
+        const mappedStays = mapV2StayLegsToStayLegs(stayLegs)
+        const makkahStay = mappedStays.find((s) => s.city === "makkah")
+        const madinahStay = mappedStays.find((s) => s.city === "madinah")
+        const makkahHotelName = makkahStay?.name ?? optRow.title
+        const madinahHotelName = madinahStay?.name ?? null
+        const hotelPairLabel = madinahHotelName
+          ? `${makkahHotelName} & ${madinahHotelName}`
+          : makkahHotelName
 
         const flightLegParts = [
-          serverPricing.batchCode ? `Batch ${serverPricing.batchCode}` : null,
-          serverPricing.outboundFlightNumber || serverPricing.returnFlightNumber
-            ? [
-                serverPricing.outboundFlightNumber,
-                serverPricing.returnFlightNumber,
-              ]
+          !isLandOnly && fgRow.batchCode ? `Batch ${fgRow.batchCode}` : null,
+          !isLandOnly && (fgRow.outboundFlightNo || fgRow.returnFlightNo)
+            ? [fgRow.outboundFlightNo, fgRow.returnFlightNo]
                 .filter(Boolean)
                 .join(" / ")
             : null,
@@ -837,9 +831,9 @@ export async function createInstantCatalogBookingAction(
           infants > 0 ? `${infants} infant(s)` : null,
         ].filter(Boolean)
 
-        const summaryLabel = `${serverPricing.packageTitle} · ${hotelPairLabel} (${data.roomType.toUpperCase()})`
+        const summaryLabel = `${optRow.title} · ${hotelPairLabel} (${data.roomType.toUpperCase()})`
         const customerPriceNotes = isLandOnly
-          ? `Land-Only Umrah Package: ${serverPricing.packageTitle} [Option ${serverPricing.optionCode}: ${hotelPairLabel}] (Room Tier: ${data.roomType.toUpperCase()}) — ${paxBreakdownParts.join(", ")} (${hotelBedCount} hotel bed(s); own flights arranged separately${
+          ? `Land-Only Umrah Package: ${optRow.title} [Option ${optRow.optionCode}: ${hotelPairLabel}] (Room Tier: ${data.roomType.toUpperCase()}) — ${paxBreakdownParts.join(", ")} (${hotelBedCount} hotel bed(s); own flights arranged separately${
               landOnlyArrivalDate
                 ? `; preferred KSA arrival ${landOnlyArrivalDate}`
                 : ""
@@ -848,77 +842,55 @@ export async function createInstantCatalogBookingAction(
                 ? " Excl. On-Request Infant Fare — concierge confirmation required."
                 : " Booking pending concierge confirmation and deposit verification."
             }`
-          : `Group Package: ${serverPricing.packageTitle}${flightSummarySuffix} [Option ${serverPricing.optionCode}: ${hotelPairLabel}] (Room Tier: ${data.roomType.toUpperCase()}) — ${paxBreakdownParts.join(", ")} (${hotelBedCount} hotel bed(s), ${pkgBedAndSeatCount} flight seat(s)).${
+          : `Group Package: ${optRow.title}${flightSummarySuffix} [Option ${optRow.optionCode}: ${hotelPairLabel}] (Room Tier: ${data.roomType.toUpperCase()}) — ${paxBreakdownParts.join(", ")} (${hotelBedCount} hotel bed(s), ${pkgBedAndSeatCount} flight seat(s)).${
               hasUnpricedInfant
                 ? " Excl. On-Request Infant Fare — concierge confirmation required."
                 : " Seats are soft-held pending deposit verification."
             }`
 
-        const derivedStayLegs =
-          serverPricing.stays && serverPricing.stays.length > 0
-            ? serverPricing.stays
-            : parseStayLegsJsonb(pkgRow.stayLegsJson)
-        const derivedCitySequence =
-          serverPricing.citySequence ??
-          inferCitySequenceFromStays(
-            derivedStayLegs,
-            isLandOnly
-              ? null
-              : (liveDeparture?.arrivalAirportCode ??
-                  serverPricing.arrivalAirportCode ??
-                  null)
-          )
+        const derivedCitySequence = inferCitySequenceFromStays(
+          mappedStays,
+          isLandOnly ? null : (fgRow.arrivalAirportCode ?? null)
+        )
         const expectedAirports = derivedCitySequence
           ? getExpectedAirportsForSequence(derivedCitySequence)
           : { entryAirport: "JED" as const, exitAirport: "JED" as const }
         const resolvedEntryAirport = isLandOnly
           ? null
-          : (coerceAirportCode(
-              liveDeparture?.arrivalAirportCode ??
-                serverPricing.arrivalAirportCode
-            ) ?? expectedAirports.entryAirport)
+          : (coerceAirportCode(fgRow.arrivalAirportCode) ??
+            expectedAirports.entryAirport)
         const resolvedExitAirport = isLandOnly
           ? null
           : expectedAirports.exitAirport
         const resolvedFlightRouteType: "direct" | "connecting" | null =
           isLandOnly
             ? null
-            : liveDeparture?.isDirect === false ||
-                (liveDeparture?.stopsCount ?? 0) > 0 ||
-                serverPricing.isDirect === false ||
-                (serverPricing.stopsCount ?? 0) > 0
+            : fgRow.isDirect === false || (fgRow.stopsCount ?? 0) > 0
               ? "connecting"
               : "direct"
 
         const snapshotBundle = await captureGroupPackageSnapshotTx(tx, {
-          packageRow: pkgRow,
-          departureRow: isLandOnly ? null : (liveDeparture ?? null),
-          supplierId: serverPricing.supplierId ?? pkgRow.supplierId ?? null,
-          airlineId: isLandOnly
-            ? null
-            : (serverPricing.airlineId ?? pkgRow.airlineId ?? null),
-          departureCityId: isLandOnly
-            ? null
-            : (liveDeparture?.departureCityId ??
-              serverPricing.departureCityId ??
-              null),
-          optionCode: serverPricing.optionCode.slice(0, 160),
-          fallbackMakkahHotelName: serverPricing.makkahHotelName,
-          fallbackMadinahHotelName: serverPricing.madinahHotelName,
-          fallbackMakkahNights: serverPricing.makkahNights,
-          fallbackMadinahNights: serverPricing.madinahNights,
-          fallbackBatchCode: isLandOnly ? null : serverPricing.batchCode,
+          optionRow: optRow,
+          flightGroupRow: isLandOnly ? null : fgRow,
+          stayLegs,
+          supplierId: optRow.supplierId ?? fgRow.supplierId ?? null,
+          airlineId: isLandOnly ? null : (fgRow.airlineId ?? null),
+          departureCityId: isLandOnly ? null : (fgRow.departureCityId ?? null),
+          optionCode: optRow.optionCode.slice(0, 160),
+          fallbackMakkahHotelName: makkahHotelName,
+          fallbackMadinahHotelName: madinahHotelName,
+          fallbackMakkahNights: optRow.totalMakkahNights,
+          fallbackMadinahNights: optRow.totalMadinahNights,
+          fallbackBatchCode: isLandOnly ? null : fgRow.batchCode,
           fallbackOutboundFlightNumber: isLandOnly
             ? null
-            : serverPricing.outboundFlightNumber,
-          fallbackReturnFlightNumber: isLandOnly
-            ? null
-            : serverPricing.returnFlightNumber,
-          fallbackDepartureDate: isLandOnly ? null : serverPricing.departureDate,
-          fallbackReturnDate: isLandOnly ? null : serverPricing.returnDate,
-          includesVisa: serverPricing.includesVisa,
-          includesTransport: serverPricing.includesTransport,
-          includesZiyarat: serverPricing.includesZiyarat,
+            : fgRow.outboundFlightNo,
+          fallbackReturnFlightNumber: isLandOnly ? null : fgRow.returnFlightNo,
+          fallbackDepartureDate: isLandOnly ? null : fgRow.departureDate,
+          fallbackReturnDate: isLandOnly ? null : fgRow.returnDate,
+          includesVisa: optRow.includesVisa,
+          includesTransport: optRow.includesTransport,
+          includesZiyarat: optRow.includesZiyarat,
           landOnly: isLandOnly
             ? {
                 preferredArrivalDate: landOnlyArrivalDate,
@@ -934,12 +906,12 @@ export async function createInstantCatalogBookingAction(
             infants,
           },
           pricing: {
-            unitRetailPkr: serverPricing.unitRetailPkr,
-            unitNetPkr: serverPricing.unitNetPkr,
-            cwbRetailPkr: serverPricing.childWithoutBedRetailPkr,
-            cwbNetPkr: serverPricing.childWithoutBedNetPkr,
-            infantRetailPkr: serverPricing.infantRetailPkr,
-            infantNetPkr: serverPricing.infantNetPkr,
+            unitRetailPkr,
+            unitNetPkr,
+            cwbRetailPkr,
+            cwbNetPkr,
+            infantRetailPkr,
+            infantNetPkr,
             totalRetailPkr: agreedTotalPkr,
             totalNetPkr: supplierNetCostPkr > 0 ? supplierNetCostPkr : null,
           },
@@ -973,37 +945,29 @@ export async function createInstantCatalogBookingAction(
             infants,
             totalPassportCount: pkgTotalPassportCount,
             bedAndSeatCount: pkgBedAndSeatCount,
-            includeVisa: serverPricing.includesVisa,
+            includeVisa: optRow.includesVisa,
             includeFlights: !isLandOnly,
             includeHotels: true,
-            includeTransport: serverPricing.includesTransport,
-            includeZiyarat: serverPricing.includesZiyarat,
+            includeTransport: optRow.includesTransport,
+            includeZiyarat: optRow.includesZiyarat,
             ksaArrivalDate: isLandOnly
               ? landOnlyArrivalDate
-              : (liveDeparture?.departureDate ??
-                serverPricing.departureDate ??
-                null),
+              : (fgRow.departureDate ?? null),
             ksaDepartureDate: isLandOnly
               ? landOnlyDepartureDate
-              : (liveDeparture?.returnDate ?? serverPricing.returnDate ?? null),
-            totalKsaDays: serverPricing.durationDays,
+              : (fgRow.returnDate ?? null),
+            totalKsaDays: durationDays,
             citySequence: derivedCitySequence,
             entryAirport: resolvedEntryAirport,
             exitAirport: resolvedExitAirport,
             flightRouteType: resolvedFlightRouteType,
-            departureCityId: isLandOnly
-              ? null
-              : (liveDeparture?.departureCityId ??
-                serverPricing.departureCityId ??
-                null),
-            preferredAirlineId: isLandOnly
-              ? null
-              : (serverPricing.airlineId ?? null),
-            groupPackageId: serverPricing.packageId,
-            groupDepartureId: isLandOnly ? null : (liveDeparture?.id ?? null),
+            departureCityId: isLandOnly ? null : (fgRow.departureCityId ?? null),
+            preferredAirlineId: isLandOnly ? null : (fgRow.airlineId ?? null),
+            packageOptionId: optRow.id,
+            flightGroupId: isLandOnly ? null : fgRow.id,
             selectedRoomType: data.roomType,
-            selectedHotelOptionCode: serverPricing.optionCode.slice(0, 160),
-            supplierId: serverPricing.supplierId ?? null,
+            selectedHotelOptionCode: optRow.optionCode.slice(0, 160),
+            supplierId: optRow.supplierId ?? null,
             inquirySnapshotJson: snapshotBundle.inquirySnapshotJson,
             vendorExternalRefSnapshot: snapshotBundle.vendorExternalRefSnapshot,
             rawOptionRefSnapshot: snapshotBundle.rawOptionRefSnapshot,

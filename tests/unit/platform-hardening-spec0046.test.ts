@@ -3,13 +3,9 @@ import "../setup/hermetic-env"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import type { SQL } from "drizzle-orm"
-import { PgDialect } from "drizzle-orm/pg-core"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { TransactionClient } from "@/db"
 import * as schema from "@/db/schema"
-
-const pgDialect = new PgDialect()
 
 const UNIT_DIR = path.dirname(fileURLToPath(import.meta.url))
 const WEB_ROOT = path.resolve(UNIT_DIR, "../..")
@@ -435,68 +431,106 @@ function buildMockIngestionTx(params: {
   const departureUpdates: Array<Record<string, unknown>> = []
   const ticketUpdates: Array<Record<string, unknown>> = []
 
-  const tx = {
-    execute: async (query: unknown) => {
-      executedSql.push(query)
-      return { rows: [] }
-    },
-    select: () => ({
-      from: (table: unknown) => {
-        const rows =
-          table === schema.suppliers
-            ? [params.supplierRow]
-            : table === schema.vendorSyncItems
-              ? (params.syncItems ?? [])
-              : table === schema.groupPackages
-                ? (params.groupPackages ?? [])
-                : table === schema.groupDepartures
-                  ? (params.groupDepartures ?? [])
-                  : table === schema.groupTickets
-                    ? (params.groupTickets ?? [])
-                    : table === schema.hotels
-                      ? (params.hotels ?? [])
-                      : []
-        const chain = {
-          where: () => chain,
-          orderBy: () => chain,
-          for: () => chain,
-          limit: async () => rows.slice(0, 1),
-          then: (resolve: (val: unknown[]) => void) => resolve(rows),
-        }
-        return chain
-      },
-    }),
-    insert: (table: unknown) => ({
-      values: (batch: unknown) => {
-        const arr = Array.isArray(batch)
-          ? (batch as Array<Record<string, unknown>>)
-          : [batch as Record<string, unknown>]
-        if (table === schema.vendorSyncItems) {
-          syncUpserts.push(arr)
-        } else if (table === schema.groupPackages) {
-          packageInserts.push(arr)
-        }
-        const chain = {
-          onConflictDoUpdate: async () => [],
-          onConflictDoNothing: () => chain,
-          returning: async () => [params.supplierRow],
-          then: (resolve: (val: unknown[]) => void) => resolve([]),
-        }
-        return chain
-      },
-    }),
-    update: (table: unknown) => ({
-      set: (values: Record<string, unknown>) => ({
-        where: async () => {
-          if (table === schema.vendorSyncItems) syncStatusUpdates.push(values)
-          if (table === schema.groupPackages) packageUpdates.push(values)
-          if (table === schema.groupDepartures) departureUpdates.push(values)
-          if (table === schema.groupTickets) ticketUpdates.push(values)
-          return []
+      const tx = {
+        execute: async (query: unknown) => {
+          executedSql.push(query)
+          return { rows: [] }
         },
-      }),
-    }),
-  }
+        select: () => ({
+          from: (table: unknown) => {
+            const rows =
+              table === schema.suppliers
+                ? [params.supplierRow]
+                : table === schema.vendorSyncItems
+                  ? (params.syncItems ?? []).map((s) => ({
+                      ...s,
+                      publishedFlightGroupId:
+                        (s as Record<string, unknown>).publishedFlightGroupId ??
+                        (s as Record<string, unknown>).publishedPackageId ??
+                        (s as Record<string, unknown>).publishedDepartureId ??
+                        null,
+                      publishedOptionId:
+                        (s as Record<string, unknown>).publishedOptionId ??
+                        (s as Record<string, unknown>).publishedPackageId ??
+                        null,
+                    }))
+                  : table === schema.umrahPackageOptions
+                    ? (params.groupPackages ?? [])
+                    : table === schema.umrahFlightGroups
+                      ? (params.groupPackages ?? []).map((p) => {
+                          const d = (params.groupDepartures ?? []).find(
+                            (dep) => dep.packageId === p.id
+                          )
+                          return {
+                            ...p,
+                            ...d,
+                            id: p.id,
+                            supplierId: p.supplierId ?? params.supplierRow.id,
+                            vendorExternalRef:
+                              p.vendorExternalRef ?? d?.vendorExternalRef,
+                            packageMode: p.packageMode ?? "with_flight",
+                            bookedSeats: d?.bookedSeats ?? 0,
+                            status: d?.status ?? "open",
+                            closedReason: null,
+                          }
+                        })
+                      : table === schema.groupTickets
+                        ? (params.groupTickets ?? [])
+                        : table === schema.hotels
+                          ? (params.hotels ?? [])
+                          : []
+            const chain = {
+              where: () => chain,
+              orderBy: () => chain,
+              for: () => chain,
+              limit: async () => rows.slice(0, 1),
+              then: (resolve: (val: unknown[]) => void) => resolve(rows),
+            }
+            return chain
+          },
+        }),
+        insert: (table: unknown) => ({
+          values: (batch: unknown) => {
+            const arr = Array.isArray(batch)
+              ? (batch as Array<Record<string, unknown>>)
+              : [batch as Record<string, unknown>]
+            if (table === schema.vendorSyncItems) {
+              syncUpserts.push(arr)
+            } else if (table === schema.umrahPackageOptions) {
+              packageInserts.push(arr)
+            }
+            const chain = {
+              onConflictDoUpdate: async () => [],
+              onConflictDoNothing: () => chain,
+              returning: async () =>
+                table === schema.suppliers
+                  ? [params.supplierRow]
+                  : arr.map((r, i) => ({
+                      id: typeof r.id === "string" ? r.id : `p46-ins-${i}`,
+                      ...r,
+                    })),
+              then: (resolve: (val: unknown[]) => void) => resolve([]),
+            }
+            return chain
+          },
+        }),
+        update: (table: unknown) => ({
+          set: (values: Record<string, unknown>) => ({
+            where: async () => {
+              if (table === schema.vendorSyncItems) syncStatusUpdates.push(values)
+              if (table === schema.umrahPackageOptions)
+                packageUpdates.push(values)
+              if (table === schema.umrahFlightGroups)
+                departureUpdates.push(values)
+              if (table === schema.groupTickets) ticketUpdates.push(values)
+              return []
+            },
+          }),
+        }),
+        delete: () => ({
+          where: async () => [],
+        }),
+      }
 
   return {
     tx: tx as unknown as TransactionClient,
@@ -883,14 +917,17 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
       expect(redactFnSlice).toContain("vendorExternalRef: null")
       expect(redactFnSlice).toContain("netAdultPkr: null")
 
-      const studioPageSrc = readWebFile("app/admin/(dashboard)/studio/page.tsx")
-      const safeTicketsStart = studioPageSrc.indexOf("const safeTickets")
-      expect(safeTicketsStart).toBeGreaterThan(-1)
-      const safeTicketsSlice = studioPageSrc.slice(
-        safeTicketsStart,
-        safeTicketsStart + 700
+      const invQuerySrc = readWebFile("lib/queries/v2-inventory-sync.ts")
+      const ticketsFnStart = invQuerySrc.indexOf(
+        "export async function queryV2GroupTickets"
       )
-      expect(safeTicketsSlice).toContain("upstreamSource: null")
+      expect(ticketsFnStart).toBeGreaterThan(-1)
+      const ticketsFnSlice = invQuerySrc.slice(
+        ticketsFnStart,
+        ticketsFnStart + 6500
+      )
+      expect(ticketsFnSlice).toContain("if (!params.isSuperAdmin)")
+      expect(ticketsFnSlice).toContain("upstreamSource: row.upstreamSource")
     })
   })
 
@@ -1069,7 +1106,7 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
         mockDb.tx,
         buildMinimalSaerPayload({
           reconciliation: {
-            activePackageRefs: ["saer-fg-parent-01"],
+            activePackageRefs: ["saer-fg-parent-01", "saer-child-opt-99"],
           },
         })
       )
@@ -1180,19 +1217,14 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
       )
 
       expect(res.closedMissingPackages).toBe(1)
-      // Spec 0068 (AC-4): bulk UPDATE group_departures via VALUES executes in a single SQL statement when tx.execute is available
-      const executedSqlStrings = mockDb.executedSql.map((entry) =>
-        typeof entry === "string"
-          ? entry
-          : pgDialect.sqlToQuery(entry as SQL).sql
+      expect(mockDb.departureUpdates).toContainEqual(
+        expect.objectContaining({
+          status: "closed",
+          closedReason: "vendor_missing",
+        })
       )
-      expect(
-        executedSqlStrings.some((s) =>
-          s.includes("UPDATE group_departures AS gd")
-        )
-      ).toBe(true)
       expect(mockDb.packageUpdates).toContainEqual(
-        expect.objectContaining({ isActive: false })
+        expect.objectContaining({ isPublished: false })
       )
       expect(mockDb.syncStatusUpdates).toContainEqual(
         expect.objectContaining({ status: "removed_upstream" })
@@ -1480,11 +1512,79 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
         if (table === schema.agencySettings) {
           return [{ primaryWhatsapp: "923274029701" }]
         }
-        if (table === schema.groupPackages) {
+        if (table === schema.umrahPackageOptions) {
           return [
             {
               id: "11111111-1111-4111-8111-111111111111",
-              isActive: true,
+              flightGroupId: "22222222-2222-4222-8222-222222222222",
+              optionCode: "ART-OPT-12345678",
+              slug: "14d-pia-umrah",
+              title: "14D PIA Umrah",
+              tier: "3_star",
+              totalMakkahNights: 7,
+              totalMadinahNights: 6,
+              includesVisa: true,
+              includesTransport: true,
+              includesZiyarat: true,
+              supplierId: "sup-1",
+              sharingPkr: 240_000,
+              quintPkr: 250_000,
+              quadPkr: 260_000,
+              triplePkr: 280_000,
+              doublePkr: 310_000,
+              cwbPkr: 140_000,
+              infantPkr: 0,
+              netSharingPkr: 220_000,
+              netQuintPkr: 230_000,
+              netQuadPkr: 240_000,
+              netTriplePkr: 260_000,
+              netDoublePkr: 290_000,
+              netCwbPkr: 120_000,
+              netInfantPkr: null,
+              isPublished: true,
+              archivedAt: null,
+              stayLegs: [
+                {
+                  legOrder: 1,
+                  city: "makkah",
+                  hotelNameSnapshot: "Al Kiswah Towers",
+                  starsSnapshot: 3,
+                  distanceMetersSnapshot: 1500,
+                  isShuttle: true,
+                  nights: 7,
+                },
+                {
+                  legOrder: 2,
+                  city: "madinah",
+                  hotelNameSnapshot: "Retaj Al Madina",
+                  starsSnapshot: 3,
+                  distanceMetersSnapshot: 300,
+                  isShuttle: false,
+                  nights: 6,
+                },
+              ],
+            },
+          ]
+        }
+        if (table === schema.umrahFlightGroups) {
+          return [
+            {
+              id: "22222222-2222-4222-8222-222222222222",
+              batchCode: "ART-PIA-01",
+              packageMode: "with_flight",
+              durationDays: 14,
+              departureDate: "2027-01-15",
+              returnDate: "2027-01-28",
+              departureCityId: null,
+              airlineId: "air-1",
+              supplierId: "sup-1",
+              outboundFlightNo: "SV-739",
+              returnFlightNo: "SV-738",
+              totalSeats: 20,
+              bookedSeats: 10,
+              localUnconfirmedHolds: 0,
+              status: "open",
+              archivedAt: null,
             },
           ]
         }
@@ -1593,7 +1693,7 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
       expect(inactivePkgBlockStart).toBeGreaterThan(-1)
       const inactivePkgBlock = slugPageSrc.slice(
         inactivePkgBlockStart,
-        inactivePkgBlockStart + 400
+        inactivePkgBlockStart + 1200
       )
       const tempRedirectCallIdx = inactivePkgBlock.indexOf(
         "redirect(inactiveRedirect.targetPath)"
@@ -1601,10 +1701,15 @@ describe("Spec 0046 Platform Hardening Regression Suite", () => {
       const permRedirectCallIdx = inactivePkgBlock.indexOf(
         "permanentRedirect(inactiveRedirect.targetPath)"
       )
+      const v2RecoveryCallIdx = inactivePkgBlock.indexOf(
+        "resolvePublicV2PackageOrExpiredRecovery(normalizedSlug)"
+      )
       const notFoundCallIdx = inactivePkgBlock.indexOf("notFound()")
       expect(tempRedirectCallIdx).toBeGreaterThan(-1)
       expect(permRedirectCallIdx).toBeGreaterThan(-1)
-      expect(notFoundCallIdx).toBeGreaterThan(permRedirectCallIdx)
+      expect(v2RecoveryCallIdx).toBeGreaterThan(permRedirectCallIdx)
+      expect(inactivePkgBlock).toContain("ExpiredDepartureRecovery")
+      expect(notFoundCallIdx).toBeGreaterThan(v2RecoveryCallIdx)
 
       const applicationsSrc = readWebFile("app/actions/applications.ts")
       expect(applicationsSrc).toContain("hasUnpricedInfant")

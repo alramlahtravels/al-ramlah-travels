@@ -40,10 +40,6 @@ import {
   type PublicGroupTicketDto,
 } from "@/lib/seo/public-queries"
 import { ALL_PAKISTAN_GATEWAY_CITIES } from "@/lib/seo/slugs"
-import {
-  buildSeoSpotlightCandidates,
-  SOCIAL_KNOWLEDGE_GRAPH_CHECKLIST,
-} from "@/lib/social/seo-social-spotlight"
 
 function resolveTitleString(meta: ReturnType<typeof buildPublicMetadata>): string {
   const t = meta.title
@@ -490,38 +486,8 @@ describe("Slices 58–61 (Specs 0038–0041): SERP Footprint, Facets, Authority 
     )
   })
 
-  it("Spec 0041 AC-1..AC-3: generates wholesale-safe Core 5 + GBP SEO spotlight copy and audits seo_entity_graph readiness without leaking secrets", () => {
-    // covers: Spec 0041 AC-1, AC-2, AC-3
-    const candidates = buildSeoSpotlightCandidates({
-      lahore_15_days: {
-        lowestQuadPkr: 279_000,
-        activePackagesCount: 47,
-        sampleAirlineName: "Saudia",
-        closestMakkahMeters: 350,
-        monthLabel: "December 2026",
-        canonicalSpokePath: "/umrah-packages/from-lahore/15-days",
-      },
-    })
-
-    expect(candidates).toHaveLength(6)
-    expect(SOCIAL_KNOWLEDGE_GRAPH_CHECKLIST).toHaveLength(5)
-
-    const lahore15 = candidates.find((c) => c.presetId === "lahore_15_days")
-    expect(lahore15).toBeDefined()
-    const gmbFirst90 = lahore15!.platforms.gmb.caption.slice(0, 90)
-    expect(gmbFirst90.toLowerCase()).toContain("15 days umrah")
-    expect(gmbFirst90).toContain("279,000")
-    expect(lahore15!.platforms.gmb.utmUrl).toContain(
-      "https://alramlahtravels.com/umrah-packages/from-lahore/15-days?utm_source=gbp"
-    )
-    expect(lahore15!.platforms.gmb.caption).toContain("Askari 10")
-    expect(
-      (lahore15!.platforms.youtube.youtubeTitle ?? "").length
-    ).toBeLessThanOrEqual(100)
-
-    const serializedCandidates = JSON.stringify(candidates)
-    expect(serializedCandidates).not.toMatch(/PriceSar|netAdult|wholesale/i)
-
+  it("Spec 0041 AC-3: audits seo_entity_graph readiness without leaking secrets", () => {
+    // covers: Spec 0041 AC-3
     const canaryIndexNowKey = "secret99indexnow88canary77key66aa"
     const health = evaluateSystemConfigHealth({
       DATABASE_URL: "postgresql://u:p@127.0.0.1:5432/db",

@@ -201,8 +201,11 @@ export default async function ApplicationsQueuePage({
       departureCity: {
         columns: { cityName: true, airportCode: true },
       },
-      groupPackage: {
-        columns: { title: true, packageMode: true },
+      packageOption: {
+        columns: { title: true },
+      },
+      flightGroup: {
+        columns: { packageMode: true },
       },
       groupTicket: {
         columns: {
@@ -266,10 +269,10 @@ export default async function ApplicationsQueuePage({
           airportCode: app.departureCity.airportCode,
         }
       : null,
-    groupPackage: app.groupPackage
+    groupPackage: app.packageOption
       ? {
-          title: app.groupPackage.title,
-          packageMode: app.groupPackage.packageMode,
+          title: app.packageOption.title,
+          packageMode: app.flightGroup?.packageMode ?? undefined,
         }
       : null,
     groupTicket: app.groupTicket

@@ -5,13 +5,7 @@ import { eq, inArray } from "drizzle-orm"
 import { AbortTaskRunError } from "@trigger.dev/sdk"
 import { db } from "../db"
 import { applications } from "../db/schema"
-import { socialIntegrations } from "../db/schema/social-scheduler"
-import { decryptToken, encryptToken } from "../lib/social/crypto"
-import { SOCIAL_PROVIDERS } from "../lib/social/providers"
-import {
-  scheduledMaintenanceQueue,
-  socialPublishQueue,
-} from "../trigger/queues"
+import { scheduledMaintenanceQueue } from "../trigger/queues"
 import {
   classifyTaskError,
   isNonRetryableTaskError,
@@ -26,52 +20,16 @@ import {
 } from "../trigger/metadata"
 import {
   batchTriggerByIdOrInline,
-  batchTriggerSocialPosts,
   setTriggerSdkForTests,
 } from "../trigger/dispatch"
 import {
-  publishSocialPostPayloadSchema,
-  publishSocialPostTask,
-  sweepDueSocialPostsSchedule,
-} from "../trigger/publish-social-post.task"
-import {
   piiAndMediaRetentionPurgeSchedule,
-  proactiveSocialTokenRefreshSchedule,
   slaOverdueQuoteMonitorSchedule,
-  syncRecentSocialAnalyticsSchedule,
-  runProactiveSocialTokenRefresh,
   runSlaOverdueQuoteMonitor,
 } from "../trigger/schedules.task"
 
-describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron Schedules", () => {
-  // =========================================================================
-  // AC-1: schemaTask Payload Validation
-  // =========================================================================
-  describe("AC-1: schemaTask Zod Payload Validation", () => {
-    it("exposes schemaTask definition with canonical task ID", () => {
-      assert.equal(publishSocialPostTask.id, "publish-social-post")
-    })
-
-    it("publishSocialPostPayloadSchema accepts non-empty scheduledPostId and rejects empty or missing values", () => {
-      const valid = publishSocialPostPayloadSchema.safeParse({
-        scheduledPostId: "post_01HXYZ",
-      })
-      assert.equal(valid.success, true)
-
-      const invalidEmpty = publishSocialPostPayloadSchema.safeParse({
-        scheduledPostId: "",
-      })
-      assert.equal(invalidEmpty.success, false)
-
-      const invalidMissing = publishSocialPostPayloadSchema.safeParse({})
-      assert.equal(invalidMissing.success, false)
-    })
-  })
-
-  // =========================================================================
-  // AC-2: Non-Retryable Error Discrimination & AbortTaskRunError
-  // =========================================================================
-  describe("AC-2: classifyTaskError, isNonRetryableTaskError & throwIfNonRetryable", () => {
+describe("Spec 0012 / 0032 / 0077 — Trigger.dev v4 Hardening, Queues, Metadata & Maintenance Crons", () => {
+  describe("classifyTaskError, isNonRetryableTaskError & throwIfNonRetryable", () => {
     it("throws AbortTaskRunError on permanent HTTP 400, 401, 403, 404, and 422 status errors", () => {
       for (const status of [400, 401, 403, 404, 422]) {
         const httpErr = Object.assign(new Error(`Upstream failed (${status})`), {
@@ -94,14 +52,14 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
     })
 
     it("throws AbortTaskRunError on missing database records", () => {
-      const missingRecordErr = new Error("Scheduled post post_999 not found")
+      const missingRecordErr = new Error("Record rec_999 not found")
       const classification = classifyTaskError(missingRecordErr)
       assert.equal(classification.retryable, false)
       assert.equal(classification.reason, "missing_database_record")
       assert.equal(isNonRetryableTaskError(missingRecordErr), true)
 
       assert.throws(
-        () => throwIfNonRetryable(missingRecordErr, "PublishSocialPostTask"),
+        () => throwIfNonRetryable(missingRecordErr, "MaintenanceTask"),
         (thrown: unknown) => thrown instanceof AbortTaskRunError
       )
     })
@@ -115,7 +73,7 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
       assert.equal(classification.reason, "aes_gcm_decryption_failure")
 
       assert.throws(
-        () => throwIfNonRetryable(decryptErr, "PublishSocialPostTask.decrypt"),
+        () => throwIfNonRetryable(decryptErr, "Vault.decrypt"),
         (thrown: unknown) => thrown instanceof AbortTaskRunError
       )
     })
@@ -161,7 +119,7 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
       assert.doesNotThrow(() => throwIfNonRetryable(rateLimit429))
 
       const gateway503 = Object.assign(
-        new Error("Social publish 503 Service Unavailable"),
+        new Error("Maintenance job 503 Service Unavailable"),
         { statusCode: 503 }
       )
       const class503 = classifyTaskError(gateway503)
@@ -170,20 +128,16 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
       assert.equal(isNonRetryableTaskError(gateway503), false)
       assert.doesNotThrow(() => throwIfNonRetryable(gateway503))
 
-      // rethrowAsTaskError rethrows transient errors as normal Error (not AbortTaskRunError)
       assert.throws(
-        () => rethrowAsTaskError(gateway503, "SocialPublish"),
+        () => rethrowAsTaskError(gateway503, "MaintenanceJob"),
         (thrown: unknown) =>
           thrown instanceof Error && !(thrown instanceof AbortTaskRunError)
       )
     })
   })
 
-  // =========================================================================
-  // AC-3: Dedicated Concurrency Queues
-  // =========================================================================
-  describe("AC-3: Dedicated Concurrency Queues in web/trigger/queues.ts", () => {
-    it("configures socialPublishQueue (limit 5) and scheduledMaintenanceQueue (limit 1)", () => {
+  describe("Dedicated Concurrency Queues in web/trigger/queues.ts", () => {
+    it("configures scheduledMaintenanceQueue (limit 1)", () => {
       const getLimit = (q: unknown) => {
         const rec = q as {
           concurrencyLimit?: number
@@ -191,9 +145,6 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
         }
         return rec.concurrencyLimit ?? rec.options?.concurrencyLimit
       }
-
-      assert.equal(socialPublishQueue.name, "social-publish-queue")
-      assert.equal(getLimit(socialPublishQueue), 5)
 
       assert.equal(
         scheduledMaintenanceQueue.name,
@@ -203,10 +154,7 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
     })
   })
 
-  // =========================================================================
-  // AC-4 & AC-5: Metadata Progress Telemetry, Scoped Local Store & Batch Fan-Out
-  // =========================================================================
-  describe("AC-4 & AC-5: updateTaskProgress, withLocalRunProgressScope & Batch Fan-Out", () => {
+  describe("updateTaskProgress, withLocalRunProgressScope & Batch Fan-Out", () => {
     const originalTriggerKey = process.env.TRIGGER_SECRET_KEY
 
     afterEach(() => {
@@ -219,21 +167,21 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
     })
 
     it("tracks stages (0%–100%), clamps bounds, and records domain counters in withLocalRunProgressScope", async () => {
-      const runId = "inline_social_publish_test_001"
+      const runId = "inline_maintenance_test_001"
 
       await withLocalRunProgressScope(runId, async () => {
         const initSnap = updateTaskProgress({
           stage: "initializing",
-          progress: -15, // should clamp to 0
-          detail: "Starting social dispatch",
+          progress: -15,
+          detail: "Starting maintenance run",
         })
         assert.equal(initSnap.progress, 0)
         assert.equal(initSnap.stage, "initializing")
 
         const midSnap = updateTaskProgress({
-          stage: "publishing_instagram",
+          stage: "persisting_db",
           progress: 55,
-          detail: "Publishing targets",
+          detail: "Processing batch",
           sentCount: 11,
           failedCount: 1,
           totalRecipients: 20,
@@ -248,8 +196,8 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
 
         const doneSnap = updateTaskProgress({
           stage: "completed",
-          progress: 140, // should clamp to 100
-          detail: "Completed dispatch",
+          progress: 140,
+          detail: "Completed run",
           sentCount: 19,
           failedCount: 1,
           totalRecipients: 20,
@@ -258,7 +206,6 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
           extractedCount: 6,
           pdfUrl: "https://r2.example.com/sheet.pdf",
           pngUrl: "https://r2.example.com/sheet.png",
-          socialJpegUrl: "https://r2.example.com/sheet.jpg",
         })
         assert.equal(doneSnap.progress, 100)
         assert.equal(doneSnap.stage, "completed")
@@ -275,22 +222,20 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
       assert.equal(stored.extractedCount, 6)
       assert.equal(stored.pdfUrl, "https://r2.example.com/sheet.pdf")
       assert.equal(stored.pngUrl, "https://r2.example.com/sheet.png")
-      assert.equal(stored.socialJpegUrl, "https://r2.example.com/sheet.jpg")
 
       setLocalRunProgressSnapshot("local_manual_snap", {
-        stage: "normalizing_media",
+        stage: "saving_records",
         progress: 75,
-        label: "Normalizing Social JPEG",
-        detail: "Normalizing Social JPEG",
+        label: "Saving batch",
+        detail: "Saving batch",
         updatedAt: new Date().toISOString(),
       })
       const manualSnap = getLocalRunProgressSnapshot("local_manual_snap")
-      assert.equal(manualSnap?.stage, "normalizing_media")
+      assert.equal(manualSnap?.stage, "saving_records")
       assert.equal(manualSnap?.progress, 75)
     })
 
-    it("batchTriggerByIdOrInline and batchTriggerSocialPosts fan out via batchTrigger on Cloud and Promise.all inline locally", async () => {
-      // 1. Cloud mode uses sdkTasks.batchTrigger
+    it("batchTriggerByIdOrInline fans out via batchTrigger on Cloud and Promise.all inline locally", async () => {
       process.env.TRIGGER_SECRET_KEY = "tr_prod_batch_test_key"
       let capturedTaskId = ""
       let capturedBatchCount = 0
@@ -309,33 +254,30 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
         },
       })
 
-      const cloudRes = await batchTriggerSocialPosts([
-        { scheduledPostId: "post_A" },
-        { scheduledPostId: "post_B" },
-      ])
+      const cloudRes = await batchTriggerByIdOrInline({
+        taskId: "sla-overdue-quote-monitor",
+        items: [{ payload: { card: "A" } }, { payload: { card: "B" } }],
+        inlineRunner: async (payload) => payload,
+      })
       assert.equal(cloudRes.mode, "cloud")
       assert.equal(cloudRes.success, true)
-      assert.equal(capturedTaskId, "publish-social-post")
+      assert.equal(capturedTaskId, "sla-overdue-quote-monitor")
       assert.equal(capturedBatchCount, 2)
       assert.deepEqual(cloudRes.runIds, ["run_b1", "run_b2"])
 
-      // 2. Local inline mode falls back to Promise.all with scoped progress tracking
       delete process.env.TRIGGER_SECRET_KEY
       setTriggerSdkForTests(null)
 
       const inlineRes = await batchTriggerByIdOrInline({
-        taskId: "publish-social-post",
-        items: [
-          { payload: { card: "01" } },
-          { payload: { card: "02" } },
-        ],
+        taskId: "sla-overdue-quote-monitor",
+        items: [{ payload: { card: "01" } }, { payload: { card: "02" } }],
         inlineRunner: async (payload) => {
           updateTaskProgress({
             stage: "completed",
             progress: 100,
-            detail: `Published item ${payload.card}`,
+            detail: `Processed item ${payload.card}`,
           })
-          return { published: payload.card }
+          return { processed: payload.card }
         },
       })
 
@@ -343,8 +285,8 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
       assert.equal(inlineRes.success, true)
       assert.equal(inlineRes.runIds.length, 2)
       assert.deepEqual(inlineRes.outputs, [
-        { published: "01" },
-        { published: "02" },
+        { processed: "01" },
+        { processed: "02" },
       ])
       const firstRunSnap = getLocalRunProgressSnapshot(inlineRes.runIds[0]!)
       assert.equal(firstRunSnap?.stage, "completed")
@@ -352,26 +294,10 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
     })
   })
 
-  // =========================================================================
-  // AC-7: Declarative Cron Schedules & Inline Runner Behavior (Real PG Audit DB)
-  // =========================================================================
-  describe("AC-7: proactiveSocialTokenRefreshSchedule & slaOverdueQuoteMonitorSchedule", () => {
-    const originalIgRefresh = SOCIAL_PROVIDERS.instagram.refreshAccessToken
-    const originalTiktokRefresh = SOCIAL_PROVIDERS.tiktok.refreshAccessToken
-    const createdIntegrationIds: string[] = []
+  describe("Remaining Maintenance Cron Schedules (Spec 0077)", () => {
     const createdApplicationIds: string[] = []
 
     afterEach(async () => {
-      SOCIAL_PROVIDERS.instagram.refreshAccessToken = originalIgRefresh
-      SOCIAL_PROVIDERS.tiktok.refreshAccessToken = originalTiktokRefresh
-
-      if (createdIntegrationIds.length > 0) {
-        await db
-          .delete(socialIntegrations)
-          .where(inArray(socialIntegrations.id, [...createdIntegrationIds]))
-        createdIntegrationIds.length = 0
-      }
-
       if (createdApplicationIds.length > 0) {
         await db
           .delete(applications)
@@ -380,113 +306,15 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
       }
     })
 
-    it("defines all 5 declarative schedules.task exports with canonical IDs", () => {
-      assert.equal(
-        proactiveSocialTokenRefreshSchedule.id,
-        "proactive-social-token-refresh"
-      )
+    it("defines the 2 surviving declarative schedules.task exports with canonical IDs", () => {
       assert.equal(
         slaOverdueQuoteMonitorSchedule.id,
         "sla-overdue-quote-monitor"
-      )
-      assert.equal(sweepDueSocialPostsSchedule.id, "sweep-due-social-posts")
-      assert.equal(
-        syncRecentSocialAnalyticsSchedule.id,
-        "sync-recent-social-analytics"
       )
       assert.equal(
         piiAndMediaRetentionPurgeSchedule.id,
         "pii-and-media-retention-purge"
       )
-    })
-
-    it("runProactiveSocialTokenRefresh refreshes expiring tokens, re-encrypts via AES-256-GCM, and deactivates integrations on permanent OAuth errors", async () => {
-      const igId = crypto.randomUUID()
-      const ttId = crypto.randomUUID()
-      createdIntegrationIds.push(igId, ttId)
-
-      await db.insert(socialIntegrations).values([
-        {
-          id: igId,
-          provider: "instagram",
-          internalAccountId: `ig_audit_${igId.slice(0, 8)}`,
-          name: "Al Ramlah Instagram Audit",
-          isActive: true,
-          status: "ACTIVE",
-          encryptedAccessToken: encryptToken("old_ig_access"),
-          encryptedRefreshToken: encryptToken("rft_valid_ig_token"),
-          tokenExpiresAt: new Date(Date.now() + 2 * 3600 * 1000),
-          metadata: {},
-        },
-        {
-          id: ttId,
-          provider: "tiktok",
-          internalAccountId: `tt_audit_${ttId.slice(0, 8)}`,
-          name: "Al Ramlah TikTok Audit",
-          isActive: true,
-          status: "ACTIVE",
-          encryptedAccessToken: encryptToken("old_tt_access"),
-          encryptedRefreshToken: encryptToken("rft_revoked_tiktok_token"),
-          tokenExpiresAt: new Date(Date.now() + 4 * 3600 * 1000),
-          metadata: { handle: "@alramlahtravels" },
-        },
-      ])
-
-      SOCIAL_PROVIDERS.instagram.refreshAccessToken = async (
-        refreshToken: string
-      ) => {
-        if (refreshToken === "rft_valid_ig_token") {
-          return {
-            accessToken: "new_ig_access_token_2026",
-            refreshToken: "new_ig_refresh_token_2026",
-            expiresIn: 5184000,
-            internalAccountId: `ig_audit_${igId.slice(0, 8)}`,
-            name: "Al Ramlah Instagram Audit",
-            scopes: ["instagram_basic", "instagram_content_publish"],
-          }
-        }
-        return originalIgRefresh!(refreshToken)
-      }
-
-      SOCIAL_PROVIDERS.tiktok.refreshAccessToken = async (
-        refreshToken: string
-      ) => {
-        if (refreshToken === "rft_revoked_tiktok_token") {
-          throw new Error(
-            "OAuthException 190: invalid_grant - Token has been expired or revoked"
-          )
-        }
-        return originalTiktokRefresh!(refreshToken)
-      }
-
-      const summary = await runProactiveSocialTokenRefresh({ withinHours: 24 })
-
-      assert.ok(summary.scannedCount >= 2)
-      assert.ok(summary.refreshedCount >= 1)
-      assert.ok(summary.deactivatedCount >= 1)
-
-      const [refreshedRow] = await db
-        .select()
-        .from(socialIntegrations)
-        .where(eq(socialIntegrations.id, igId))
-      assert.ok(refreshedRow)
-      assert.equal(
-        decryptToken(refreshedRow.encryptedAccessToken),
-        "new_ig_access_token_2026"
-      )
-      assert.equal(
-        decryptToken(refreshedRow.encryptedRefreshToken!),
-        "new_ig_refresh_token_2026"
-      )
-      assert.equal(refreshedRow.isActive, true)
-
-      const [deactivatedRow] = await db
-        .select()
-        .from(socialIntegrations)
-        .where(eq(socialIntegrations.id, ttId))
-      assert.ok(deactivatedRow)
-      assert.equal(deactivatedRow.isActive, false)
-      assert.equal(deactivatedRow.status, "EXPIRED")
     })
 
     it("runSlaOverdueQuoteMonitor stamps slaEscalatedAt idempotently on overdue unquoted dossiers without mutating specialRequests", async () => {
@@ -588,7 +416,6 @@ describe("Spec 0012 / 0032 — Trigger.dev v4 Hardening, Queues, Metadata & Cron
         .from(applications)
         .where(eq(applications.id, appUnflaggedId))
       assert.ok(updatedUnflagged?.slaEscalatedAt instanceof Date)
-      // Pilgrim-visible specialRequests MUST remain untouched (T-074 / A00-010)
       assert.equal(
         updatedUnflagged.specialRequests,
         "Wheelchair assistance for mother"

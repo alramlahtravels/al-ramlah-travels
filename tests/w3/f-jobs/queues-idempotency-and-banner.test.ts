@@ -17,15 +17,11 @@ import {
   setTriggerDispatchTransportForTests,
   triggerByIdBackgroundOrInline,
 } from "../../../trigger/dispatch"
-import { publishSocialPostTask } from "../../../trigger/publish-social-post.task"
-import {
-  scheduledMaintenanceQueue,
-  socialPublishQueue,
-} from "../../../trigger/queues"
+import { scheduledMaintenanceQueue } from "../../../trigger/queues"
 
 assertAuditSafeEnvironment()
 
-describe("F-JOBS T-072 & OD-12: Trigger Config Logo Bundling + Env Checks, 2 Bounded Queues & 30d Idempotency Anti-Poisoning", () => {
+describe("F-JOBS T-072 & Spec 0077: Trigger Config Logo Bundling + Env Checks, Maintenance Queue & 30d Idempotency Anti-Poisoning", () => {
   after(() => {
     setTriggerDispatchTransportForTests(null)
   })
@@ -74,55 +70,36 @@ describe("F-JOBS T-072 & OD-12: Trigger Config Logo Bundling + Env Checks, 2 Bou
     assert.equal(validCheck.ok, true)
   })
 
-  it("attaches explicit bounded concurrency queues across the simplified OD-12 Trigger architecture", async () => {
-    const allQueues = [socialPublishQueue, scheduledMaintenanceQueue]
-    for (const q of allQueues) {
-      assert.ok(q && typeof q.name === "string" && q.name.length > 0)
-    }
+  it("attaches explicit bounded scheduledMaintenanceQueue in schedules.task.ts", async () => {
+    assert.equal(scheduledMaintenanceQueue.name, "scheduled-maintenance-queue")
 
-    assert.equal(publishSocialPostTask.id, "publish-social-post")
-
-    for (const file of ["publish-social-post.task.ts", "schedules.task.ts"]) {
-      const content = await readFile(
-        path.join(process.cwd(), "trigger", file),
-        "utf8"
-      )
-      assert.match(
-        content,
-        /\bqueue:\s*[a-zA-Z0-9_]+Queue\b/,
-        `Expected ${file} task to declare an explicit bounded queue`
-      )
-    }
+    const content = await readFile(
+      path.join(process.cwd(), "trigger", "schedules.task.ts"),
+      "utf8"
+    )
+    assert.match(content, /\bqueue:\s*scheduledMaintenanceQueue\b/)
   })
 
-  it("prevents 30-day idempotency key poisoning when rescheduling posts, editing content, or retrying, and attaches tags/keys cleanly", async () => {
-    const postId = crypto.randomUUID()
+  it("prevents 30-day idempotency key poisoning when rescheduling, editing content, or retrying, and attaches tags/keys cleanly", async () => {
+    const entityId = crypto.randomUUID()
     const slotA = new Date("2027-03-10T06:00:00.000Z")
     const slotB = new Date("2027-03-11T11:00:00.000Z")
 
     const keyScheduleA = composeDispatchIdempotencySeed({
-      idempotencyKey: `soc-post-run-${postId}`,
+      idempotencyKey: `job-run-${entityId}`,
       scheduledFor: slotA,
     })
     const keyScheduleAAgain = composeDispatchIdempotencySeed({
-      idempotencyKey: `soc-post-run-${postId}`,
+      idempotencyKey: `job-run-${entityId}`,
       scheduledFor: slotA.toISOString(),
     })
     const keyScheduleB = composeDispatchIdempotencySeed({
-      idempotencyKey: `soc-post-run-${postId}`,
+      idempotencyKey: `job-run-${entityId}`,
       scheduledFor: slotB,
     })
 
-    assert.equal(
-      keyScheduleA,
-      keyScheduleAAgain,
-      "Same post + same schedule slot must produce identical idempotency seed"
-    )
-    assert.notEqual(
-      keyScheduleA,
-      keyScheduleB,
-      "Rescheduling a post to a new slot must produce a distinct idempotency seed"
-    )
+    assert.equal(keyScheduleA, keyScheduleAAgain)
+    assert.notEqual(keyScheduleA, keyScheduleB)
 
     const hashV1 = computePayloadContentHash({
       postCode: "ART-MKH-001",
@@ -142,16 +119,12 @@ describe("F-JOBS T-072 & OD-12: Trigger Config Logo Bundling + Env Checks, 2 Bou
       idempotencyKey: "spotlight-render-ART-MKH-001",
       contentHash: hashV2,
     })
-    assert.notEqual(
-      renderKeyV1,
-      renderKeyV2,
-      "Edited content must produce a distinct idempotency seed"
-    )
+    assert.notEqual(renderKeyV1, renderKeyV2)
 
     const prevSecret = process.env.TRIGGER_SECRET_KEY
     const prevNodeEnv = process.env.NODE_ENV
     let capturedOptions: Record<string, unknown> | undefined
-    const entityTag = `social-post:${postId}`
+    const entityTag = `vendor-sync:${entityId}`
 
     try {
       Reflect.set(process.env, "NODE_ENV", "development")
@@ -159,32 +132,32 @@ describe("F-JOBS T-072 & OD-12: Trigger Config Logo Bundling + Env Checks, 2 Bou
       setTriggerDispatchTransportForTests({
         trigger: async (_taskId, _payload, options) => {
           capturedOptions = options
-          return { id: "run_social_pub_1" }
+          return { id: "run_maint_1" }
         },
         triggerAndWait: async () => ({
           ok: true,
-          id: "run_social_pub_1",
+          id: "run_maint_1",
           output: {},
         }),
         batchTrigger: async () => ({ runs: [] }),
-        createPublicToken: async () => "tok_social_1",
+        createPublicToken: async () => "tok_maint_1",
       })
 
       const res = await triggerByIdBackgroundOrInline({
-        taskId: "publish-social-post",
-        payload: { scheduledPostId: postId },
+        taskId: "sla-overdue-quote-monitor",
+        payload: { slaHours: 24 },
         isFutureScheduled: true,
         options: {
-          idempotencyKey: `soc-post-run-${postId}`,
+          idempotencyKey: `job-run-${entityId}`,
           scheduledFor: slotA,
-          concurrencyKey: postId,
+          concurrencyKey: entityId,
           tags: [entityTag],
         },
         inlineRunner: async () => ({ ok: true }),
       })
 
       assert.equal(res.mode, "cloud")
-      assert.equal(capturedOptions?.concurrencyKey, postId)
+      assert.equal(capturedOptions?.concurrencyKey, entityId)
       assert.ok(capturedOptions?.idempotencyKey)
       assert.deepEqual(capturedOptions?.tags, [entityTag])
     } finally {

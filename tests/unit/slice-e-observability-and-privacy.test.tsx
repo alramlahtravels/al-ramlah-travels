@@ -316,7 +316,7 @@ describe("Spec 0037 — Slice E PII-Safe Production Observability & Funnel Analy
     // Worker Sentry is a safe no-op when DSN is unset
     const capturedWithoutDsn = await captureWorkerException(
       new Error("Worker test error"),
-      { taskId: "publish-social-post", runId: "run_1", attemptNumber: 3 }
+      { taskId: "sla-overdue-quote-monitor", runId: "run_1", attemptNumber: 3 }
     )
     expect(capturedWithoutDsn).toBe(false)
 

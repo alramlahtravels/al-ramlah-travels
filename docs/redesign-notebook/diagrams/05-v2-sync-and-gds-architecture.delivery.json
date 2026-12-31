@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "63397f87-8501-4879-881a-27e0243cb874",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\05-v2-sync-and-gds-architecture.candidate.json",
+  "output": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\05-v2-sync-and-gds-architecture.html",
+  "specification": {
+    "sha256": "84623783a16925afd6236bd341475382843b556f6f146760e21c712ee74336ab",
+    "bytes": 7779
+  },
+  "artifact": {
+    "sha256": "86a2ec2737a266de2a88fe835bdff5c55009867068d78e0743fd464ccba984e4",
+    "bytes": 887417
+  }
+}

@@ -296,7 +296,7 @@ describe("T-050: Dangerous URI scheme blocking & Catalog / CMS / Marketing range
     )
   })
 
-  it("enforces hotelSchema validUntil >= validFrom, non-empty availableRoomTypes, and at least one room mode", () => {
+  it("enforces pure-identity hotelSchema coordinate pairing, Google Maps URL guard, non-empty availableRoomTypes, and at least one room mode", () => {
     const validHotel = {
       name: "Swissotel Makkah",
       city: "makkah" as const,
@@ -305,27 +305,38 @@ describe("T-050: Dangerous URI scheme blocking & Catalog / CMS / Marketing range
       distanceLabel: "0m Clock Tower Courtyard",
       accessType: "walking" as const,
       imageUrl: "/hotels/swissotel.jpg",
-      validFrom: "2026-11-01",
-      validUntil: "2026-12-15",
+      latitude: 21.4188,
+      longitude: 39.8256,
+      googleMapsUrl: "https://www.google.com/maps/search/?api=1&query=Swissotel+Makkah",
     }
 
     assert.equal(hotelSchema.safeParse(validHotel).success, true)
 
-    // validUntil < validFrom -> rejected
+    // Flat legacy tariff/validity keys are stripped from pure-identity hotels
+    const stripped = hotelSchema.parse({
+      ...validHotel,
+      validFrom: "2026-12-15",
+      validUntil: "2026-11-01",
+      quadPriceSar: 999,
+    })
+    assert.equal("validFrom" in stripped, false)
+    assert.equal("validUntil" in stripped, false)
+    assert.equal("quadPriceSar" in stripped, false)
+
+    // latitude without longitude -> rejected
     assert.equal(
       hotelSchema.safeParse({
         ...validHotel,
-        validFrom: "2026-12-15",
-        validUntil: "2026-11-01",
+        longitude: null,
       }).success,
       false
     )
 
-    // Impossible calendar date in validFrom -> rejected
+    // Non-Google-Maps / unsafe URL -> rejected
     assert.equal(
       hotelSchema.safeParse({
         ...validHotel,
-        validFrom: "2026-02-30",
+        googleMapsUrl: "https://evil.example/maps",
       }).success,
       false
     )

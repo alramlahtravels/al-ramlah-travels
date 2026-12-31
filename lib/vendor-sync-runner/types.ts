@@ -32,6 +32,10 @@ export const RUNNER_VENDOR_KEYS = [
   "skypass",
   "kpt",
   "jinnah",
+  "alsaboor",
+  "mct",
+  "amaarshoaib",
+  "alhaider",
   "saer",
   "tfc",
 ] as const
@@ -282,6 +286,10 @@ export const vendorSyncStateSchema = z.object({
       skypass: vendorStateEntrySchema.default(defaultVendorStateEntry),
       kpt: vendorStateEntrySchema.default(defaultVendorStateEntry),
       jinnah: vendorStateEntrySchema.default(defaultVendorStateEntry),
+      alhaider: vendorStateEntrySchema.default(defaultVendorStateEntry),
+      alsaboor: vendorStateEntrySchema.default(defaultVendorStateEntry),
+      mct: vendorStateEntrySchema.default(defaultVendorStateEntry),
+      amaarshoaib: vendorStateEntrySchema.default(defaultVendorStateEntry),
       saer: vendorStateEntrySchema.default(defaultVendorStateEntry),
       tfc: vendorStateEntrySchema.default(defaultVendorStateEntry),
     })
@@ -292,6 +300,10 @@ export const vendorSyncStateSchema = z.object({
       skypass: defaultVendorStateEntry(),
       kpt: defaultVendorStateEntry(),
       jinnah: defaultVendorStateEntry(),
+      alhaider: defaultVendorStateEntry(),
+      alsaboor: defaultVendorStateEntry(),
+      mct: defaultVendorStateEntry(),
+      amaarshoaib: defaultVendorStateEntry(),
       saer: defaultVendorStateEntry(),
       tfc: defaultVendorStateEntry(),
     })),
@@ -432,6 +444,18 @@ export function normalizeRunnerVendorKey(
     cleaned === "tn"
   ) {
     return "travelnetwork"
+  }
+  if (cleaned === "al-haider" || cleaned === "alhaider-mcp") {
+    return "alhaider"
+  }
+  if (cleaned === "al-saboor" || cleaned === "alsaboor-mcp") {
+    return "alsaboor"
+  }
+  if (cleaned === "mct-travels" || cleaned === "mct-mcp") {
+    return "mct"
+  }
+  if (cleaned === "amaar-shoaib" || cleaned === "amaarshoaib-mcp") {
+    return "amaarshoaib"
   }
   return null
 }

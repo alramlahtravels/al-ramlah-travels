@@ -62,26 +62,25 @@ test.describe("J6–J12 Admin RBAC, Kanban Desk, Quote Worksheet, Copilot, Vouch
     await assertZeroSeriousOrCriticalAxeViolations(anonPage)
     await anonCtx.close()
 
-    // 3. `staff` role blocked from `super_admin` settings & OAuth initiation (`403`)
+    // 3. `staff` role blocked from `super_admin` routes (`/admin/settings`, `/admin/sync`) & retired social OAuth route returns `404` (`D-07`, `Spec 0077`)
     const staffCtx = await browser.newContext({
       baseURL: E2E_APP_ORIGIN,
       storageState: STAFF_AUTH_FILE,
     })
     const staffPage = await staffCtx.newPage()
     await staffPage.goto("/admin/settings")
+    await expect(staffPage).not.toHaveURL(/\/admin\/settings/, {
+      timeout: 15_000,
+    })
+    await staffPage.goto("/admin/sync")
+    await expect(staffPage).not.toHaveURL(/\/admin\/sync/, {
+      timeout: 15_000,
+    })
     const staffOauthAttempt = await staffCtx.request.get(
       "/api/oauth/social/facebook",
       { maxRedirects: 0 }
     )
-    expect([302, 307, 401, 403]).toContain(staffOauthAttempt.status())
-    if (
-      staffOauthAttempt.status() === 302 ||
-      staffOauthAttempt.status() === 307
-    ) {
-      expect(staffOauthAttempt.headers()["location"] ?? "").not.toContain(
-        "facebook.com"
-      )
-    }
+    expect(staffOauthAttempt.status()).toBe(404)
     await staffCtx.close()
 
     // 4. Deactivated `staff` session revoked immediately (`isActive = false` + sessions purged)
@@ -462,7 +461,9 @@ test.describe("J6–J12 Admin RBAC, Kanban Desk, Quote Worksheet, Copilot, Vouch
       .locator("#payment-method-select")
       .selectOption("cash_lahore_hq")
     await adminPage.locator("#payment-amount-pkr").fill("50000")
-    await adminPage.locator("#payment-bank-ref").fill("RAAST-E2E-998877")
+    await adminPage
+      .locator("#payment-bank-ref")
+      .fill(`RAAST-E2E-${Date.now()}`)
     await adminPage
       .getByRole("button", { name: /Record & Verify Payment/i })
       .click()
@@ -592,6 +593,7 @@ test.describe("J6–J12 Admin RBAC, Kanban Desk, Quote Worksheet, Copilot, Vouch
     const page = await adminCtx.newPage()
 
     await page.goto("/admin/studio?tab=sync")
+    await expect(page).toHaveURL(/\/admin\/sync/, { timeout: 15_000 })
     await expect(page.getByText(syncRef).first()).toBeVisible({
       timeout: 15_000,
     })
@@ -619,23 +621,32 @@ test.describe("J6–J12 Admin RBAC, Kanban Desk, Quote Worksheet, Copilot, Vouch
       where: eq(schema.vendorSyncItems.vendorExternalRef, syncRef),
     })
     expect(publishedSyncItem?.status).toBe("published")
-    expect(publishedSyncItem?.publishedPackageId).toBeTruthy()
+    expect(publishedSyncItem?.publishedOptionId).toBeTruthy()
+    expect(publishedSyncItem?.publishedFlightGroupId).toBeTruthy()
 
-    const publishedPkg = await db.query.groupPackages.findFirst({
+    const publishedGroup = await db.query.umrahFlightGroups.findFirst({
       where: eq(
-        schema.groupPackages.id,
-        publishedSyncItem!.publishedPackageId!
+        schema.umrahFlightGroups.id,
+        publishedSyncItem!.publishedFlightGroupId!
+      ),
+    })
+    expect(publishedGroup).toBeDefined()
+
+    const publishedPkg = await db.query.umrahPackageOptions.findFirst({
+      where: eq(
+        schema.umrahPackageOptions.id,
+        publishedSyncItem!.publishedOptionId!
       ),
     })
     expect(publishedPkg).toBeDefined()
     expect(publishedPkg?.title).not.toContain("UpSky")
-    expect(publishedPkg?.sharingPricePkr).toBe(0)
-    expect(publishedPkg?.quintPricePkr).toBe(275000)
+    expect(publishedPkg?.sharingPkr).toBe(0)
+    expect(publishedPkg?.quintPkr).toBe(275000)
 
     await adminCtx.close()
   })
 
-  test("J12: Global `Cmd+K` Command Palette queries group_departures & group_tickets and preserves children/infants on conversion", async ({
+  test("J12: Global `Cmd+K` Command Palette queries umrah_flight_groups & group_tickets and preserves children/infants on conversion", async ({
     browser,
   }) => {
     const adminCtx = await browser.newContext({
@@ -668,7 +679,7 @@ test.describe("J6–J12 Admin RBAC, Kanban Desk, Quote Worksheet, Copilot, Vouch
       timeout: 15_000,
     })
 
-    // 2. Search website `group_departures` batch code (`BATCH-E2E-DEC26`)
+    // 2. Search website `umrah_flight_groups` batch code (`BATCH-E2E-DEC26`)
     await searchInput.fill(E2E_OPEN_BATCH_CODE)
     await expect(
       paletteDialog.getByText(E2E_OPEN_BATCH_CODE).first()

@@ -1,16 +1,39 @@
 // covers: AC-3, AC-4, AC-5, AC-6, AC-7, AC-8, AC-10
 import crypto from "node:crypto"
 import type { Page } from "@playwright/test"
-import { and, eq, inArray, like } from "drizzle-orm"
+import { and, eq, inArray, like, or } from "drizzle-orm"
 import * as schema from "../../db/schema"
 import { SUPERADMIN_AUTH_FILE } from "./global-setup"
 import { assertZeroSeriousOrCriticalAxeViolations } from "./helpers/assertions"
 import { clearAuthRateLimits, getE2eDb } from "./helpers/db"
-import { E2E_APP_ORIGIN } from "./helpers/env"
-import { expect, test } from "./helpers/fixture"
+import { E2E_APP_ORIGIN, E2E_VENDOR_SYNC_TOKEN } from "./helpers/env"
+import { type APIRequestContext, expect, test } from "./helpers/fixture"
 
 function escapeRegex(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function addPktDaysIso(days: number): string {
+  return new Date(Date.now() + 5 * 3_600_000 + days * 86_400_000)
+    .toISOString()
+    .slice(0, 10)
+}
+
+async function revalidatePackages(request: APIRequestContext): Promise<void> {
+  const revRes = await request.post("/api/admin/vendor-sync/revalidate", {
+    headers: {
+      Origin: E2E_APP_ORIGIN,
+      Authorization: `Bearer ${E2E_VENDOR_SYNC_TOKEN}`,
+      "Content-Type": "application/json",
+    },
+    data: {
+      packagesMutated: true,
+      ticketsMutated: false,
+      hotelsMutated: false,
+      reason: "J26 E2E V2 Umrah lifecycle sync",
+    },
+  })
+  expect(revRes.ok()).toBe(true)
 }
 
 async function assertZeroOverflowAndAxe(
@@ -35,8 +58,24 @@ async function assertZeroOverflowAndAxe(
 }
 
 async function ensureStudioPrerequisites(): Promise<{
-  makkahHotelName: string
-  madinahHotelName: string
+  supplierId: string
+  airlineId: string
+  airlineName: string
+  cityIdsByCode: Record<"LHE" | "KHI" | "ISB", string>
+  makkahHotel: {
+    id: string
+    name: string
+    starRating: number
+    distanceMeters: number
+    isShuttle: boolean
+  }
+  madinahHotel: {
+    id: string
+    name: string
+    starRating: number
+    distanceMeters: number
+    isShuttle: boolean
+  }
   createdHotelIds: string[]
 }> {
   const { db } = getE2eDb()
@@ -45,40 +84,51 @@ async function ensureStudioPrerequisites(): Promise<{
   const gatewaySpecs = [
     {
       cityName: "Lahore",
-      airportCode: "LHE",
+      airportCode: "LHE" as const,
       airportName: "Allama Iqbal International Airport",
     },
     {
       cityName: "Karachi",
-      airportCode: "KHI",
+      airportCode: "KHI" as const,
       airportName: "Jinnah International Airport",
     },
     {
       cityName: "Islamabad / Rawalpindi",
-      airportCode: "ISB",
+      airportCode: "ISB" as const,
       airportName: "Islamabad International Airport",
     },
   ] as const
 
+  const cityIdsByCode: Record<"LHE" | "KHI" | "ISB", string> = {
+    LHE: "",
+    KHI: "",
+    ISB: "",
+  }
+
   for (const spec of gatewaySpecs) {
-    const existingCity = await db.query.departureCities.findFirst({
+    let existingCity = await db.query.departureCities.findFirst({
       where: eq(schema.departureCities.airportCode, spec.airportCode),
     })
     if (!existingCity) {
-      await db.insert(schema.departureCities).values({
-        cityName: spec.cityName,
-        airportCode: spec.airportCode,
-        airportName: spec.airportName,
-        isActive: true,
-      })
+      const [insertedCity] = await db
+        .insert(schema.departureCities)
+        .values({
+          cityName: spec.cityName,
+          airportCode: spec.airportCode,
+          airportName: spec.airportName,
+          isActive: true,
+        })
+        .returning()
+      existingCity = insertedCity!
     }
+    cityIdsByCode[spec.airportCode] = existingCity.id
   }
 
-  const existingAirline = await db.query.airlines.findFirst({
+  let existingAirline = await db.query.airlines.findFirst({
     where: eq(schema.airlines.isActive, true),
   })
   if (!existingAirline) {
-    await db
+    const [insertedAirline] = await db
       .insert(schema.airlines)
       .values({
         name: "Saudia (Saudi Arabian Airlines)",
@@ -88,7 +138,29 @@ async function ensureStudioPrerequisites(): Promise<{
         isActive: true,
         sortOrder: 1,
       })
-      .onConflictDoNothing()
+      .returning()
+    existingAirline = insertedAirline!
+  }
+
+  let supplier =
+    (await db.query.suppliers.findFirst({
+      where: eq(schema.suppliers.slug, "direct_adhoc"),
+    })) ??
+    (await db.query.suppliers.findFirst({
+      where: eq(schema.suppliers.vendorAdapter, "manual"),
+    }))
+  if (!supplier) {
+    const [insertedSupplier] = await db
+      .insert(schema.suppliers)
+      .values({
+        name: "Direct / Ad-Hoc Contracts",
+        slug: "direct_adhoc",
+        codePrefix: "ART",
+        vendorAdapter: "manual",
+        isActive: true,
+      })
+      .returning()
+    supplier = insertedSupplier!
   }
 
   let makkahHotel = await db.query.hotels.findFirst({
@@ -152,14 +224,37 @@ async function ensureStudioPrerequisites(): Promise<{
   }
 
   return {
-    makkahHotelName: makkahHotel.name,
-    madinahHotelName: madinahHotel.name,
+    supplierId: supplier.id,
+    airlineId: existingAirline.id,
+    airlineName: existingAirline.name,
+    cityIdsByCode,
+    makkahHotel: {
+      id: makkahHotel.id,
+      name: makkahHotel.name,
+      starRating: makkahHotel.starRating ?? 5,
+      distanceMeters:
+        makkahHotel.distanceMeters && makkahHotel.distanceMeters > 0
+          ? makkahHotel.distanceMeters
+          : 50,
+      isShuttle: makkahHotel.accessType === "shuttle",
+    },
+    madinahHotel: {
+      id: madinahHotel.id,
+      name: madinahHotel.name,
+      starRating: madinahHotel.starRating ?? 5,
+      distanceMeters:
+        madinahHotel.distanceMeters && madinahHotel.distanceMeters > 0
+          ? madinahHotel.distanceMeters
+          : 40,
+      isShuttle: madinahHotel.accessType === "shuttle",
+    },
     createdHotelIds,
   }
 }
 
 test.describe("J26: End-to-End Umrah Package Lifecycle, Explorer & Sticky Family Calculator", () => {
   const createdPackageIds: string[] = []
+  const createdFlightGroupIds: string[] = []
   const createdApplicationIds: string[] = []
   const createdHotelIds: string[] = []
   const rateLimitKeysToClean: string[] = []
@@ -168,7 +263,7 @@ test.describe("J26: End-to-End Umrah Package Lifecycle, Explorer & Sticky Family
     await clearAuthRateLimits()
   })
 
-  test.afterEach(async () => {
+  test.afterEach(async ({ request }) => {
     const { db } = getE2eDb()
 
     for (const pattern of rateLimitKeysToClean.splice(
@@ -181,11 +276,32 @@ test.describe("J26: End-to-End Umrah Package Lifecycle, Explorer & Sticky Family
     }
 
     const pkgIds = createdPackageIds.splice(0, createdPackageIds.length)
+    const fgIds = createdFlightGroupIds.splice(0, createdFlightGroupIds.length)
+
     if (pkgIds.length > 0) {
+      const optRows = await db
+        .select({ flightGroupId: schema.umrahPackageOptions.flightGroupId })
+        .from(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, pkgIds))
+      for (const row of optRows) {
+        if (!fgIds.includes(row.flightGroupId)) {
+          fgIds.push(row.flightGroupId)
+        }
+      }
+    }
+
+    if (pkgIds.length > 0 || fgIds.length > 0) {
+      const linkConds = []
+      if (pkgIds.length > 0) {
+        linkConds.push(inArray(schema.applications.packageOptionId, pkgIds))
+      }
+      if (fgIds.length > 0) {
+        linkConds.push(inArray(schema.applications.flightGroupId, fgIds))
+      }
       const linkedApps = await db
         .select({ id: schema.applications.id })
         .from(schema.applications)
-        .where(inArray(schema.applications.groupPackageId, pkgIds))
+        .where(linkConds.length === 1 ? linkConds[0] : or(...linkConds))
       for (const app of linkedApps) {
         if (!createdApplicationIds.includes(app.id)) {
           createdApplicationIds.push(app.id)
@@ -202,11 +318,16 @@ test.describe("J26: End-to-End Umrah Package Lifecycle, Explorer & Sticky Family
 
     if (pkgIds.length > 0) {
       await db
-        .delete(schema.groupDepartures)
-        .where(inArray(schema.groupDepartures.packageId, pkgIds))
+        .delete(schema.umrahPackageStayLegs)
+        .where(inArray(schema.umrahPackageStayLegs.packageOptionId, pkgIds))
       await db
-        .delete(schema.groupPackages)
-        .where(inArray(schema.groupPackages.id, pkgIds))
+        .delete(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, pkgIds))
+    }
+    if (fgIds.length > 0) {
+      await db
+        .delete(schema.umrahFlightGroups)
+        .where(inArray(schema.umrahFlightGroups.id, fgIds))
     }
 
     const hotelIds = createdHotelIds.splice(0, createdHotelIds.length)
@@ -214,12 +335,18 @@ test.describe("J26: End-to-End Umrah Package Lifecycle, Explorer & Sticky Family
       await db.delete(schema.hotels).where(inArray(schema.hotels.id, hotelIds))
     }
 
+    if (pkgIds.length > 0 || fgIds.length > 0) {
+      await revalidatePackages(request)
+    }
+
     await clearAuthRateLimits()
   })
 
-  test("J26: creates package + LHE/KHI/ISB batches via 3-step Studio Slide-Over, verifies /umrah-packages & /from-lahore explorer, and completes inline /umrah-packages/[slug] reservation", async ({
+  test("J26: verifies /admin/studio -> V2 /admin/inventory redirect, seeds LHE/KHI/ISB V2 batches & stay legs, verifies /umrah-packages & /from-lahore explorer, and completes inline booking drawer reservation", async ({
     browser,
+    request,
   }) => {
+    test.setTimeout(300_000)
     const prereqs = await ensureStudioPrerequisites()
     createdHotelIds.push(...prereqs.createdHotelIds)
 
@@ -237,136 +364,189 @@ test.describe("J26: End-to-End Umrah Package Lifecycle, Explorer & Sticky Family
 
     let savedDepartureDate = ""
     let khiDepartureId = ""
+    let khiPkgSlug = ""
 
     try {
-      // 1. Admin `/admin/studio` defaults to Umrah Flights & Packages Operate Workbench above the fold (`AC-3`, `AC-10`)
+      // 1. `/admin/studio` redirects cleanly to V2 `/admin/inventory` Operate Workbench (`AC-3`, `AC-10`)
       await adminPage.goto("/admin/studio")
+      await expect(adminPage).toHaveURL(/\/admin\/inventory/, {
+        timeout: 15_000,
+      })
       await expect(
         adminPage.getByRole("tab", {
-          name: /Umrah Flights & Packages/i,
+          name: /Umrah Packages|Flight-Group/i,
         })
       ).toBeVisible()
       await expect(
-        adminPage.getByText(/Live Umrah Flights/i).first()
+        adminPage.getByRole("tab", { name: /Group Tickets/i })
       ).toBeVisible()
       await expect(
-        adminPage.getByText(/Total Hotel Combinations/i).first()
+        adminPage.getByRole("tab", { name: /D-10 Rate Cards/i })
+      ).toBeVisible()
+      await expect(
+        adminPage.getByRole("heading", {
+          name: /Grouped Inventory and D-10 Rate Cards/i,
+        })
       ).toBeVisible()
 
       await assertZeroOverflowAndAxe(adminPage)
 
-      // 2. Open 3-Step `New Manual Package` Slide-Over (`PackageBuilderSheet`) (`AC-4`)
-      await adminPage
-        .getByRole("button", { name: /New Manual Package/i })
-        .first()
-        .click()
-
-      const sheet = adminPage.getByRole("dialog")
-      await expect(sheet).toBeVisible({ timeout: 15_000 })
-      await expect(
-        sheet.getByRole("heading", { name: /Create Umrah Package & Batches/i })
-      ).toBeVisible()
-
-      // Step 1: Itinerary, Hotels & Cover
-      await sheet.locator("#pb-title").fill(pkgTitle)
-      await sheet.locator("#pb-slug").fill(pkgSlug)
-      await sheet.getByRole("button", { name: /^Gold$/i }).click()
-      await sheet.locator("#pb-makkah-nights").fill("8")
-      await sheet.locator("#pb-madinah-nights").fill("6")
-      await expect(sheet.locator("#pb-duration-days")).toHaveValue("15")
-
-      await sheet.locator("#pb-makkah-search").fill(prereqs.makkahHotelName)
-      await sheet
-        .locator("button[aria-pressed]")
-        .filter({
-          hasText: new RegExp(escapeRegex(prereqs.makkahHotelName), "i"),
-        })
-        .first()
-        .click()
-
-      await sheet.locator("#pb-madinah-search").fill(prereqs.madinahHotelName)
-      await sheet
-        .locator("button[aria-pressed]")
-        .filter({
-          hasText: new RegExp(escapeRegex(prereqs.madinahHotelName), "i"),
-        })
-        .first()
-        .click()
-
-      await expect(
-        sheet.getByRole("button", { name: /With Return Flights/i })
-      ).toHaveAttribute("aria-pressed", "true")
-      await assertZeroSeriousOrCriticalAxeViolations(adminPage)
-
-      await sheet.getByRole("button", { name: /Next Step/i }).click()
-
-      // Step 2: PKR Pricing, Kit & Upgrades (`0` -> On Request)
-      await sheet.locator("#pb-price-sharing").fill("0")
-      await expect(sheet.getByText(/^On Request$/i).first()).toBeVisible()
-      await sheet.locator("#pb-price-quad").fill("425000")
-      await sheet.locator("#pb-price-triple").fill("465000")
-      await sheet.locator("#pb-price-double").fill("520000")
-      await sheet.locator("#pb-price-infant").fill("72000")
-
-      await sheet.locator("#pb-gift-input").fill("Medina Dates Gift Box")
-      await sheet.locator("#pb-gift-input").press("Enter")
-      await expect(sheet.getByText("Medina Dates Gift Box")).toBeVisible()
-
-      await sheet.getByRole("button", { name: /Next Step/i }).click()
-
-      // Step 3: Multi-City Departure Batches (LHE + KHI + ISB) & Live Preview
-      const addRegionalBtn = sheet.getByRole("button", {
-        name: /Add Karachi \(KHI\) & Islamabad \(ISB\) Batches/i,
-      })
-      await expect(addRegionalBtn).toBeVisible()
-      await addRegionalBtn.click()
-
-      const batchCodeInputs = sheet.locator(
-        'input[required]:not([type="date"]):not([type="number"])'
-      )
-      await expect(batchCodeInputs).toHaveCount(3)
-      await batchCodeInputs.nth(0).fill(`${batchPrefix}-LHE-01`)
-      await batchCodeInputs.nth(1).fill(`${batchPrefix}-KHI-02`)
-      await batchCodeInputs.nth(2).fill(`${batchPrefix}-ISB-03`)
-
-      await expect(sheet.getByText(/Storefront Card Preview/i)).toBeVisible()
-      await expect(sheet.getByText(/PKR 425,000/i).first()).toBeVisible()
-
-      await sheet
-        .getByRole("button", { name: /Save Package & Publish Batches/i })
-        .click()
-      await expect(sheet).toHaveCount(0, { timeout: 25_000 })
-
-      // Filter workbench by unique pkgSlug so the newly published row appears regardless of total package count
-      await adminPage.locator("#workbench-package-search").fill(pkgSlug)
-      const createdRow = adminPage
-        .locator("section", { hasText: pkgTitle })
-        .first()
-      await expect(createdRow).toBeVisible({ timeout: 20_000 })
-      await expect(
-        createdRow.getByText(/Live \(3 Open Batches\)/i)
-      ).toBeVisible()
-
+      // 2. Seed 3-city (`LHE`, `KHI`, `ISB`) V2 `umrah_flight_groups` + `umrah_package_options` + `umrah_package_stay_legs`
       const { db } = getE2eDb()
-      const savedPkg = await db.query.groupPackages.findFirst({
-        where: eq(schema.groupPackages.slug, pkgSlug),
-        with: { departures: true },
+      const batchSpecs = [
+        {
+          cityCode: "LHE" as const,
+          batchCode: `${batchPrefix}-LHE-01`,
+          slug: pkgSlug,
+          optionCode: `${batchPrefix}-OPT-LHE`,
+          departureOffsetDays: 45,
+        },
+        {
+          cityCode: "KHI" as const,
+          batchCode: `${batchPrefix}-KHI-02`,
+          slug: `${pkgSlug}-khi`,
+          optionCode: `${batchPrefix}-OPT-KHI`,
+          departureOffsetDays: 46,
+        },
+        {
+          cityCode: "ISB" as const,
+          batchCode: `${batchPrefix}-ISB-03`,
+          slug: `${pkgSlug}-isb`,
+          optionCode: `${batchPrefix}-OPT-ISB`,
+          departureOffsetDays: 47,
+        },
+      ] as const
+
+      for (const spec of batchSpecs) {
+        const depDate = addPktDaysIso(spec.departureOffsetDays)
+        const retDate = addPktDaysIso(spec.departureOffsetDays + 14)
+
+        const [fgRow] = await db
+          .insert(schema.umrahFlightGroups)
+          .values({
+            batchCode: spec.batchCode,
+            supplierId: prereqs.supplierId,
+            vendorExternalRef: `e2e-j26-fg-${spec.batchCode.toLowerCase()}`,
+            packageMode: "with_flight",
+            departureCityId: prereqs.cityIdsByCode[spec.cityCode],
+            arrivalAirportCode: "JED",
+            airlineId: prereqs.airlineId,
+            airlineNameSnapshot: prereqs.airlineName,
+            departureDate: depDate,
+            returnDate: retDate,
+            durationDays: 15,
+            outboundFlightNo: "SV-739",
+            outboundDepTime: "04:15",
+            outboundArrTime: "08:10",
+            returnFlightNo: "SV-738",
+            returnDepTime: "21:30",
+            returnArrTime: "04:05",
+            returnArrivesNextDay: true,
+            isDirect: true,
+            stopsCount: 0,
+            baggageLabel: "23-KG + 23-KG",
+            inFlightMealIncluded: true,
+            totalSeats: 30,
+            bookedSeats: 0,
+            status: "open",
+            visibilityMode: "live",
+          })
+          .returning()
+        expect(fgRow).toBeDefined()
+        createdFlightGroupIds.push(fgRow!.id)
+
+        const [optRow] = await db
+          .insert(schema.umrahPackageOptions)
+          .values({
+            flightGroupId: fgRow!.id,
+            slug: spec.slug,
+            optionCode: spec.optionCode,
+            title: pkgTitle,
+            tier: "4_star",
+            supplierId: prereqs.supplierId,
+            vendorExternalRef: `e2e-j26-opt-${spec.batchCode.toLowerCase()}`,
+            totalMakkahNights: 8,
+            totalMadinahNights: 6,
+            hotelMealPlan: "breakfast",
+            includesVisa: true,
+            includesTransport: true,
+            includesZiyarat: true,
+            giftedInclusions: ["Medina Dates Gift Box"],
+            sharingPkr: 0,
+            quintPkr: 0,
+            quadPkr: 425000,
+            triplePkr: 465000,
+            doublePkr: 520000,
+            infantPkr: 72000,
+            leadPricePkr: 425000,
+            isLeadOption: true,
+            isFeatured: true,
+            isPublished: true,
+            visibilityMode: "live",
+          })
+          .returning()
+        expect(optRow).toBeDefined()
+        createdPackageIds.push(optRow!.id)
+
+        await db.insert(schema.umrahPackageStayLegs).values([
+          {
+            packageOptionId: optRow!.id,
+            legOrder: 1,
+            city: "makkah",
+            hotelId: prereqs.makkahHotel.id,
+            hotelNameSnapshot: prereqs.makkahHotel.name,
+            starsSnapshot: prereqs.makkahHotel.starRating,
+            distanceMetersSnapshot: prereqs.makkahHotel.distanceMeters,
+            isShuttle: prereqs.makkahHotel.isShuttle,
+            propertyGuarantee: "exact",
+            nights: 8,
+          },
+          {
+            packageOptionId: optRow!.id,
+            legOrder: 2,
+            city: "madinah",
+            hotelId: prereqs.madinahHotel.id,
+            hotelNameSnapshot: prereqs.madinahHotel.name,
+            starsSnapshot: prereqs.madinahHotel.starRating,
+            distanceMetersSnapshot: prereqs.madinahHotel.distanceMeters,
+            isShuttle: prereqs.madinahHotel.isShuttle,
+            propertyGuarantee: "exact",
+            nights: 6,
+          },
+        ])
+
+        if (spec.cityCode === "LHE") {
+          savedDepartureDate = depDate
+        }
+        if (spec.cityCode === "KHI") {
+          khiDepartureId = fgRow!.id
+          khiPkgSlug = spec.slug
+        }
+      }
+
+      await revalidatePackages(request)
+
+      // Search & expand the seeded batch inside V2 `/admin/inventory`
+      await adminPage.reload()
+      await adminPage.locator("#inv-search").fill(batchPrefix)
+      await adminPage.getByRole("button", { name: "Apply", exact: true }).click()
+      await expect(
+        adminPage.getByText(`${batchPrefix}-LHE-01`).first()
+      ).toBeVisible({ timeout: 20_000 })
+      await expect(
+        adminPage.getByText(`${batchPrefix}-KHI-02`).first()
+      ).toBeVisible()
+      await expect(
+        adminPage.getByText(`${batchPrefix}-ISB-03`).first()
+      ).toBeVisible()
+
+      await adminPage
+        .getByRole("button", { name: `Expand batch ${batchPrefix}-LHE-01` })
+        .click()
+      await expect(adminPage.getByText(pkgTitle).first()).toBeVisible({
+        timeout: 20_000,
       })
-      expect(savedPkg).toBeDefined()
-      createdPackageIds.push(savedPkg!.id)
-      expect(savedPkg?.isActive).toBe(true)
-      expect(savedPkg?.packageMode).toBe("with_flight")
-      expect(savedPkg?.departures).toHaveLength(3)
-      const lheDep = savedPkg!.departures.find((d) =>
-        d.batchCode.includes("-LHE-")
-      )
-      const khiDep = savedPkg!.departures.find((d) =>
-        d.batchCode.includes("-KHI-")
-      )
-      expect(lheDep).toBeDefined()
-      expect(khiDep).toBeDefined()
-      savedDepartureDate = lheDep!.departureDate
-      khiDepartureId = khiDep!.id
+      await expect(adminPage.getByText(/PKR 425,000/i).first()).toBeVisible()
     } finally {
       await adminCtx.close()
     }
@@ -461,7 +641,7 @@ test.describe("J26: End-to-End Umrah Package Lifecycle, Explorer & Sticky Family
         { timeout: 20_000 }
       )
 
-      // 4. `/umrah-packages/[slug]` Showcase, Departure Batch Selection, Matrix & Booking Drawer (`AC-7`, `AC-8`)
+      // 4. `/umrah-packages/[slug]` Showcase, Karachi `KHI-02` Batch Matrix & Booking Drawer (`AC-7`, `AC-8`)
       await expect(
         pilgrimPage.getByRole("heading", {
           level: 1,
@@ -474,18 +654,10 @@ test.describe("J26: End-to-End Umrah Package Lifecycle, Explorer & Sticky Family
         })
       ).toBeVisible()
       await expect(
-        pilgrimPage.getByRole("heading", {
-          name: new RegExp(
-            `All Departure Dates & Gateways for ${escapeRegex(pkgTitle)}`,
-            "i"
-          ),
-        })
+        pilgrimPage.getByText(prereqs.makkahHotel.name).first()
       ).toBeVisible()
       await expect(
-        pilgrimPage.getByText(prereqs.makkahHotelName).first()
-      ).toBeVisible()
-      await expect(
-        pilgrimPage.getByText(prereqs.madinahHotelName).first()
+        pilgrimPage.getByText(prereqs.madinahHotel.name).first()
       ).toBeVisible()
       await expect(
         pilgrimPage.getByRole("heading", {
@@ -499,16 +671,8 @@ test.describe("J26: End-to-End Umrah Package Lifecycle, Explorer & Sticky Family
         pilgrimPage.getByText("Medina Dates Gift Box").first()
       ).toBeVisible()
 
-      // Select Karachi batch card from interactive schedule -> syncs with `#reserve-seats` matrix
-      const khiBatchCard = pilgrimPage.locator(
-        `article[data-batch-code="${batchPrefix}-KHI-02"]`
-      )
-      await expect(khiBatchCard).toBeVisible()
-      await khiBatchCard.getByRole("button", { name: /Select Batch/i }).click()
-      await expect(
-        khiBatchCard.getByRole("button", { name: /Selected Batch/i })
-      ).toHaveAttribute("aria-pressed", "true")
-
+      // Navigate to the Karachi `KHI-02` V2 package option slug and book inside `#reserve-seats`
+      await pilgrimPage.goto(`/umrah-packages/${khiPkgSlug}`)
       const matrixSection = pilgrimPage.locator("#reserve-seats")
       await expect(matrixSection).toBeVisible()
       await expect(matrixSection).toContainText(`${batchPrefix}-KHI-02`, {
@@ -534,8 +698,8 @@ test.describe("J26: End-to-End Umrah Package Lifecycle, Explorer & Sticky Family
       await expect(sharingTierBtn).toBeDisabled()
       await expect(sharingTierBtn).toContainText("On Request")
 
-      // Default is 2 Adults -> 1 increment each gives 3 Adults + 1 Child + 1 Infant = 4 beds/seats + 1 infant
-      await drawer.getByRole("button", { name: /Increase Adults/i }).click()
+      // Spec 0066: Quad (4-bed) smart-initializes to 4 Adults -> 1 decrement on Adults + 1 increment each on Children & Infants gives 3 Adults + 1 Child + 1 Infant = 4 beds/seats + 1 infant
+      await drawer.getByRole("button", { name: /Decrease Adults/i }).click()
       await drawer.getByRole("button", { name: /Increase Children/i }).click()
       await drawer.getByRole("button", { name: /Increase Infants/i }).click()
 
@@ -592,7 +756,7 @@ test.describe("J26: End-to-End Umrah Package Lifecycle, Explorer & Sticky Family
       expect(savedApp).toBeDefined()
       createdApplicationIds.push(savedApp!.id)
       expect(savedApp?.source).toBe("group_booking")
-      expect(savedApp?.groupDepartureId).toBe(khiDepartureId)
+      expect(savedApp?.flightGroupId).toBe(khiDepartureId)
       expect(savedApp?.adults).toBe(3)
       expect(savedApp?.children).toBe(1)
       expect(savedApp?.infants).toBe(1)

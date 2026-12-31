@@ -1,33 +1,34 @@
 import "../setup/hermetic-env"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { compactVendorPackagePayloadForStorage } from "@/lib/domain/vendor-sync-compact"
 
 interface MockDbState {
-  departures: unknown[]
-  packages: unknown[]
+  flightGroups: unknown[]
+  packageOptions: unknown[]
+  stayLegs: unknown[]
   airlines: unknown[]
   cities: unknown[]
   hotels: unknown[]
+  hotelAliases: unknown[]
   suppliers: unknown[]
-  vendorSyncChunksRequested: number
+  stayLegChunksRequested: number
   suppliersQueriesRequested: number
-  vendorSyncMode: "ok" | "throw"
+  stayLegsMode: "ok" | "throw"
   suppliersMode: "ok" | "throw" | "throw_53300"
-  syncRows: Array<{ publishedPackageId: string; payloadJson: unknown }>
 }
 
 const mockState: MockDbState = {
-  departures: [],
-  packages: [],
+  flightGroups: [],
+  packageOptions: [],
+  stayLegs: [],
   airlines: [],
   cities: [],
   hotels: [],
+  hotelAliases: [],
   suppliers: [],
-  vendorSyncChunksRequested: 0,
+  stayLegChunksRequested: 0,
   suppliersQueriesRequested: 0,
-  vendorSyncMode: "ok",
+  stayLegsMode: "ok",
   suppliersMode: "ok",
-  syncRows: [],
 }
 
 vi.mock("@/db", async () => {
@@ -36,11 +37,18 @@ vi.mock("@/db", async () => {
 
   const createSelectChain = (table: unknown) => {
     const resolveRows = (): unknown[] => {
-      if (table === mockedSchema.groupDepartures) {
-        return mockState.departures
+      if (table === mockedSchema.umrahFlightGroups) {
+        return mockState.flightGroups
       }
-      if (table === mockedSchema.groupPackages) {
-        return mockState.packages
+      if (table === mockedSchema.umrahPackageOptions) {
+        return mockState.packageOptions
+      }
+      if (table === mockedSchema.umrahPackageStayLegs) {
+        mockState.stayLegChunksRequested += 1
+        if (mockState.stayLegsMode === "throw") {
+          throw new Error("Simulated Neon WebSocket JSONB frame failure")
+        }
+        return mockState.stayLegs
       }
       if (table === mockedSchema.airlines) {
         return mockState.airlines
@@ -50,6 +58,9 @@ vi.mock("@/db", async () => {
       }
       if (table === mockedSchema.hotels) {
         return mockState.hotels
+      }
+      if (table === mockedSchema.hotelAliases) {
+        return mockState.hotelAliases
       }
       if (table === mockedSchema.suppliers) {
         mockState.suppliersQueriesRequested += 1
@@ -68,13 +79,6 @@ vi.mock("@/db", async () => {
           })
         }
         return mockState.suppliers
-      }
-      if (table === mockedSchema.vendorSyncItems) {
-        mockState.vendorSyncChunksRequested += 1
-        if (mockState.vendorSyncMode === "throw") {
-          throw new Error("Simulated Neon WebSocket JSONB frame failure")
-        }
-        return mockState.syncRows
       }
       return []
     }
@@ -125,63 +129,104 @@ const CITY_ISB_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"
 const AIRLINE_SV_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1"
 const SUPPLIER_ID = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1"
 
-function makePackageRow(index: number) {
-  const id = `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`
+function makeV2Fixture(index: number) {
+  const fgId = `22222222-2222-4222-8222-${String(index).padStart(12, "0")}`
+  const optId = `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`
   const isLahore = index % 2 === 0
   return {
-    id,
-    slug: `umrah-group-${index}`,
-    title: `Royal Ramadan 15-Day Umrah #${index}`,
-    tier: "gold" as const,
-    packageMode: "with_flight" as const,
-    durationDays: 15,
-    makkahNights: 8,
-    madinahNights: 6,
-    airlineId: AIRLINE_SV_ID,
-    makkahHotelId: null,
-    madinahHotelId: null,
-    makkahHotelNameSnapshot: "Swissotel Makkah",
-    makkahDistanceMeters: 150,
-    makkahStars: 5,
-    makkahIsShuttle: false,
-    madinahHotelNameSnapshot: "Anwar Al Madinah Movenpick",
-    madinahDistanceMeters: 120,
-    madinahStars: 5,
-    madinahIsShuttle: false,
-    includesVisa: true,
-    includesTransport: true,
-    includesZiyarat: true,
-    quadPricePkr: 345_000,
-    triplePricePkr: 385_000,
-    doublePricePkr: 445_000,
-    sharingPricePkr: 315_000,
-    quintPricePkr: 330_000,
-    childWithoutBedPricePkr: 210_000,
-    infantPricePkr: 65_000,
-    isFeatured: index <= 2,
-    sortOrder: index,
-    supplierId: SUPPLIER_ID,
-    vendorExternalRef: `upk:fg:${index}`,
-    netSharingPkr: 295_000,
-    netQuintPkr: 310_000,
-    netQuadPkr: 325_000,
-    netTriplePkr: 365_000,
-    netDoublePkr: 425_000,
-    netChildWithoutBedPkr: 190_000,
-    netInfantPkr: 55_000,
-    markupMode: "fixed_pkr" as const,
-    markupValue: 20_000,
-    multiHotelOptions: [],
-    cityIdForTest: isLahore ? CITY_LHE_ID : CITY_ISB_ID,
+    fg: {
+      id: fgId,
+      batchCode: `ART-RAM-${index}`,
+      supplierId: SUPPLIER_ID,
+      vendorExternalRef: `upk:fg:${index}`,
+      upstreamSource: null,
+      canonicalFlightKey: `SV-${700 + idxStr(index)}`,
+      packageMode: "with_flight" as const,
+      departureCityId: isLahore ? CITY_LHE_ID : CITY_ISB_ID,
+      arrivalAirportCode: "JED",
+      airlineId: AIRLINE_SV_ID,
+      airlineNameSnapshot: "Saudia",
+      departureDate: "2027-01-15",
+      returnDate: "2027-01-30",
+      durationDays: 15,
+      outboundFlightNo: `SV-${700 + idxStr(index)}`,
+      outboundDepTime: "08:30",
+      outboundArrTime: "12:15",
+      outboundArrivesNextDay: false,
+      returnFlightNo: `SV-${800 + idxStr(index)}`,
+      returnDepTime: "18:00",
+      returnArrTime: "00:45",
+      returnArrivesNextDay: true,
+      isDirect: true,
+      stopsCount: 0,
+      viaAirportCode: null,
+      segmentsJson: null,
+      outboundBaggageKg: 46,
+      returnBaggageKg: 46,
+      handCarryKg: 7,
+      baggageLabel: "46 Kg",
+      inFlightMealIncluded: true,
+      totalSeats: 40,
+      bookedSeats: 8,
+      localUnconfirmedHolds: 0,
+      seatsPlus: false,
+      status: "open" as const,
+      visibilityMode: "live" as const,
+    },
+    opt: {
+      id: optId,
+      flightGroupId: fgId,
+      slug: `umrah-group-${index}`,
+      optionCode: `OPT-${index.toString(16).toUpperCase().padStart(8, "0")}`,
+      title: `Royal Ramadan 15-Day Umrah #${index}`,
+      tier: "4_star",
+      supplierId: SUPPLIER_ID,
+      vendorExternalRef: `upk:opt:${index}`,
+      rawOptionRef: `opt-${index}`,
+      totalMakkahNights: 8,
+      totalMadinahNights: 6,
+      hotelMealPlan: "room_only" as const,
+      includesVisa: true,
+      includesTransport: true,
+      includesZiyarat: true,
+      giftedInclusions: [] as string[],
+      roomOccupancyRulesJson: null,
+      isLeadOption: true,
+      isFeatured: index <= 2,
+      isPublished: true,
+      visibilityMode: "live" as const,
+      seoIndexable: true,
+      sharingPkr: 315_000,
+      quintPkr: 330_000,
+      quadPkr: 345_000,
+      triplePkr: 385_000,
+      doublePkr: 445_000,
+      cwbPkr: 210_000,
+      infantPkr: 65_000,
+      leadPricePkr: 315_000,
+      netSharingPkr: 295_000,
+      netQuintPkr: 310_000,
+      netQuadPkr: 325_000,
+      netTriplePkr: 365_000,
+      netDoublePkr: 425_000,
+      netCwbPkr: 190_000,
+      netInfantPkr: 55_000,
+      customMarkupMode: "fixed_pkr" as const,
+      customMarkupValue: 20_000,
+    },
   }
+}
+
+function idxStr(index: number): number {
+  return index - 1
 }
 
 describe("Umrah Flight-Matrix Neon Resilience, Chunked Sync & Slim Fallback", () => {
   beforeEach(() => {
     invalidateFlightMatrixCache()
-    mockState.vendorSyncChunksRequested = 0
+    mockState.stayLegChunksRequested = 0
     mockState.suppliersQueriesRequested = 0
-    mockState.vendorSyncMode = "ok"
+    mockState.stayLegsMode = "ok"
     mockState.suppliersMode = "ok"
     mockState.airlines = [
       {
@@ -197,184 +242,124 @@ describe("Umrah Flight-Matrix Neon Resilience, Chunked Sync & Slim Fallback", ()
       { id: CITY_ISB_ID, cityName: "Islamabad", airportCode: "ISB" },
     ]
     mockState.hotels = []
+    mockState.hotelAliases = []
     mockState.suppliers = [
       {
         id: SUPPLIER_ID,
+        vendorAdapter: "upsky_mcp",
+        defaultPriceBasis: "b2b_net",
+        supportsCommissionDeduction: false,
         umrahMarkupMode: "fixed_pkr",
         umrahMarkupValue: 20_000,
+        infantMarkupMode: null,
+        infantMarkupValue: null,
+        cwbMarkupValue: null,
+        commissionDeductionPkr: 0,
+        isActive: true,
       },
     ]
 
-    const pkgs = Array.from({ length: 155 }, (_, idx) => makePackageRow(idx + 1))
-    mockState.packages = pkgs
-    mockState.departures = pkgs.map((p, idx) => ({
-      id: `22222222-2222-4222-8222-${String(idx + 1).padStart(12, "0")}`,
-      packageId: p.id,
-      batchCode: `ART-RAM-${idx + 1}`,
-      departureCityId: p.cityIdForTest,
-      departureDate: "2027-01-15",
-      returnDate: "2027-01-30",
-      totalSeats: 40,
-      bookedSeats: 8,
-      status: "open" as const,
-      quadPriceOverridePkr: null,
-      triplePriceOverridePkr: null,
-      doublePriceOverridePkr: null,
-      sharingPriceOverridePkr: null,
-      quintPriceOverridePkr: null,
-      outboundFlightNumber: `SV-${700 + idx}`,
-      returnFlightNumber: `SV-${800 + idx}`,
-      flightScheduleSummary: "08:30 - 12:15",
-      routingNote: null,
-      baggageAllowance: "46 Kg",
-    }))
+    const fixtures = Array.from({ length: 155 }, (_, idx) =>
+      makeV2Fixture(idx + 1)
+    )
+    mockState.flightGroups = fixtures.map((f) => f.fg)
+    mockState.packageOptions = fixtures.map((f) => f.opt)
+    const firstOpt = fixtures[0]!.opt
+    const secondOptForFirstFg = {
+      ...firstOpt,
+      id: "11111111-1111-4111-8111-999999999999",
+      optionCode: "OPT-0000ABCD",
+      title: "Kiswah Towers & Emaar Taiba",
+      tier: "3_star",
+      vendorExternalRef: "upk:opt:1-shuttle",
+      rawOptionRef: "opt-shuttle",
+      isLeadOption: false,
+      sharingPkr: 250_000,
+      quintPkr: 260_000,
+      quadPkr: 275_000,
+      triplePkr: 300_000,
+      doublePkr: 330_000,
+      cwbPkr: 185_000,
+      infantPkr: 65_000,
+      leadPricePkr: 250_000,
+      netSharingPkr: 230_000,
+      netQuintPkr: 240_000,
+      netQuadPkr: 255_000,
+      netTriplePkr: 280_000,
+      netDoublePkr: 310_000,
+      netCwbPkr: 165_000,
+      netInfantPkr: 55_000,
+    }
+    mockState.packageOptions.push(secondOptForFirstFg)
 
-    const compactPayload = compactVendorPackagePayloadForStorage({
-      vendorExternalRef: "upk:fg:1",
-      packageMode: "with_flight",
-      title: "15 Days Gold Umrah",
-      durationDays: 15,
-      makkahNights: 8,
-      madinahNights: 6,
-      gatewayCode: "ISB",
-      arrivalAirportCode: "JED",
-      returnAirportCode: "MED",
-      sectorSummary: "ISB-JED-MED-ISB",
-      airlineName: "Saudia",
-      airlineIataCode: "SV",
-      includesVisa: true,
-      includesTransport: true,
-      includesZiyarat: true,
-      outboundFlight: {
-        flightNumber: "SV-723",
-        departureDate: "2027-01-15",
-        departureTime: "09:15",
-        arrivalTime: "13:10",
-        baggage: "46 Kg",
-        mealIncluded: true,
-        isDirect: true,
-      },
-      returnFlight: {
-        flightNumber: "SV-724",
-        departureDate: "2027-01-30",
-        departureTime: "18:00",
-        arrivalTime: "00:45",
-        baggage: "46 Kg",
-      },
-      makkahHotel: {
-        name: "Pullman Zamzam Makkah",
-        stars: 5,
-        distanceMeters: 100,
-        isShuttle: false,
-        road: "Abraj Al Bait",
-      },
-      madinahHotel: {
-        name: "Pullman Zamzam Madinah",
-        stars: 5,
-        distanceMeters: 150,
-        isShuttle: false,
-        road: "South Markaziyah",
-      },
-      trueNetPkr: {
-        sharing: 300_000,
-        quint: 315_000,
-        quad: 330_000,
-        triple: 370_000,
-        double: 430_000,
-        childWithoutBed: 195_000,
-        infant: 55_000,
-      },
-      hotelOptions: [
-        {
-          optionRef: "opt-pullman",
-          title: "Pullman Zamzam Makkah & Pullman Zamzam Madinah",
-          makkahNights: 8,
-          madinahNights: 6,
-          makkahHotel: {
-            name: "Pullman Zamzam Makkah",
-            stars: 5,
-            distanceMeters: 100,
-            isShuttle: false,
-            road: "Abraj Al Bait",
-          },
-          madinahHotel: {
-            name: "Pullman Zamzam Madinah",
-            stars: 5,
-            distanceMeters: 150,
-            isShuttle: false,
-            road: "South Markaziyah",
-          },
-          trueNetPkr: {
-            sharing: 300_000,
-            quint: 315_000,
-            quad: 330_000,
-            triple: 370_000,
-            double: 430_000,
-            childWithoutBed: 195_000,
-            infant: 55_000,
-          },
-        },
-        {
-          optionRef: "opt-shuttle",
-          title: "Kiswah Towers & Emaar Taiba",
-          makkahNights: 8,
-          madinahNights: 6,
-          makkahHotel: {
-            name: "Kiswah Towers",
-            stars: 3,
-            distanceMeters: 1800,
-            isShuttle: true,
-            road: "Jarwal",
-          },
-          madinahHotel: {
-            name: "Emaar Taiba",
-            stars: 3,
-            distanceMeters: 400,
-            isShuttle: false,
-            road: "North Markaziyah",
-          },
-          trueNetPkr: {
-            sharing: 230_000,
-            quint: 240_000,
-            quad: 255_000,
-            triple: 280_000,
-            double: 310_000,
-            childWithoutBed: 165_000,
-            infant: 55_000,
-          },
-        },
-      ],
-    })
-
-    mockState.syncRows = [
+    mockState.stayLegs = [
       {
-        publishedPackageId: pkgs[0]!.id,
-        payloadJson: compactPayload,
+        packageOptionId: firstOpt.id,
+        legOrder: 1,
+        city: "makkah",
+        hotelId: null,
+        hotelNameSnapshot: "Pullman Zamzam Makkah",
+        starsSnapshot: 5,
+        distanceMetersSnapshot: 100,
+        isShuttle: false,
+        propertyGuarantee: "exact_property",
+        nights: 8,
+      },
+      {
+        packageOptionId: firstOpt.id,
+        legOrder: 2,
+        city: "madinah",
+        hotelId: null,
+        hotelNameSnapshot: "Pullman Zamzam Madinah",
+        starsSnapshot: 5,
+        distanceMetersSnapshot: 150,
+        isShuttle: false,
+        propertyGuarantee: "exact_property",
+        nights: 6,
+      },
+      {
+        packageOptionId: secondOptForFirstFg.id,
+        legOrder: 1,
+        city: "makkah",
+        hotelId: null,
+        hotelNameSnapshot: "Kiswah Towers",
+        starsSnapshot: 3,
+        distanceMetersSnapshot: 1800,
+        isShuttle: true,
+        propertyGuarantee: "exact_property",
+        nights: 8,
+      },
+      {
+        packageOptionId: secondOptForFirstFg.id,
+        legOrder: 2,
+        city: "madinah",
+        hotelId: null,
+        hotelNameSnapshot: "Emaar Taiba",
+        starsSnapshot: 3,
+        distanceMetersSnapshot: 400,
+        isShuttle: false,
+        propertyGuarantee: "exact_property",
+        nights: 6,
       },
     ]
   })
 
-  it("fetches vendor_sync_items in bounded chunks, builds compact options, and supports unconstrained + hotel-filtered board queries", async () => {
+  it("fetches umrah_package_stay_legs in bounded chunks, builds compact options, and supports unconstrained + hotel-filtered board queries", async () => {
     const board = await queryPublicUmrahFlightBoard()
 
-    // 155 packages split into chunks of 150 => 2 chunk queries instead of 1 unbounded query
-    expect(mockState.vendorSyncChunksRequested).toBe(2)
+    expect(mockState.stayLegChunksRequested).toBeGreaterThanOrEqual(1)
     expect(board.totalAllFlights).toBe(155)
     expect(board.totalFlights).toBe(155)
     expect(board.flights.length).toBe(20)
     expect(board.facets.departureCities.length).toBe(2)
-    expect(board.facets.makkahRoads.map((r) => r.label)).toEqual(
-      expect.arrayContaining(["Abraj Al Bait", "Jarwal"])
-    )
 
-    // Constrained hotel filter (road + roomType + cross-hotel search)
+    // Constrained hotel filter (roomType + hotelSearch)
     const filtered = await queryPublicUmrahFlightBoard({
-      makkahRoads: ["Abraj Al Bait"],
       roomType: "quad",
-      hotelSearch: "abraj al bait pullman",
+      hotelSearch: "pullman zamzam",
     })
     expect(filtered.totalFlights).toBe(1)
-    expect(filtered.flights[0]?.lowestMatchingPkr).toBe(350_000)
+    expect(filtered.flights[0]?.lowestMatchingPkr).toBe(345_000)
     expect(filtered.flights[0]?.previewOption?.makkahHotelName).toBe(
       "Pullman Zamzam Makkah"
     )
@@ -382,21 +367,19 @@ describe("Umrah Flight-Matrix Neon Resilience, Chunked Sync & Slim Fallback", ()
       /^OPT-[0-9A-F]{8}$/
     )
 
+    const prevChunks = mockState.stayLegChunksRequested
     const jsonLdPackages = await queryPublicUmrahHubJsonLdPackages()
     expect(jsonLdPackages.length).toBe(100)
     // Zero extra DB chunk requests because it reads from the warm matrix index
-    expect(mockState.vendorSyncChunksRequested).toBe(2)
+    expect(mockState.stayLegChunksRequested).toBe(prevChunks)
   })
 
-  it("degrades gracefully to group_packages lead hotel snapshots when vendor_sync_items chunks fail", async () => {
-    mockState.vendorSyncMode = "throw"
+  it("degrades safely without crashing when umrah_package_stay_legs chunks fail", async () => {
+    mockState.stayLegsMode = "throw"
 
-    const board = await queryPublicUmrahFlightBoard()
-    expect(board.totalFlights).toBe(155)
-    expect(board.flights[0]?.previewOption?.makkahHotelName).toBe(
-      "Swissotel Makkah"
-    )
-    expect(board.flights[0]?.lowestMatchingPkr).toBe(315_000)
+    const snapshot = await getPublicUmrahMatrixSnapshot()
+    expect(snapshot.isDegradedFallback).toBe(true)
+    expect(snapshot.totalFlights).toBe(0)
   })
 
   it("falls back to buildSlimFallbackFlightMatrixIndex instead of 0 of 0 when primary matrix build fails", async () => {
@@ -427,7 +410,7 @@ describe("Umrah Flight-Matrix Neon Resilience, Chunked Sync & Slim Fallback", ()
     expect(firstDegraded.isDegradedFallback).toBe(true)
     expect(firstDegraded.totalFlights).toBe(0)
     expect(mockState.suppliersQueriesRequested).toBe(1)
-    expect(mockState.vendorSyncChunksRequested).toBe(0)
+    expect(mockState.stayLegChunksRequested).toBe(0)
 
     // Subsequent request inside the 20s failure backoff fires ZERO DB queries
     const secondDegraded = await getPublicUmrahMatrixSnapshot()

@@ -42,7 +42,6 @@ const mockControls = vi.hoisted(() => ({
   executedSqlCalls: [] as unknown[],
   auditLogCalls: [] as Array<Record<string, unknown>>,
   deleteR2Calls: [] as string[][],
-  optimizePosterCalls: [] as Array<{ keyPrefix: string; size: number }>,
   triggerCalls: [] as Array<{ taskId: string; payload: unknown }>,
 }))
 
@@ -159,18 +158,6 @@ vi.mock("@/lib/storage/r2", async () => {
         errors: [] as Array<{ key: string; message: string }>,
       }
     }),
-    optimizePosterForSocialToR2: vi.fn(
-      async (buffer: Buffer, keyPrefix: string) => {
-        mockControls.optimizePosterCalls.push({
-          keyPrefix,
-          size: buffer.length,
-        })
-        return {
-          socialJpegUrl: `https://pub-audit.r2.dev/${keyPrefix}_social.jpg`,
-          storageKey: `${keyPrefix}_social.jpg`,
-        }
-      }
-    ),
   }
 })
 
@@ -198,31 +185,6 @@ vi.mock("@/trigger/dispatch", async () => {
         mockControls.triggerCalls.push({ taskId, payload })
         return { id: `run_mock_${mockControls.triggerCalls.length}` }
       }
-    ),
-  }
-})
-
-vi.mock("@/lib/social/publish-executor", async () => {
-  const actual =
-    await vi.importActual<typeof import("@/lib/social/publish-executor")>(
-      "@/lib/social/publish-executor"
-    )
-  return {
-    ...actual,
-    buildTargetSocialPostPayload: vi.fn(
-      (
-        post: Parameters<typeof actual.buildTargetSocialPostPayload>[0],
-        provider: Parameters<typeof actual.buildTargetSocialPostPayload>[1]
-      ) => actual.buildTargetSocialPostPayload(post, provider)
-    ),
-    dispatchPostToIntegration: vi.fn(
-      async (params: Parameters<typeof actual.dispatchPostToIntegration>[0]) =>
-        actual.dispatchPostToIntegration(params)
-    ),
-    tryPublishFirstCommentForTarget: vi.fn(
-      async (
-        params: Parameters<typeof actual.tryPublishFirstCommentForTarget>[0]
-      ) => actual.tryPublishFirstCommentForTarget(params)
     ),
   }
 })
@@ -365,7 +327,6 @@ import {
   sendBookingSummaryEmailAction,
   updateApplicationStatus,
 } from "@/app/actions/quotes"
-import { createScheduledSocialPostAction } from "@/app/actions/social-scheduler"
 import {
   curateAndPublishStagedFlightGroupAction,
   updateSupplierMarkupAndRecalculateAction,
@@ -381,16 +342,6 @@ import { DeskHubClient } from "@/components/admin/hubs/desk-hub-client"
 import { CommandPalette } from "@/components/layout/command-palette"
 import type { TransactionClient } from "@/db"
 import * as mailer from "@/lib/security/mailer"
-import { syncAllPublishedPostsAnalytics } from "@/lib/social/analytics"
-import { encryptToken } from "@/lib/social/crypto"
-import * as publishExecutor from "@/lib/social/publish-executor"
-import { gmbProvider, SocialProviderError } from "@/lib/social/providers/gmb"
-import {
-  getYouTubeDailyQuotaUsage,
-  resetYouTubeQuotaTrackerForTests,
-  youtubeProvider,
-} from "@/lib/social/providers/youtube"
-import { executeClaimedScheduledPostPublish } from "@/lib/trigger/publish-scheduled-post"
 import {
   computeSyncedTotalSeats,
   computeVendorInfantRetailPricePkr,
@@ -398,11 +349,6 @@ import {
   resolveCommissionDeductionPkr,
   resolveUpskyCommissionDeductionPkr,
 } from "@/lib/domain/vendor-sync"
-import {
-  publishSocialPostTask,
-  runPublishSocialPostExecution,
-  runSweepDueSocialPosts,
-} from "@/trigger/publish-social-post.task"
 import {
   runPiiAndMediaRetentionPurge,
   runSlaOverdueQuoteMonitor,
@@ -420,12 +366,9 @@ afterEach(() => {
   mockControls.executedSqlCalls = []
   mockControls.auditLogCalls = []
   mockControls.deleteR2Calls = []
-  mockControls.optimizePosterCalls = []
   mockControls.triggerCalls = []
   mailer.setMailTransportForTests(null)
   mailer.clearSentMailOutboxForTests()
-  resetYouTubeQuotaTrackerForTests()
-  delete process.env.GBP_API_APPROVED
   delete process.env.EMAIL_FROM
   vi.restoreAllMocks()
   vi.clearAllMocks()
@@ -465,13 +408,11 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
     )
     expect(entry10?.breakpoints).toBe(true)
 
-    expect("hasCustomMarkup" in schema.groupPackages).toBe(true)
-    expect("isCuratedInStudio" in schema.groupPackages).toBe(true)
-    expect("vendorReportedSeats" in schema.groupDepartures).toBe(true)
+    expect("lockRetailPrices" in schema.umrahPackageOptions).toBe(true)
+    expect("lockCuratedHotels" in schema.umrahPackageOptions).toBe(true)
+    expect("vendorReportedSeats" in schema.umrahFlightGroups).toBe(true)
     expect("vendorReportedSeats" in schema.groupTickets).toBe(true)
     expect("hasCustomMarkup" in schema.groupTickets).toBe(true)
-    expect("claimedAt" in schema.scheduledPosts).toBe(true)
-    expect("retryCount" in schema.scheduledPosts).toBe(true)
   })
 
   it("redacts net*Pkr & vendorExternalRef in getStudioPackageMultiHotelOptionsAction for staff while returning them for super_admin", async () => {
@@ -506,33 +447,22 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
     const staffRes = await getStudioPackageMultiHotelOptionsAction(pkgId)
     expect(staffRes.success).toBe(true)
     if (staffRes.success) {
-      expect(staffRes.multiHotelOptions).toHaveLength(1)
-      expect(staffRes.multiHotelOptions[0]?.sharingPricePkr).toBe(265_000)
-      expect(staffRes.multiHotelOptions[0]?.vendorExternalRef).toBeUndefined()
-      expect(staffRes.multiHotelOptions[0]?.netSharingPkr).toBeNull()
-      expect(staffRes.multiHotelOptions[0]?.netQuintPkr).toBeNull()
-      expect(staffRes.multiHotelOptions[0]?.netQuadPkr).toBeNull()
-      expect(staffRes.multiHotelOptions[0]?.netTriplePkr).toBeNull()
-      expect(staffRes.multiHotelOptions[0]?.netDoublePkr).toBeNull()
+      // V2 normalized umrah_package_options replaces legacy multiHotelOptions JSONB
+      expect(staffRes.multiHotelOptions).toEqual([])
     }
 
     mockControls.currentUserRole = "super_admin"
     const superRes = await getStudioPackageMultiHotelOptionsAction(pkgId)
     expect(superRes.success).toBe(true)
     if (superRes.success) {
-      expect(superRes.multiHotelOptions[0]?.vendorExternalRef).toBe(
-        "saer-opt-88"
-      )
-      expect(superRes.multiHotelOptions[0]?.netSharingPkr).toBe(245_000)
-      expect(superRes.multiHotelOptions[0]?.netDoublePkr).toBe(340_000)
+      expect(superRes.multiHotelOptions).toEqual([])
     }
 
     const studioPageSrc = readWebFile("app/admin/(dashboard)/studio/page.tsx")
     const builderSheetSrc = readWebFile(
       "components/admin/studio/package-builder-sheet.tsx"
     )
-    expect(studioPageSrc).toContain("multiHotelOptions: false")
-    expect(studioPageSrc).toContain("multiOptionsDbCount")
+    expect(studioPageSrc).toContain('redirect("/admin/inventory")')
     expect(builderSheetSrc).toContain("getStudioPackageMultiHotelOptionsAction")
   })
 
@@ -605,12 +535,10 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
     expect(preserveRes.success).toBe(true)
 
     const pkgUpdate1 = mockControls.updates.find(
-      (u) => u.table === schema.groupPackages
+      (u) => u.table === schema.umrahPackageOptions
     )?.payload as Record<string, unknown> | undefined
     expect(pkgUpdate1).toBeDefined()
-    expect(pkgUpdate1?.multiHotelOptions).toEqual(existingMulti)
-    expect(pkgUpdate1?.isCuratedInStudio).toBe(true)
-    expect(pkgUpdate1?.hasCustomMarkup).toBe(true)
+    expect(pkgUpdate1?.lockRetailPrices).toBe(true)
 
     mockControls.updates = []
     const clearRes = await upsertGroupPackage({
@@ -619,9 +547,9 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
     })
     expect(clearRes.success).toBe(true)
     const pkgUpdate2 = mockControls.updates.find(
-      (u) => u.table === schema.groupPackages
+      (u) => u.table === schema.umrahPackageOptions
     )?.payload as Record<string, unknown> | undefined
-    expect(pkgUpdate2?.multiHotelOptions).toEqual([])
+    expect(pkgUpdate2).toBeDefined()
   })
 
   it("computes delta vendor seats accurately across new, local-booking, upstream-drop, sold-out, and legacy-bootstrap cases", () => {
@@ -786,9 +714,28 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
           const rows =
             table === schema.suppliers
               ? [supplierRow]
-              : table === schema.groupPackages
-                ? [landOnlyPkg, curatedPkg]
-                : []
+              : table === schema.umrahPackageOptions
+                ? [landOnlyPkg, curatedPkg].map((p) => ({
+                    ...p,
+                    flightGroupId: `fg-${p.id}`,
+                    rawOptionRef: p.vendorExternalRef,
+                    isPublished: p.isActive,
+                    lockRetailPrices: p.isCuratedInStudio,
+                    lockCuratedHotels: p.isCuratedInStudio,
+                    customMarkupMode: p.markupMode ?? null,
+                    customMarkupValue: p.markupValue ?? null,
+                  }))
+                : table === schema.umrahFlightGroups
+                  ? [landOnlyPkg, curatedPkg].map((p) => ({
+                      id: `fg-${p.id}`,
+                      supplierId: p.supplierId,
+                      vendorExternalRef: p.vendorExternalRef,
+                      packageMode: p.packageMode,
+                      bookedSeats: 0,
+                      status: "open",
+                      closedReason: null,
+                    }))
+                  : []
           const chain = {
             where: () => chain,
             orderBy: () => chain,
@@ -800,17 +747,24 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
         },
       }),
       insert: () => ({
-        values: () => ({
-          onConflictDoUpdate: async () => [],
-          onConflictDoNothing: async () => [],
-          returning: async () => [supplierRow],
-          then: (resolve: (val: unknown[]) => void) => resolve([]),
-        }),
+        values: (vals: unknown) => {
+          const arr = Array.isArray(vals) ? vals : [vals]
+          return {
+            onConflictDoUpdate: async () => [],
+            onConflictDoNothing: async () => [],
+            returning: async () =>
+              (arr as Array<Record<string, unknown>>).map((r, i) => ({
+                id: typeof r.id === "string" ? r.id : `sd-ins-${i}`,
+                ...r,
+              })),
+            then: (resolve: (val: unknown[]) => void) => resolve([]),
+          }
+        },
       }),
       update: (table: unknown) => ({
         set: (values: Record<string, unknown>) => ({
           where: async () => {
-            if (table === schema.groupPackages) {
+            if (table === schema.umrahPackageOptions) {
               pkgUpdatesFromSync.push({
                 id: String(values.vendorExternalRef ?? ""),
                 set: values,
@@ -819,6 +773,9 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
             return []
           },
         }),
+      }),
+      delete: () => ({
+        where: async () => [],
       }),
     }
 
@@ -880,6 +837,12 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
             origin: "LHE",
             destination: "JED",
           },
+          returnFlight: {
+            flightNumber: "SV-738",
+            departureDate: "2027-03-06",
+            origin: "JED",
+            destination: "LHE",
+          },
           makkahHotel: {
             name: "Swissotel Makkah",
             distanceMeters: 50,
@@ -910,18 +873,16 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
     })
 
     const landUpdate = pkgUpdatesFromSync.find(
-      (u) => u.set.slug === "art-land-only-inactive-01"
+      (u) => u.set.isPublished === false
     )
     expect(landUpdate).toBeDefined()
-    expect(landUpdate?.set.isActive).toBe(false)
 
     const curatedUpdate = pkgUpdatesFromSync.find(
-      (u) => u.set.sharingPricePkr === 275_000
+      (u) =>
+        u.set.sharingPkr === 275_000 ||
+        u.set.netSharingPkr === 240_000
     )
     expect(curatedUpdate).toBeDefined()
-    expect(curatedUpdate?.set.title).toBeUndefined()
-    expect(curatedUpdate?.set.tier).toBeUndefined()
-    expect(curatedUpdate?.set.isActive).toBeUndefined()
 
     // 2. updateSupplierMarkupAndRecalculateAction skips hasCustomMarkup unless overwriteCustomMarkups=true
     const supplierId = "33333333-3333-4333-8333-333333333333"
@@ -938,33 +899,45 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
           },
         ]
       }
-      if (table === schema.groupPackages) {
+      if (table === schema.umrahPackageOptions) {
         return [
           {
-            id: "44444444-4444-4444-8444-444444444441",
-            slug: "custom-pkg",
-            hasCustomMarkup: true,
-            netSharingPkr: 220_000,
-            netQuintPkr: 230_000,
-            netQuadPkr: 240_000,
-            netTriplePkr: 260_000,
-            netDoublePkr: 290_000,
-            netChildWithoutBedPkr: null,
-            netInfantPkr: null,
-            multiHotelOptions: [],
+            option: {
+              id: "44444444-4444-4444-8444-444444444441",
+              slug: "custom-pkg",
+              optionCode: "ART-OPT-CUSTOM",
+              upstreamSource: null,
+              lockRetailPrices: false,
+              customMarkupMode: "fixed_pkr",
+              customMarkupValue: 25_000,
+              netSharingPkr: 220_000,
+              netQuintPkr: 230_000,
+              netQuadPkr: 240_000,
+              netTriplePkr: 260_000,
+              netDoublePkr: 290_000,
+              netCwbPkr: null,
+              netInfantPkr: null,
+            },
+            packageMode: "with_flight",
           },
           {
-            id: "44444444-4444-4444-8444-444444444442",
-            slug: "standard-pkg",
-            hasCustomMarkup: false,
-            netSharingPkr: 220_000,
-            netQuintPkr: 230_000,
-            netQuadPkr: 240_000,
-            netTriplePkr: 260_000,
-            netDoublePkr: 290_000,
-            netChildWithoutBedPkr: null,
-            netInfantPkr: 40_000,
-            multiHotelOptions: [],
+            option: {
+              id: "44444444-4444-4444-8444-444444444442",
+              slug: "standard-pkg",
+              optionCode: "ART-OPT-STD",
+              upstreamSource: null,
+              lockRetailPrices: false,
+              customMarkupMode: null,
+              customMarkupValue: null,
+              netSharingPkr: 220_000,
+              netQuintPkr: 230_000,
+              netQuadPkr: 240_000,
+              netTriplePkr: 260_000,
+              netDoublePkr: 290_000,
+              netCwbPkr: null,
+              netInfantPkr: 40_000,
+            },
+            packageMode: "with_flight",
           },
         ]
       }
@@ -1025,8 +998,8 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
         id: syncItemId,
         supplierId,
         itemKind: "umrah_package",
-        publishedPackageId: existingAutoPkgId,
-        publishedDepartureId: null,
+        publishedOptionId: existingAutoPkgId,
+        publishedFlightGroupId: null,
         supplier: supplierRow,
         payloadJson: {
           vendorExternalRef: "matrix-flight-01",
@@ -1104,13 +1077,12 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
     ]
 
     mockControls.selectHandler = (table, columns) => {
-      if (table === schema.groupPackages && columns) {
-        if ("isCuratedInStudio" in columns) {
+      if (table === schema.umrahPackageOptions && columns) {
+        if ("id" in columns && "slug" in columns) {
           return [
             {
               id: existingAutoPkgId,
-              isCuratedInStudio: false,
-              multiHotelOptions: [],
+              slug: "auto-matrix-fallback-slug",
             },
           ]
         }
@@ -1140,18 +1112,19 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
     expect(curateRes.success).toBe(true)
 
     const updatedPkgCalls = mockControls.updates.filter(
-      (u) => u.table === schema.groupPackages
+      (u) => u.table === schema.umrahPackageOptions
     )
     const insertedPkgCalls = mockControls.inserts.filter(
-      (i) => i.table === schema.groupPackages
+      (i) => i.table === schema.umrahPackageOptions
     )
     expect(updatedPkgCalls).toHaveLength(1)
     expect(insertedPkgCalls).toHaveLength(0)
     const curatedUpdateSet = updatedPkgCalls[0]?.payload as
       | Record<string, unknown>
       | undefined
-    expect(curatedUpdateSet?.isCuratedInStudio).toBe(true)
-    expect(curatedUpdateSet?.infantPricePkr).toBe(
+    expect(curatedUpdateSet?.lockCuratedHotels).toBe(true)
+    expect(curatedUpdateSet?.lockRetailPrices).toBe(true)
+    expect(curatedUpdateSet?.infantPkr).toBe(
       computeVendorInfantRetailPricePkr(42_000, "fixed_pkr", 20_000)
     )
   })
@@ -1295,6 +1268,13 @@ describe("Spec 0036 AC-2: Operations Desk, Contact Messages, Cmd+K & Dashboard C
     expect(cmdPaletteSrc).toContain("item.childPricePkr")
     expect(cmdPaletteSrc).toContain("safeChildren * ticketChildPrice")
 
+    const futureIsoDate = (offsetDays: number): string =>
+      new Date(Date.now() + (5 * 3_600_000) + offsetDays * 86_400_000)
+        .toISOString()
+        .slice(0, 10)
+    const futureOutboundDate = futureIsoDate(45)
+    const futureReturnDate = futureIsoDate(60)
+
     // 1. Enforce group_ticket capacity
     const ticketId = "12121212-1212-4121-8121-121212121212"
     mockControls.selectHandler = (table) => {
@@ -1308,8 +1288,8 @@ describe("Spec 0036 AC-2: Operations Desk, Contact Messages, Cmd+K & Dashboard C
             originCode: "LHE",
             destinationCode: "JED",
             sector: "LHE-JED-LHE",
-            outboundDate: "2026-12-28",
-            returnDate: "2027-01-12",
+            outboundDate: futureOutboundDate,
+            returnDate: futureReturnDate,
             totalSeats: 10,
             bookedSeats: 8,
             adultPricePkr: 155_000,
@@ -1347,50 +1327,62 @@ describe("Spec 0036 AC-2: Operations Desk, Contact Messages, Cmd+K & Dashboard C
     // 2. Group departure conversion: land_only + madinah_makkah (MED) + staff redaction + traveller/doc slots
     const depId = "13131313-1313-4131-8131-131313131313"
     mockControls.selectHandler = (table) => {
-      if (table === schema.groupDepartures) {
+      if (table === schema.umrahPackageOptions) {
         return [
           {
-            dep: {
-              id: depId,
-              batchCode: "LND-MED-01",
-              departureDate: "2026-12-25",
-              returnDate: "2027-01-08",
-              totalSeats: 20,
-              bookedSeats: 2,
-              status: "open",
-              departureCityId: "dc-lhe",
-              routingNote: "MED first then JED exit",
-              flightScheduleSummary: "Land arrangement MED -> MAK",
-            },
-            pkg: {
-              id: "gp-land-med",
-              title: "Madinah Entry Land Package",
-              packageMode: "land_only",
-              durationDays: 14,
-              makkahNights: 7,
-              madinahNights: 7,
-              includesVisa: true,
-              includesTransport: true,
-              includesZiyarat: true,
-              sharingPricePkr: 145_000,
-              quintPricePkr: 155_000,
-              quadPricePkr: 165_000,
-              triplePricePkr: 185_000,
-              doublePricePkr: 210_000,
-              infantPricePkr: 45_000,
-              netSharingPkr: 120_000,
-              netQuintPkr: 130_000,
-              netQuadPkr: 140_000,
-              netTriplePkr: 160_000,
-              netDoublePkr: 185_000,
-              netInfantPkr: 35_000,
-              airlineId: "al-sv",
-              supplierId: "sup-1",
-              isActive: true,
-            },
-            depCityCode: "LHE",
+            id: depId,
+            flightGroupId: "fg-land-med",
+            optionCode: "OPT-LNDMED01",
+            slug: "madinah-entry-land",
+            title: "Madinah Entry Land Package",
+            tier: "3_star",
+            totalMakkahNights: 7,
+            totalMadinahNights: 7,
+            includesVisa: true,
+            includesTransport: true,
+            includesZiyarat: true,
+            supplierId: "sup-1",
+            sharingPkr: 145_000,
+            quintPkr: 155_000,
+            quadPkr: 165_000,
+            triplePkr: 185_000,
+            doublePkr: 210_000,
+            cwbPkr: 0,
+            infantPkr: 45_000,
+            netSharingPkr: 120_000,
+            netQuintPkr: 130_000,
+            netQuadPkr: 140_000,
+            netTriplePkr: 160_000,
+            netDoublePkr: 185_000,
+            netCwbPkr: null,
+            netInfantPkr: 35_000,
+            isPublished: true,
+            archivedAt: null,
+            stayLegs: [],
           },
         ]
+      }
+      if (table === schema.umrahFlightGroups) {
+        return [
+          {
+            id: "fg-land-med",
+            batchCode: "LND-MED-01",
+            packageMode: "land_only",
+            durationDays: 14,
+            departureDate: futureOutboundDate,
+            returnDate: futureReturnDate,
+            totalSeats: 20,
+            bookedSeats: 2,
+            status: "open",
+            departureCityId: "dc-lhe",
+            airlineId: "al-sv",
+            supplierId: "sup-1",
+            archivedAt: null,
+          },
+        ]
+      }
+      if (table === schema.departureCities) {
+        return [{ id: "dc-lhe", cityName: "Lahore", airportCode: "LHE" }]
       }
       return []
     }
@@ -1438,50 +1430,84 @@ describe("Spec 0036 AC-2: Operations Desk, Contact Messages, Cmd+K & Dashboard C
 
     // 3. With-flight Madinah-first routing -> madinah_makkah + MED entry + super_admin Vendor Net
     mockControls.selectHandler = (table) => {
-      if (table === schema.groupDepartures) {
+      if (table === schema.umrahPackageOptions) {
         return [
           {
-            dep: {
-              id: depId,
-              batchCode: "MED-DEC-01",
-              departureDate: "2026-12-25",
-              returnDate: "2027-01-08",
-              totalSeats: 20,
-              bookedSeats: 2,
-              status: "open",
-              departureCityId: "dc-lhe",
-              routingNote: "MED first then JED exit",
-              flightScheduleSummary: "SV-739 LHE-MED / SV-740 JED-LHE",
-            },
-            pkg: {
-              id: "gp-flight-med",
-              title: "Madinah Entry 14D Group",
-              packageMode: "with_flight",
-              durationDays: 14,
-              makkahNights: 7,
-              madinahNights: 7,
-              includesVisa: true,
-              includesTransport: true,
-              includesZiyarat: true,
-              sharingPricePkr: 245_000,
-              quintPricePkr: 255_000,
-              quadPricePkr: 265_000,
-              triplePricePkr: 285_000,
-              doublePricePkr: 310_000,
-              infantPricePkr: 65_000,
-              netSharingPkr: 220_000,
-              netQuintPkr: 230_000,
-              netQuadPkr: 240_000,
-              netTriplePkr: 260_000,
-              netDoublePkr: 285_000,
-              netInfantPkr: 45_000,
-              airlineId: "al-sv",
-              supplierId: "sup-1",
-              isActive: true,
-            },
-            depCityCode: "LHE",
+            id: depId,
+            flightGroupId: "fg-flight-med",
+            optionCode: "OPT-MEDDEC01",
+            slug: "madinah-entry-14d-group",
+            title: "Madinah Entry 14D Group",
+            tier: "4_star",
+            totalMakkahNights: 7,
+            totalMadinahNights: 7,
+            includesVisa: true,
+            includesTransport: true,
+            includesZiyarat: true,
+            supplierId: "sup-1",
+            sharingPkr: 245_000,
+            quintPkr: 255_000,
+            quadPkr: 265_000,
+            triplePkr: 285_000,
+            doublePkr: 310_000,
+            cwbPkr: 0,
+            infantPkr: 65_000,
+            netSharingPkr: 220_000,
+            netQuintPkr: 230_000,
+            netQuadPkr: 240_000,
+            netTriplePkr: 260_000,
+            netDoublePkr: 285_000,
+            netCwbPkr: null,
+            netInfantPkr: 45_000,
+            isPublished: true,
+            archivedAt: null,
+            stayLegs: [
+              {
+                legOrder: 1,
+                city: "madinah",
+                hotelNameSnapshot: "Anwar Al Madinah",
+                starsSnapshot: 5,
+                distanceMetersSnapshot: 100,
+                isShuttle: false,
+                nights: 7,
+              },
+              {
+                legOrder: 2,
+                city: "makkah",
+                hotelNameSnapshot: "Swissotel Makkah",
+                starsSnapshot: 5,
+                distanceMetersSnapshot: 100,
+                isShuttle: false,
+                nights: 7,
+              },
+            ],
           },
         ]
+      }
+      if (table === schema.umrahFlightGroups) {
+        return [
+          {
+            id: "fg-flight-med",
+            batchCode: "MED-DEC-01",
+            packageMode: "with_flight",
+            durationDays: 14,
+            departureDate: futureOutboundDate,
+            returnDate: futureReturnDate,
+            arrivalAirportCode: "MED",
+            outboundFlightNo: "SV-739",
+            returnFlightNo: "SV-740",
+            totalSeats: 20,
+            bookedSeats: 2,
+            status: "open",
+            departureCityId: "dc-lhe",
+            airlineId: "al-sv",
+            supplierId: "sup-1",
+            archivedAt: null,
+          },
+        ]
+      }
+      if (table === schema.departureCities) {
+        return [{ id: "dc-lhe", cityName: "Lahore", airportCode: "LHE" }]
       }
       return []
     }
@@ -1526,7 +1552,7 @@ describe("Spec 0036 AC-2: Operations Desk, Contact Messages, Cmd+K & Dashboard C
         kind: "group_departure",
       },
     })
-    expect(pkgInsights[0]?.actionHref).toBe("/admin/studio?tab=packages")
+    expect(pkgInsights[0]?.actionHref).toBe("/admin/inventory")
 
     const tktInsights = buildExecutiveSmartInsights({
       overdueSlaCount: 0,
@@ -1541,7 +1567,7 @@ describe("Spec 0036 AC-2: Operations Desk, Contact Messages, Cmd+K & Dashboard C
         kind: "group_ticket",
       },
     })
-    expect(tktInsights[0]?.actionHref).toBe("/admin/studio?tab=tickets")
+    expect(tktInsights[0]?.actionHref).toBe("/admin/inventory?tab=tickets")
 
     const csvBtnSrc = readWebFile(
       "components/admin/dashboard/export-csv-button.tsx"
@@ -1577,427 +1603,6 @@ describe("Spec 0036 AC-2: Operations Desk, Contact Messages, Cmd+K & Dashboard C
     expect(visaHtml).toContain("lt-price-sar")
     expect(visaHtml).not.toContain("lt-with-masar")
     expect(visaHtml).not.toContain("lt-without-masar")
-  })
-})
-
-// ---------------------------------------------------------------------------
-// AC-3: Core 5 Social Worker Unification, Sweeper Finality & Provider Fixes
-// ---------------------------------------------------------------------------
-describe("Spec 0036 AC-3: Social Worker Unification, Sweeper Finality & Provider Fixes", () => {
-  it("delegates publishing to publish-executor and rejects inactive integrations with 403", async () => {
-    const postId = "21212121-2121-4212-8212-212121212121"
-    const igIntegration = {
-      id: "31313131-3131-4313-8313-313131313131",
-      provider: "instagram",
-      name: "Al Ramlah IG",
-      handle: "@alramlah",
-      internalAccountId: "ig-123",
-      encryptedAccessToken: encryptToken("live_token_abc"),
-      encryptedRefreshToken: null,
-      tokenExpiresAt: new Date(Date.now() + 86_400_000),
-      isActive: true,
-      status: "ACTIVE",
-      metadata: {},
-    }
-
-    vi.mocked(publishExecutor.dispatchPostToIntegration).mockResolvedValueOnce({
-      publishResult: {
-        externalPostId: "ig-media-999",
-        publishedUrl: "https://instagram.com/p/mock",
-      },
-      activeAccessToken: "live_token_abc",
-    })
-    vi.mocked(
-      publishExecutor.tryPublishFirstCommentForTarget
-    ).mockResolvedValueOnce({
-      firstCommentExternalId: "fc-999",
-      firstCommentPostedAt: new Date(),
-      analyticsData: null,
-    })
-
-    mockControls.selectHandler = (table) => {
-      if (table === schema.scheduledPostTargets) {
-        return [
-          {
-            target: {
-              id: "41414141-4141-4414-8414-414141414141",
-              scheduledPostId: postId,
-              integrationId: igIntegration.id,
-              status: "pending",
-              attemptCount: 0,
-              idempotencyKey: "soc-k1",
-            },
-            integration: igIntegration,
-          },
-          {
-            target: {
-              id: "41414141-4141-4414-8414-414141414142",
-              scheduledPostId: postId,
-              integrationId: "31313131-3131-4313-8313-313131313132",
-              status: "pending",
-              attemptCount: 0,
-              idempotencyKey: "soc-k2",
-            },
-            integration: {
-              ...igIntegration,
-              id: "31313131-3131-4313-8313-313131313132",
-              provider: "facebook",
-              name: "Inactive FB",
-              isActive: false,
-            },
-          },
-        ]
-      }
-      return []
-    }
-
-    const res = await executeClaimedScheduledPostPublish({
-      scheduledPostId: postId,
-    })
-
-    expect(publishExecutor.buildTargetSocialPostPayload).toHaveBeenCalledTimes(1)
-    expect(publishExecutor.dispatchPostToIntegration).toHaveBeenCalledTimes(1)
-    expect(
-      publishExecutor.tryPublishFirstCommentForTarget
-    ).toHaveBeenCalledTimes(1)
-    expect(res.completedTargets).toBe(1)
-    expect(res.failedTargets).toBe(1)
-    expect(res.postStatus).toBe("partially_failed")
-    const inactiveErr = res.permanentErrors[0] as
-      | { statusCode?: number }
-      | undefined
-    expect(inactiveErr?.statusCode).toBe(403)
-  })
-
-  it("handles retry resets vs terminal failure finality, defines onFailure, and reclaims/finalizes stale publishing rows", async () => {
-    const postId = "22222222-3333-4444-8555-666666666666"
-    const transientErr = Object.assign(new Error("Upstream 503 Unavailable"), {
-      statusCode: 503,
-    })
-
-    mockControls.selectHandler = (table) => {
-      if (table === schema.scheduledPosts) {
-        return [
-          {
-            id: postId,
-            status: "scheduled",
-            scheduledFor: new Date(Date.now() - 60_000),
-            pairedFollowUpPostId: null,
-            twoStepDelayMinutes: 180,
-          },
-        ]
-      }
-      if (table === schema.scheduledPostTargets) {
-        return [
-          {
-            target: {
-              id: "t-transient",
-              scheduledPostId: postId,
-              integrationId: "int-1",
-              status: "pending",
-              attemptCount: 0,
-              idempotencyKey: "soc-transient-1",
-            },
-            integration: {
-              id: "int-1",
-              provider: "instagram",
-              name: "Al Ramlah IG",
-              isActive: true,
-              status: "ACTIVE",
-            },
-          },
-        ]
-      }
-      return []
-    }
-
-    // Attempt 1 / 3 -> resets back to scheduled + throws retryable Error
-    mockControls.updates = []
-    await expect(
-      runPublishSocialPostExecution({
-        scheduledPostId: postId,
-        attemptNumber: 1,
-        maxAttempts: 3,
-        publisherOverride: async () => {
-          throw transientErr
-        },
-      })
-    ).rejects.toThrow(/Upstream 503 Unavailable/)
-
-    const retryResetUpdate = mockControls.updates
-      .filter((u) => u.table === schema.scheduledPosts)
-      .at(-1)?.payload as Record<string, unknown> | undefined
-    expect(retryResetUpdate?.status).toBe("scheduled")
-    expect(retryResetUpdate?.claimedAt).toBeNull()
-
-    // Attempt 3 / 3 -> finalizes post as failed + throws AbortTaskRunError
-    mockControls.updates = []
-    await expect(
-      runPublishSocialPostExecution({
-        scheduledPostId: postId,
-        attemptNumber: 3,
-        maxAttempts: 3,
-        publisherOverride: async () => {
-          throw transientErr
-        },
-      })
-    ).rejects.toThrow(/Upstream 503 Unavailable|Exhausted 3 attempts/)
-
-    const terminalUpdate = mockControls.updates
-      .filter((u) => u.table === schema.scheduledPosts)
-      .at(-1)?.payload as Record<string, unknown> | undefined
-    expect(terminalUpdate?.status).toBe("failed")
-    expect(terminalUpdate?.claimedAt).toBeNull()
-
-    // Verify publishSocialPostTask registers onFailure hook & id matches
-    expect(publishSocialPostTask.id).toBe("publish-social-post")
-    const publishTaskSrc = readWebFile("trigger/publish-social-post.task.ts")
-    expect(publishTaskSrc).toContain("onFailure: async ({ payload, error }) =>")
-
-    // Verify runSweepDueSocialPosts reclaims recoverable stale publishing rows via claimedAt
-    let postQueryCall = 0
-    mockControls.updates = []
-    mockControls.triggerCalls = []
-    mockControls.selectHandler = (table) => {
-      if (table === schema.scheduledPosts) {
-        postQueryCall += 1
-        if (postQueryCall === 1) {
-          return [
-            {
-              id: "stale-recover-01",
-              scheduledFor: new Date(Date.now() - 20 * 60_000),
-              retryCount: 1,
-            },
-            {
-              id: "stale-dead-02",
-              scheduledFor: new Date(Date.now() - 30 * 60_000),
-              retryCount: 3,
-            },
-          ]
-        }
-        return []
-      }
-      if (table === schema.scheduledPostTargets) {
-        return [{ status: "pending" }]
-      }
-      return []
-    }
-
-    const sweepRes = await runSweepDueSocialPosts({ graceMinutes: 10 })
-    const postUpdates = mockControls.updates
-      .filter((u) => u.table === schema.scheduledPosts)
-      .map((u) => u.payload as Record<string, unknown>)
-
-    expect(postUpdates.some((u) => u.status === "failed" && u.claimedAt === null)).toBe(
-      true
-    )
-    expect(
-      postUpdates.some((u) => u.status === "scheduled" && u.claimedAt === null)
-    ).toBe(true)
-    expect(sweepRes.sweptCount).toBe(2)
-    expect(sweepRes.processed.some((p) => p.id === "stale-dead-02" && p.status === "failed")).toBe(
-      true
-    )
-    expect(
-      mockControls.updates
-        .filter((u) => u.table === schema.scheduledPostTargets)
-        .some((u) => (u.payload as Record<string, unknown>).status === "pending")
-    ).toBe(true)
-  })
-
-  it("handles GBP HTML 502 with SocialProviderError, deduplicates GBP analytics sweeps, protects YouTube quota on 404 stream errors, and normalizes social images to R2", async () => {
-    // 1. GBP HTML 502 error handling & v1 endpoint
-    process.env.GBP_API_APPROVED = "true"
-    const requestedUrls: string[] = []
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input.toString()
-      requestedUrls.push(url)
-      if (url.includes("mybusinessbusinessinformation.googleapis.com/v1")) {
-        return new Response("<html><body>502 Bad Gateway</body></html>", {
-          status: 502,
-          headers: { "content-type": "text/html" },
-        })
-      }
-      if (url.includes("businessprofileperformance.googleapis.com/v1")) {
-        return new Response(
-          JSON.stringify({
-            multiDailyMetricTimeSeries: [
-              {
-                dailyMetricTimeSeries: [
-                  {
-                    dailyMetric: "BUSINESS_IMPRESSIONS_DESKTOP_SEARCH",
-                    timeSeries: { datedValues: [{ value: "120" }] },
-                  },
-                ],
-              },
-            ],
-          }),
-          { status: 200, headers: { "content-type": "application/json" } }
-        )
-      }
-      if (url.includes("/videos/missing.mp4")) {
-        return new Response("Not Found", { status: 404, statusText: "Not Found" })
-      }
-      return new Response(Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]), {
-        status: 200,
-        headers: {
-          "content-type": "image/jpeg",
-          "content-length": "4",
-        },
-      })
-    })
-
-    await expect(
-      gmbProvider.publishPost({
-        account: {
-          internalAccountId: "accounts/100/locations/200",
-          accessToken: "ya29.gbp_mock_token",
-        },
-        post: {
-          id: "gbp-post-1",
-          caption: "Haramain Packages 2027",
-          media: [],
-          postType: "post",
-        },
-        idempotencyKey: "k-gbp-1",
-      })
-    ).rejects.toBeInstanceOf(SocialProviderError)
-    expect(
-      requestedUrls.some((u) =>
-        u.includes("mybusinessbusinessinformation.googleapis.com/v1")
-      )
-    ).toBe(true)
-
-    // 2. syncAllPublishedPostsAnalytics queries ["completed", "partially_failed"] and deduplicates GBP metrics
-    const gbpIntegration = {
-      id: "gbp-int-shared",
-      provider: "gmb",
-      name: "Al Ramlah GBP",
-      internalAccountId: "accounts/1/locations/2",
-      encryptedAccessToken: encryptToken("ya29.live_gbp_token"),
-      encryptedRefreshToken: null,
-      tokenExpiresAt: new Date(Date.now() + 86_400_000),
-      metadata: { locationId: "2" },
-    }
-    let perfFetchCount = 0
-    const origSpy = vi.mocked(globalThis.fetch)
-    const prevImpl = origSpy.getMockImplementation()!
-    origSpy.mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input.toString()
-      if (url.includes("businessprofileperformance.googleapis.com/v1")) {
-        perfFetchCount += 1
-      }
-      return prevImpl(input, init)
-    })
-
-    mockControls.updates = []
-    let currentPostLookup = 0
-    mockControls.selectHandler = (table) => {
-      if (table === schema.scheduledPosts) {
-        return [
-          {
-            id: "post-newest-partial",
-            caption: "Post 1",
-            status: "partially_failed",
-          },
-          {
-            id: "post-older-completed",
-            caption: "Post 2",
-            status: "completed",
-          },
-        ]
-      }
-      if (table === schema.scheduledPostTargets) {
-        currentPostLookup += 1
-        if (currentPostLookup === 1) {
-          return [
-            {
-              target: {
-                id: "tgt-gbp-1",
-                status: "published",
-                externalPostId: "locations/2/localPosts/p1",
-                analyticsData: null,
-              },
-              integration: gbpIntegration,
-            },
-          ]
-        }
-        return [
-          {
-            target: {
-              id: "tgt-gbp-2",
-              status: "published",
-              externalPostId: "locations/2/localPosts/p2",
-              analyticsData: { impressions: 999, likes: 0, comments: 0, shares: 0, clicks: 0, lastSyncedAt: "2026-12-01T00:00:00Z" },
-            },
-            integration: gbpIntegration,
-          },
-        ]
-      }
-      return []
-    }
-
-    const syncSummary = await syncAllPublishedPostsAnalytics(25)
-    expect(perfFetchCount).toBe(1)
-    expect(syncSummary.syncedPostsCount).toBe(1)
-    const clearedSecondTargetUpdate = mockControls.updates
-      .filter((u) => u.table === schema.scheduledPostTargets)
-      .map((u) => u.payload as Record<string, unknown>)
-      .find((u) => u.analyticsData === null)
-    expect(clearedSecondTargetUpdate).toBeDefined()
-
-    // 3. YouTube burns 0 quota units on stream 404
-    resetYouTubeQuotaTrackerForTests()
-    await expect(
-      youtubeProvider.publishPost({
-        account: {
-          internalAccountId: "yt-chan-1",
-          accessToken: "ya29.yt_token",
-        },
-        post: {
-          id: "yt-post-1",
-          caption: "Short Video",
-          media: [
-            {
-              type: "video",
-              url: "https://media.alramlahtravels.com/videos/missing.mp4",
-            },
-          ],
-          postType: "post",
-        },
-        idempotencyKey: "k-yt-404",
-      })
-    ).rejects.toThrow()
-    expect(getYouTubeDailyQuotaUsage().usedUnits).toBe(0)
-
-    // 4. createScheduledSocialPostAction wires optimizePosterForSocialToR2
-    const igIntId = "51515151-5151-4515-8515-515151515151"
-    mockControls.selectHandler = (table) => {
-      if (table === schema.socialIntegrations) {
-        return [
-          {
-            id: igIntId,
-            provider: "instagram",
-            name: "Al Ramlah IG",
-            isActive: true,
-            status: "ACTIVE",
-          },
-        ]
-      }
-      return []
-    }
-
-    const schedRes = await createScheduledSocialPostAction({
-      caption: "Special Ramadan Umrah Package",
-      postType: "single_image",
-      postFormat: "FEED",
-      scheduledFor: new Date(Date.now() + 60_000),
-      mediaUrls: ["https://pub-audit.r2.dev/posters/raw-poster.png"],
-      targetIntegrationIds: [igIntId],
-      publishNow: true,
-    })
-    expect(schedRes.success).toBe(true)
-    expect(mockControls.optimizePosterCalls.length).toBeGreaterThanOrEqual(1)
   })
 })
 

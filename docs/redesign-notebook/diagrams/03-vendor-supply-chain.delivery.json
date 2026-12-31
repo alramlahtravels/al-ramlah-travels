@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "5a8b1b19-426d-42b8-831f-2a82c13b918e",
+  "status": "current",
+  "command": "deliver",
+  "type": "dataflow",
+  "input": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\03-vendor-supply-chain.candidate.json",
+  "output": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\03-vendor-supply-chain.html",
+  "specification": {
+    "sha256": "7ddd13be2a9a6ccc9a93e68053d67ff3f8dedae812fe850cd3c741ee53a54f62",
+    "bytes": 14326
+  },
+  "artifact": {
+    "sha256": "c75bad7e5a34179eae8c0cd6143bcfeb9b2a3e41c60b71a7ec9847519a90cd66",
+    "bytes": 1255130
+  }
+}

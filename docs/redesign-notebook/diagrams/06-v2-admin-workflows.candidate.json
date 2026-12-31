@@ -1,0 +1,173 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Al Ramlah V2 — End-to-End Customer Inquiry, Quote, Studio & Multi-Vendor Fulfillment Workflow",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "output": "docs/redesign-notebook/diagrams/06-v2-admin-workflows.html"
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "lanes": [
+    { "id": "pilgrim", "label": "Pilgrim & Storefront" },
+    { "id": "consultant", "label": "Admin Desk (Staff / Admin)" },
+    { "id": "policy", "label": "Guards & Verification", "variant": "exception" },
+    { "id": "engine", "label": "D-10, Live GDS & Suppliers" }
+  ],
+  "phases": [
+    { "id": "intake", "label": "1. Discovery & CRM", "nodeIds": ["discover", "crm_lead", "build_quote"] },
+    { "id": "quoting", "label": "2. Quote, Gate & Studio", "nodeIds": ["rate_gds", "margin_gate", "super_ok", "studio_out", "family_ok"], "variant": "emphasis" },
+    { "id": "fulfill", "label": "3. Verify, Split & Travel", "nodeIds": ["live_verify", "approve_split", "vendor_pay", "voucher_go"], "variant": "dashed" }
+  ],
+  "mainPath": [
+    "discover",
+    "crm_lead",
+    "build_quote",
+    "rate_gds",
+    "margin_gate",
+    "studio_out",
+    "family_ok",
+    "live_verify",
+    "approve_split",
+    "vendor_pay",
+    "voucher_go"
+  ],
+  "nodes": [
+    {
+      "id": "discover",
+      "lane": "pilgrim",
+      "type": "frontend",
+      "label": "Browse & Compare",
+      "sublabel": "Pkgs · Land · D-16",
+      "detail": "Pilgrim explores English-only storefront (With-Flight, SAER Land-Only, Group Tickets, On-Request Custom Builder) and shortlists 2-3 finalists in Family Compare with smart auto-room-splitter."
+    },
+    {
+      "id": "crm_lead",
+      "lane": "pilgrim",
+      "type": "external",
+      "label": "Lead / WhatsApp",
+      "sublabel": "E.164 CRM Profile",
+      "detail": "Public inquiry or WhatsApp handoff auto-upserts canonical customers profile by E.164 phone with 7-col first-touch UTM attribution."
+    },
+    {
+      "id": "build_quote",
+      "lane": "consultant",
+      "type": "backend",
+      "label": "Multi-Option Quote",
+      "sublabel": "Option A / B / C",
+      "detail": "Consultant builds 1-5 family options combining synced packages, Hotels-Only, D-10 custom components, or Live GDS flights with room_mix_json (RT-13) and early-arrival check-in warning (RT-16)."
+    },
+    {
+      "id": "rate_gds",
+      "lane": "engine",
+      "type": "cloud",
+      "label": "D-10 & 3x Live GDS",
+      "sublabel": "Best Price + Sabre/IATI",
+      "detail": "2-Stage peak-aware D-10 resolver picks cheapest verified hotel/visa/transport across SAER, KPT, TFC, Amaar Shoaib, and direct_adhoc; Admin Live GDS queries TravelsNetwork, Al-Saboor, and TFC IATI under D-17 priority lock."
+    },
+    {
+      "id": "margin_gate",
+      "lane": "policy",
+      "type": "security",
+      "label": "Margin & T-061 Gate",
+      "sublabel": "D-09 Floor Check",
+      "tag": "staff redacted",
+      "detail": "Server checks retail >= minAllowedRetail while redacting wholesale net costs & suppliers from staff (T-061). Below-floor discounts route to super_admin approval before export."
+    },
+    {
+      "id": "super_ok",
+      "lane": "policy",
+      "type": "security",
+      "label": "Super Admin OK",
+      "sublabel": "Discount Sign-Off",
+      "detail": "super_admin inspects true net cost, supplier breakdown, and profit margin to approve or adjust below-floor discounts."
+    },
+    {
+      "id": "studio_out",
+      "lane": "consultant",
+      "type": "frontend",
+      "label": "3-Template Studio",
+      "sublabel": "4K · A4 PDF · Link",
+      "detail": "Freezes immutable_snapshot_json + valid_until (Law #9) and renders Single Spotlight 4K Poster, Multi-Package Sheet, Luxury A4 Quotation PDF, and /quote/[token] share link."
+    },
+    {
+      "id": "family_ok",
+      "lane": "pilgrim",
+      "type": "frontend",
+      "label": "Family Accepts",
+      "sublabel": "Deposit + Passports",
+      "detail": "Family decides in WhatsApp group (expiry banner if past valid_until), sends bank slip (unique TRN guard SAER-WIN-07), and uploads passports via /documents/[token] (180d validity check)."
+    },
+    {
+      "id": "live_verify",
+      "lane": "policy",
+      "type": "security",
+      "label": "Live Seat/Price",
+      "sublabel": "SAER-WIN-02 Check",
+      "tag": "was vs now",
+      "detail": "1-Click Verify Live Seats & Price queries ONLY the winning supplier under D-17 priority lock. Halts with Was vs Now drift modal if price changed >= 1 PKR or seats dropped."
+    },
+    {
+      "id": "approve_split",
+      "lane": "consultant",
+      "type": "backend",
+      "label": "Approve & Split",
+      "sublabel": "FOR UPDATE + D-05",
+      "detail": "Locks local_unconfirmed_holds atomically (RT-05), spawns 1-to-N booking_fulfillment_lines (showing P-33 SAER WhatsApp gate if unheld), tracks hold timers & installment schedules (RT-14)."
+    },
+    {
+      "id": "vendor_pay",
+      "lane": "engine",
+      "type": "database",
+      "label": "Issue & Payables",
+      "sublabel": "PNR · e-Visa · Wallet",
+      "detail": "Records portal PNRs, per-traveller e_visa_number & e_ticket_number (RT-12), supplier_payments / lump-sum wallet allocations / credit notes (RT-03/RT-15), and monitors SAER-WIN-01 airline schedule alerts."
+    },
+    {
+      "id": "voucher_go",
+      "lane": "pilgrim",
+      "type": "frontend",
+      "label": "QR Voucher & Travel",
+      "sublabel": "Alerts + 60d Purge",
+      "detail": "QR /voucher/[token] unlocks strictly on approved + verified payment (CONST-DOM-08). Schedule-change alerts trigger 1-click WhatsApp notices; passport PII auto-purges 60d post-return (RT-19)."
+    }
+  ],
+  "edges": [
+    { "id": "e1", "from": "discover", "to": "crm_lead", "label": "Inquiry", "variant": "emphasis" },
+    { "id": "e2", "from": "crm_lead", "to": "build_quote", "label": "CRM Lead", "variant": "emphasis" },
+    { "id": "e3", "from": "build_quote", "to": "rate_gds", "label": "Price / GDS", "variant": "emphasis" },
+    { "id": "e4", "from": "rate_gds", "to": "margin_gate", "label": "Options", "variant": "emphasis" },
+    { "id": "e5", "from": "margin_gate", "to": "super_ok", "label": "Below Min", "variant": "security", "role": "error" },
+    { "id": "e6", "from": "super_ok", "to": "studio_out", "label": "Approved", "variant": "security", "role": "branch" },
+    { "id": "e7", "from": "margin_gate", "to": "studio_out", "label": "OK Margin", "variant": "emphasis" },
+    { "id": "e8", "from": "studio_out", "to": "family_ok", "label": "4K / PDF", "variant": "emphasis" },
+    { "id": "e9", "from": "family_ok", "to": "live_verify", "label": "Deposit", "variant": "emphasis" },
+    { "id": "e10", "from": "live_verify", "to": "studio_out", "label": "Drift", "variant": "dashed", "role": "branch" },
+    { "id": "e11", "from": "live_verify", "to": "approve_split", "label": "Verified", "variant": "emphasis" },
+    { "id": "e12", "from": "approve_split", "to": "vendor_pay", "label": "1-N Legs", "variant": "emphasis" },
+    { "id": "e13", "from": "vendor_pay", "to": "voucher_go", "label": "Issued", "variant": "emphasis", "role": "return" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "5-Workspace Admin OS (D-13)",
+      "items": [
+        "1. Command (/admin): Schedule alerts, expiring holds, overdue balances, passport/e-Visa queue",
+        "2. Desk (/admin/desk): Customer CRM, Multi-Option Quote + Live GDS, Multi-Vendor Fulfillment & Payables",
+        "3. Inventory & Studio (/admin/inventory): Packages, Tickets, D-10 Rates & 3-Template Branded Poster/PDF Studio",
+        "4. Suppliers & Sync (/admin/sync) · 5. Website & Settings (/admin/settings) — Social Scheduler removed (D-07)"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Zero-Leak RBAC & Production Safeguards",
+      "items": [
+        "Server-side T-061 redaction hides net costs/suppliers from staff + 1-click Client-Safe Mode for walk-ins",
+        "1-Click Live Seat & Price Verify + Was-vs-Now drift modal + P-33 SAER WhatsApp gate stop booking losses",
+        "Unique non-voided Bank TRN guard + 180d passport check + per-traveller e-Visa/e-Ticket & schedule alerts"
+      ]
+    }
+  ]
+}

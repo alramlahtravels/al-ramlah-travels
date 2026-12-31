@@ -2,7 +2,6 @@
 
 import * as React from "react"
 import { useEffect, useState } from "react"
-import Link from "next/link"
 import {
   Check,
   CheckCircle2,
@@ -11,7 +10,6 @@ import {
   ExternalLink,
   FolderOpen,
   Globe,
-  ImagePlus,
   Printer,
   QrCode,
   ShieldCheck,
@@ -706,7 +704,7 @@ export function LocalAuthorityKitCard({
         </div>
       </div>
 
-      {/* 5. Local Media Drop & Campaign Studio Pointer */}
+      {/* 5. Local Media Drop Pointer */}
       <div className="flex flex-col gap-3 rounded-xl border border-border bg-secondary/35 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-start gap-2.5">
           <FolderOpen
@@ -715,29 +713,17 @@ export function LocalAuthorityKitCard({
           />
           <div className="flex flex-col gap-1 text-xs leading-relaxed text-muted-foreground">
             <p className="font-semibold text-foreground">
-              Original Askari 10 &amp; Haramain Media Publishing
+              Original Askari 10 &amp; Haramain Media Assets
             </p>
             <p>
               Drop original office photos, hotel clips, or Reels in{" "}
               <code className="rounded bg-background px-1.5 py-0.5 font-mono text-[11px] text-primary">
                 c:\dev\al-ramlah-travels\media-drop\
               </code>{" "}
-              or upload directly to Cloudflare R2 from the Social Campaign
-              Studio.
+              for your external Content OS workflows.
             </p>
           </div>
         </div>
-
-        <Button
-          variant="outline"
-          size="sm"
-          className="shrink-0 cursor-pointer gap-1.5 border-gold-border bg-background text-xs font-semibold text-primary hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90"
-          render={<Link href="/admin/campaigns?tab=social" />}
-          nativeButton={false}
-        >
-          <ImagePlus className="size-3.5 text-gold-text" aria-hidden="true" />
-          <span>Open Social Campaign Studio</span>
-        </Button>
       </div>
     </section>
   )

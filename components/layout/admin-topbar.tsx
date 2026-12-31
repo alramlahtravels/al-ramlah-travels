@@ -8,6 +8,8 @@ import {
   Bell,
   CheckCircle2,
   ChevronDown,
+  Eye,
+  EyeOff,
   FileText,
   Inbox,
   LogOut,
@@ -16,6 +18,8 @@ import {
   Settings,
   ShieldCheck,
 } from "lucide-react"
+
+import { useClientSafeMode } from "@/components/admin/shell/client-safe-mode-context"
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Badge } from "@/components/ui/badge"
@@ -63,17 +67,42 @@ interface RouteBreadcrumbMeta {
 
 const ROUTE_TITLES: Record<string, RouteBreadcrumbMeta> = {
   "/admin": { title: "Executive Dashboard", category: "Command Overview" },
-  "/admin/studio": {
-    title: "Package & Poster Studio",
-    category: "Daily Operational Hubs",
-  },
-  "/admin/campaigns": {
-    title: "Campaigns & Outreach",
-    category: "Daily Operational Hubs",
-  },
   "/admin/desk": {
     title: "Pilgrim Inbox & Quote Desk",
     category: "Daily Operational Hubs",
+  },
+  "/admin/desk/customers": {
+    title: "Customers CRM",
+    category: "Bookings & Inquiries",
+    categoryHref: "/admin/desk",
+  },
+  "/admin/desk/quotes": {
+    title: "Multi-Option Quotes",
+    category: "Bookings & Inquiries",
+    categoryHref: "/admin/desk",
+  },
+  "/admin/desk/live-gds": {
+    title: "Live GDS Desk",
+    category: "Bookings & Inquiries",
+    categoryHref: "/admin/desk",
+  },
+  "/admin/desk/payables": {
+    title: "Supplier Payables",
+    category: "Bookings & Inquiries",
+    categoryHref: "/admin/desk",
+  },
+  "/admin/inventory": {
+    title: "Inventory & D-10 Rates",
+    category: "Inventory & Administration",
+  },
+  "/admin/inventory/studio": {
+    title: "Poster & PDF Studio",
+    category: "Inventory & Rates",
+    categoryHref: "/admin/inventory",
+  },
+  "/admin/sync": {
+    title: "12-Daemon Sync Control Plane",
+    category: "Inventory & Administration",
   },
   "/admin/catalog": {
     title: "Catalog & Suppliers",
@@ -95,13 +124,13 @@ const ROUTE_TITLES: Record<string, RouteBreadcrumbMeta> = {
   },
   "/admin/groups": {
     title: "Group Packages",
-    category: "Packages & Pricing",
-    categoryHref: "/admin/studio",
+    category: "Inventory & Rates",
+    categoryHref: "/admin/inventory",
   },
   "/admin/visa": {
     title: "Visa Pricing",
-    category: "Catalog & Suppliers",
-    categoryHref: "/admin/catalog",
+    category: "Inventory & Rates",
+    categoryHref: "/admin/inventory?tab=rates",
   },
   "/admin/hotels": {
     title: "Hotels Catalog",
@@ -110,8 +139,8 @@ const ROUTE_TITLES: Record<string, RouteBreadcrumbMeta> = {
   },
   "/admin/transport": {
     title: "Transport & Vehicles",
-    category: "Catalog & Suppliers",
-    categoryHref: "/admin/catalog",
+    category: "Inventory & Rates",
+    categoryHref: "/admin/inventory?tab=rates",
   },
   "/admin/ziyarat": {
     title: "Ziyarat Places",
@@ -181,8 +210,11 @@ export function AdminTopbar({
         categoryHref: "/admin/desk",
       }
     }
-    for (const [key, val] of Object.entries(ROUTE_TITLES)) {
-      if (key !== "/admin" && pathname.startsWith(key)) {
+    const sortedRoutes = Object.entries(ROUTE_TITLES)
+      .filter(([key]) => key !== "/admin")
+      .sort((a, b) => b[0].length - a[0].length)
+    for (const [key, val] of sortedRoutes) {
+      if (pathname.startsWith(key)) {
         return val
       }
     }
@@ -200,6 +232,7 @@ export function AdminTopbar({
   const displayEmail = user?.email || "admin@alramlahtravels.com"
   const isSuperAdmin = user?.role === "super_admin"
   const formattedRole = isSuperAdmin ? "Super Admin" : "Quoting Staff"
+  const { clientSafeMode, toggleClientSafeMode } = useClientSafeMode()
 
   const handleSignOut = async () => {
     try {
@@ -321,14 +354,47 @@ export function AdminTopbar({
 
         {isSuperAdmin && (
           <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-pressed={clientSafeMode}
+            onClick={toggleClientSafeMode}
+            title={
+              clientSafeMode
+                ? "Client-Safe Mode is ON: wholesale net costs, margins, and supplier identities are hidden for walk-in families."
+                : "Enable Client-Safe Mode to hide wholesale net costs, margins, and supplier identities while sharing your screen."
+            }
+            className={cn(
+              "cursor-pointer gap-1.5 whitespace-nowrap focus-visible:outline-gold focus-visible:ring-2 focus-visible:ring-gold/40",
+              clientSafeMode
+                ? "border-status-warning-border bg-status-warning-bg font-semibold text-status-warning hover:bg-status-warning-bg/80"
+                : "border-border bg-background text-foreground hover:bg-muted"
+            )}
+          >
+            {clientSafeMode ? (
+              <EyeOff data-icon="inline-start" aria-hidden="true" />
+            ) : (
+              <Eye data-icon="inline-start" aria-hidden="true" />
+            )}
+            <span className="hidden lg:inline">
+              {clientSafeMode ? "Client-Safe ON" : "Client-Safe Mode"}
+            </span>
+            <span className="lg:hidden">
+              {clientSafeMode ? "Safe ON" : "Safe"}
+            </span>
+          </Button>
+        )}
+
+        {isSuperAdmin && (
+          <Button
             variant="outline"
             size="sm"
             className="hidden xl:inline-flex"
-            render={<Link href="/admin/studio" />}
+            render={<Link href="/admin/inventory" />}
             nativeButton={false}
           >
             <Plus data-icon="inline-start" aria-hidden="true" />
-            <span>New Package</span>
+            <span>Inventory &amp; Rates</span>
           </Button>
         )}
 

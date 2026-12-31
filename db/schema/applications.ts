@@ -28,14 +28,31 @@ import {
   vehicles,
   visaTierEnum,
 } from "./catalog"
+import { groupTickets, hajjPackages } from "./packages"
+import { umrahFlightGroups, umrahPackageOptions } from "./packages-v2"
+import { customerQuoteOptions, customers } from "./crm-quotes"
+import type {
+  InquirySnapshot,
+  OwnFlightJson,
+  PaymentScheduleJson,
+  RoomMixJson,
+} from "./jsonb-parsers"
 import {
-  groupDepartures,
-  groupPackages,
-  groupTickets,
-  hajjPackages,
-} from "./packages"
-import type { InquirySnapshot } from "./jsonb-parsers"
+  cabinClassEnum,
+  paymentMethodEnum,
+  travellerOperationalStatusEnum,
+  travellerVisaStatusEnum,
+  type CabinClass,
+  type PaymentMethod,
+} from "./shared-enums"
 import { suppliers } from "./suppliers"
+
+export {
+  cabinClassEnum,
+  paymentMethodEnum,
+  type CabinClass,
+  type PaymentMethod,
+}
 
 // ==========================================
 // APPLICATION ENUMS
@@ -90,8 +107,6 @@ export const flightRouteTypeEnum = pgEnum("flight_route_type", [
   "connecting",
 ])
 
-export const cabinClassEnum = pgEnum("cabin_class", ["economy", "business"])
-
 export const transportServiceTypeEnum = pgEnum("transport_service_type", [
   "private",
   "shared",
@@ -120,14 +135,6 @@ export const DEPOSIT_PAID_PAYMENT_STATUS: ExtendedPaymentStatus = "deposit_paid"
 export const paymentEntryTypeEnum = pgEnum("payment_entry_type", [
   "payment",
   "refund",
-])
-
-export const paymentMethodEnum = pgEnum("payment_method", [
-  "bank_transfer",
-  "cash_lahore_hq",
-  "cheque_pay_order",
-  "online_gateway",
-  "other",
 ])
 
 export const travellerCategoryEnum = pgEnum("traveller_category", [
@@ -185,6 +192,13 @@ export const applications = pgTable(
     presetMode: builderPresetModeEnum("preset_mode").notNull(),
 
     // Customer Contact & Identification
+    customerId: uuid("customer_id").references(() => customers.id, {
+      onDelete: "set null",
+    }),
+    acceptedQuoteOptionId: uuid("accepted_quote_option_id").references(
+      () => customerQuoteOptions.id,
+      { onDelete: "set null" }
+    ),
     customerName: text("customer_name").notNull(),
     customerPhone: varchar("customer_phone", { length: 32 }).notNull(),
     customerWhatsapp: varchar("customer_whatsapp", { length: 32 }).notNull(),
@@ -235,21 +249,36 @@ export const applications = pgTable(
       { onDelete: "restrict" }
     ),
 
-    // Group Package, Group Ticket or Hajj Links
-    groupPackageId: uuid("group_package_id").references(
-      () => groupPackages.id,
-      {
-        onDelete: "restrict",
-      }
-    ),
-    groupDepartureId: uuid("group_departure_id").references(
-      () => groupDepartures.id,
-      { onDelete: "restrict" }
-    ),
+    // Group Ticket, V2 Umrah Package or Hajj Links
     groupTicketId: uuid("group_ticket_id").references(() => groupTickets.id, {
       onDelete: "restrict",
     }),
+    flightGroupId: uuid("flight_group_id").references(
+      () => umrahFlightGroups.id,
+      { onDelete: "restrict" }
+    ),
+    packageOptionId: uuid("package_option_id").references(
+      () => umrahPackageOptions.id,
+      { onDelete: "restrict" }
+    ),
     selectedRoomType: roomTypeEnum("selected_room_type"),
+    roomMixJson: jsonb("room_mix_json")
+      .$type<RoomMixJson>()
+      .notNull()
+      .default([]),
+    seatsCurrentlyHeld: integer("seats_currently_held").notNull().default(0),
+    cancellationFeeRetainedPkr: bigint("cancellation_fee_retained_pkr", {
+      mode: "number",
+    })
+      .notNull()
+      .default(0),
+    paymentScheduleJson: jsonb("payment_schedule_json")
+      .$type<PaymentScheduleJson>()
+      .notNull()
+      .default([]),
+    nextPaymentDueDate: date("next_payment_due_date"),
+    ownFlightJson: jsonb("own_flight_json").$type<OwnFlightJson | null>(),
+    version: integer("version").notNull().default(1),
     selectedHotelOptionCode: varchar("selected_hotel_option_code", {
       length: 160,
     }),
@@ -341,11 +370,19 @@ export const applications = pgTable(
     index("idx_app_created").on(table.createdAt),
     index("idx_app_assigned_staff").on(table.assignedStaffUserId),
     index("idx_app_payment_status").on(table.paymentStatus),
-    index("idx_app_group_package").on(table.groupPackageId),
-    index("idx_app_group_departure").on(table.groupDepartureId),
     index("idx_app_group_ticket").on(table.groupTicketId),
+    index("idx_app_flight_group")
+      .on(table.flightGroupId)
+      .where(sql`${table.flightGroupId} IS NOT NULL`),
+    index("idx_app_package_option")
+      .on(table.packageOptionId)
+      .where(sql`${table.packageOptionId} IS NOT NULL`),
     index("idx_app_hajj_package").on(table.hajjPackageId),
     index("idx_app_supplier").on(table.supplierId),
+    index("idx_app_customer_id").on(table.customerId),
+    index("idx_app_next_payment_due")
+      .on(table.nextPaymentDueDate)
+      .where(sql`${table.nextPaymentDueDate} IS NOT NULL`),
     index("idx_applications_utm_source_campaign").on(
       table.utmSource,
       table.utmCampaign
@@ -363,8 +400,8 @@ export const applications = pgTable(
       sql`${table.agreedTotalPkr} >= 0 AND ${table.depositRequiredPkr} >= 0 AND ${table.amountPaidPkr} >= 0 AND ${table.supplierNetCostPkr} >= 0 AND ${table.commissionPkr} >= 0`
     ),
     check(
-      "chk_applications_single_inventory_target",
-      sql`${table.groupDepartureId} IS NULL OR ${table.groupTicketId} IS NULL`
+      "chk_applications_v2_non_neg_and_version",
+      sql`${table.seatsCurrentlyHeld} >= 0 AND ${table.cancellationFeeRetainedPkr} >= 0 AND ${table.version} >= 1`
     ),
   ]
 )
@@ -393,12 +430,19 @@ export const applicationHotelStays = pgTable(
       .default("private"),
     sharedRoomType: roomTypeEnum("shared_room_type"),
     privateRoomAllocation: jsonb("private_room_allocation")
-      .$type<{ double: number; triple: number; quad: number }>()
+      .$type<{ double: number; triple: number; quad: number; quint?: number }>()
       .default({ double: 0, triple: 0, quad: 0 }),
     mealPlan: mealPlanTypeEnum("meal_plan").notNull().default("room_only"),
     includeBreakfast: boolean("include_breakfast").notNull().default(false),
     includeLunch: boolean("include_lunch").notNull().default(false),
     includeDinner: boolean("include_dinner").notNull().default(false),
+    earlyCheckInIncluded: boolean("early_check_in_included")
+      .notNull()
+      .default(false),
+    lateCheckOutIncluded: boolean("late_check_out_included")
+      .notNull()
+      .default(false),
+    checkInNotes: text("check_in_notes"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -474,7 +518,11 @@ export const applicationPayments = pgTable(
       .notNull()
       .default("bank_transfer"),
     bankReference: varchar("bank_reference", { length: 128 }),
+    duplicateBankRefOverrideById: text(
+      "duplicate_bank_ref_override_by_id"
+    ).references(() => user.id, { onDelete: "set null" }),
     receiptR2Key: text("receipt_r2_key"),
+    r2PurgedAt: timestamp("r2_purged_at", { withTimezone: true }),
     notes: text("notes"),
     recordedById: text("recorded_by_id").references(() => user.id, {
       onDelete: "set null",
@@ -494,6 +542,11 @@ export const applicationPayments = pgTable(
   },
   (table) => [
     index("idx_payment_app_created").on(table.applicationId, table.createdAt),
+    uniqueIndex("uq_app_payments_non_voided_bank_ref")
+      .on(sql`upper(btrim(${table.bankReference}))`)
+      .where(
+        sql`${table.voidedAt} IS NULL AND ${table.bankReference} IS NOT NULL AND length(btrim(${table.bankReference})) > 0 AND ${table.duplicateBankRefOverrideById} IS NULL`
+      ),
     check(
       "chk_application_payments_positive_amount",
       sql`${table.amountPkr} > 0`
@@ -530,6 +583,16 @@ export const applicationTravellers = pgTable(
       .notNull()
       .default(false),
     expiryOverrideReason: text("expiry_override_reason"),
+    travellerStatus: travellerOperationalStatusEnum("traveller_status")
+      .notNull()
+      .default("active"),
+    visaStatus: travellerVisaStatusEnum("visa_status")
+      .notNull()
+      .default("not_required"),
+    eVisaNumber: varchar("e_visa_number", { length: 64 }),
+    eVisaR2Key: text("e_visa_r2_key"),
+    eTicketNumber: varchar("e_ticket_number", { length: 64 }),
+    roomGroupLabel: varchar("room_group_label", { length: 64 }),
     piiPurgedAt: timestamp("pii_purged_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -639,17 +702,17 @@ export const applicationsRelations = relations(
       fields: [applications.preferredAirlineId],
       references: [airlines.id],
     }),
-    groupPackage: one(groupPackages, {
-      fields: [applications.groupPackageId],
-      references: [groupPackages.id],
-    }),
-    groupDeparture: one(groupDepartures, {
-      fields: [applications.groupDepartureId],
-      references: [groupDepartures.id],
-    }),
     groupTicket: one(groupTickets, {
       fields: [applications.groupTicketId],
       references: [groupTickets.id],
+    }),
+    flightGroup: one(umrahFlightGroups, {
+      fields: [applications.flightGroupId],
+      references: [umrahFlightGroups.id],
+    }),
+    packageOption: one(umrahPackageOptions, {
+      fields: [applications.packageOptionId],
+      references: [umrahPackageOptions.id],
     }),
     hajjPackage: one(hajjPackages, {
       fields: [applications.hajjPackageId],
@@ -666,6 +729,14 @@ export const applicationsRelations = relations(
     supplier: one(suppliers, {
       fields: [applications.supplierId],
       references: [suppliers.id],
+    }),
+    customer: one(customers, {
+      fields: [applications.customerId],
+      references: [customers.id],
+    }),
+    acceptedQuoteOption: one(customerQuoteOptions, {
+      fields: [applications.acceptedQuoteOptionId],
+      references: [customerQuoteOptions.id],
     }),
     hotelStays: many(applicationHotelStays),
     transportSegments: many(applicationTransportSegments),

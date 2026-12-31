@@ -56,7 +56,6 @@ if (process.env.NODE_ENV === "test") {
     "GEMINI_API_KEY",
     "GOOGLE_GENERATIVE_AI_API_KEY",
     "OPENAI_API_KEY",
-    "COMPOSIO_API_KEY",
   ]) {
     process.env[key] = ""
   }
@@ -176,7 +175,7 @@ describe("F-ADMIN T-076: Drizzle 23503 Soft-Deactivation, Public Contact Rate-Li
 
   let superCookie = ""
   let originalSettings: typeof schema.agencySettings.$inferSelect | undefined
-  let originalVisaRows: Array<typeof schema.visaRates.$inferSelect> = []
+  let originalVisaCardRows: Array<typeof schema.visaRateCards.$inferSelect> = []
 
   before(async () => {
     const suffix = crypto.randomBytes(4).toString("hex")
@@ -198,11 +197,11 @@ describe("F-ADMIN T-076: Drizzle 23503 Soft-Deactivation, Public Contact Rate-Li
       .where(eq(schema.agencySettings.id, "default"))
       .limit(1)
     originalSettings = settingsSnap
-    originalVisaRows = await db.select().from(schema.visaRates)
+    originalVisaCardRows = await db.select().from(schema.visaRateCards)
   })
 
   after(async () => {
-    // Restore visa_rates & agency_settings snapshots
+    // Restore visa_rate_cards & agency_settings snapshots
     if (originalSettings) {
       await db
         .update(schema.agencySettings)
@@ -212,22 +211,30 @@ describe("F-ADMIN T-076: Drizzle 23503 Soft-Deactivation, Public Contact Rate-Li
         })
         .where(eq(schema.agencySettings.id, "default"))
     }
-    for (const row of originalVisaRows) {
+    const existingVisaCards = await db
+      .select({ id: schema.visaRateCards.id })
+      .from(schema.visaRateCards)
+    const originalVisaIds = new Set(originalVisaCardRows.map((r) => r.id))
+    const extraVisaIds = existingVisaCards
+      .map((r) => r.id)
+      .filter((id) => !originalVisaIds.has(id))
+    if (extraVisaIds.length > 0) {
       await db
-        .update(schema.visaRates)
+        .delete(schema.visaRateCards)
+        .where(inArray(schema.visaRateCards.id, extraVisaIds))
+    }
+    for (const row of originalVisaCardRows) {
+      await db
+        .update(schema.visaRateCards)
         .set({
-          label: row.label,
-          maxDays: row.maxDays,
-          pricePkr: row.pricePkr,
-          priceSar: row.priceSar,
-          withoutMasarPriceSar: row.withoutMasarPriceSar,
-          withMasar10DaysSar: row.withMasar10DaysSar,
-          withMasar15DaysSar: row.withMasar15DaysSar,
-          withMasar21DaysSar: row.withMasar21DaysSar,
-          withMasar28DaysSar: row.withMasar28DaysSar,
-          notes: row.notes,
+          adultPayable: row.adultPayable,
+          childPayable: row.childPayable,
+          infantPayable: row.infantPayable,
+          retailStandalonePkr: row.retailStandalonePkr,
+          hygieneStatus: row.hygieneStatus,
+          updatedAt: row.updatedAt,
         })
-        .where(eq(schema.visaRates.id, row.id))
+        .where(eq(schema.visaRateCards.id, row.id))
     }
 
     if (createdApplicationIds.length > 0) {
@@ -319,15 +326,6 @@ describe("F-ADMIN T-076: Drizzle 23503 Soft-Deactivation, Public Contact Rate-Li
           availableRoomTypes: ["double", "triple", "quad"],
           offersDining: true,
           availableMealPlans: ["room_only", "breakfast", "half_board", "full_board"],
-          breakfastPriceSarPerPax: 60,
-          lunchPriceSarPerPax: 50,
-          dinnerPriceSarPerPax: 60,
-          fullBoardPriceSarPerPax: 150,
-          sharingPriceSar: 220,
-          roomPriceSar: 600,
-          quadPriceSar: 850,
-          triplePriceSar: 750,
-          doublePriceSar: 650,
           isFeatured: false,
           isActive: true,
           sortOrder: 0,
@@ -551,10 +549,6 @@ describe("F-ADMIN T-076: Drizzle 23503 Soft-Deactivation, Public Contact Rate-Li
         imageUrl: "https://alramlahtravels.com/images/madinah-hotel.jpg",
         galleryUrls: [],
         amenities: [],
-        doublePriceSar: 400,
-        triplePriceSar: 500,
-        quadPriceSar: 600,
-        sharingPriceSar: 160,
         isFeatured: false,
         isActive: true,
         sortOrder: 1,
@@ -631,12 +625,12 @@ describe("F-ADMIN T-076: Drizzle 23503 Soft-Deactivation, Public Contact Rate-Li
     assert.equal(extractRedirectTarget(() => LegacyMessagesPage()), "/admin/desk?tab=inquiries")
     assert.equal(extractRedirectTarget(() => LegacyContentPage()), "/admin/catalog?tab=cms")
     assert.equal(extractRedirectTarget(() => LegacyHotelsPage()), "/admin/catalog?tab=hotels")
-    assert.equal(extractRedirectTarget(() => LegacyVisaPage()), "/admin/catalog?tab=visa")
-    assert.equal(extractRedirectTarget(() => LegacyTransportPage()), "/admin/catalog?tab=transport")
+    assert.equal(extractRedirectTarget(() => LegacyVisaPage()), "/admin/inventory?tab=rates")
+    assert.equal(extractRedirectTarget(() => LegacyTransportPage()), "/admin/inventory?tab=rates")
     assert.equal(extractRedirectTarget(() => LegacyZiyaratPage()), "/admin/catalog?tab=ziyarat")
     assert.equal(extractRedirectTarget(() => LegacyFlightsPage()), "/admin/catalog?tab=flights")
     assert.equal(extractRedirectTarget(() => LegacyUsersPage()), "/admin/settings?tab=staff")
-    assert.equal(extractRedirectTarget(() => LegacyGroupsPage()), "/admin/studio?tab=packages")
+    assert.equal(extractRedirectTarget(() => LegacyGroupsPage()), "/admin/inventory")
 
     // Visa empty-state tier upsert + maxDays persistence + SAR->PKR conversion editor
     const { result: visaRes } = await runActionWithContext(superCookie, () =>

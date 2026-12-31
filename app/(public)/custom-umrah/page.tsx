@@ -18,6 +18,7 @@ import {
   getCachedCompanyInfo,
   getPublicHotelsCatalog,
   getPublicVehiclesCatalog,
+  getPublicVisaRates,
   getPublicZiyaratCatalog,
 } from "@/lib/seo/public-queries"
 
@@ -59,18 +60,7 @@ export default async function CustomUmrahBuilderPage(): Promise<React.ReactEleme
     rawDepartureCities,
     companyInfo,
   ] = await Promise.all([
-    db
-      .select({
-        id: schema.visaRates.id,
-        tier: schema.visaRates.tier,
-        label: schema.visaRates.label,
-        maxDays: schema.visaRates.maxDays,
-        pricePkr: schema.visaRates.pricePkr,
-        notes: schema.visaRates.notes,
-        updatedAt: schema.visaRates.updatedAt,
-      })
-      .from(schema.visaRates)
-      .catch(() => []),
+    getPublicVisaRates(),
     getPublicHotelsCatalog(),
     getPublicVehiclesCatalog(),
     db

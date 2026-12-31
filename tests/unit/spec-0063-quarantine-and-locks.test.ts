@@ -75,8 +75,8 @@ function createMockDbOrTx(): TransactionClient {
         }
         return mockDbState.syncItems
       }
-      if (table === schema.groupPackages) return mockDbState.groupPackages
-      if (table === schema.groupDepartures) return mockDbState.groupDepartures
+      if (table === schema.umrahFlightGroups) return mockDbState.groupDepartures
+      if (table === schema.umrahPackageOptions) return mockDbState.groupPackages
       if (table === schema.groupTickets) return mockDbState.groupTickets
       if (table === schema.departureCities) return mockDbState.departureCities
       if (table === schema.airlines) return mockDbState.airlines
@@ -121,6 +121,9 @@ function createMockDbOrTx(): TransactionClient {
       })
       return { rows: [] }
     },
+    delete: () => ({
+      where: async () => [],
+    }),
     select: () => ({
       from: (table: unknown) => selectChain(table),
     }),
@@ -130,10 +133,22 @@ function createMockDbOrTx(): TransactionClient {
           ? (batch as Array<Record<string, unknown>>)
           : [batch as Record<string, unknown>]
         if (table === schema.vendorSyncItems) mockDbState.syncUpserts.push(...arr)
-        if (table === schema.groupPackages) mockDbState.packageInserts.push(...arr)
-        if (table === schema.groupDepartures) mockDbState.departureInserts.push(...arr)
+        if (table === schema.umrahPackageOptions) {
+          mockDbState.packageInserts.push(...arr)
+        }
+        if (table === schema.umrahFlightGroups) {
+          mockDbState.departureInserts.push(...arr)
+        }
         if (table === schema.groupTickets) mockDbState.ticketInserts.push(...arr)
         if (table === schema.vendorSyncRuns) mockDbState.runInserts.push(...arr)
+
+        const withIds = arr.map((r, idx) => ({
+          id:
+            typeof r.id === "string"
+              ? r.id
+              : `mock-ins-${mockDbState.packageInserts.length + mockDbState.departureInserts.length + idx}`,
+          ...r,
+        }))
 
         const chain = {
           onConflictDoUpdate: async () => [],
@@ -141,7 +156,7 @@ function createMockDbOrTx(): TransactionClient {
           returning: async () =>
             table === schema.vendorSyncRuns
               ? [{ id: mockDbState.nextRunId }]
-              : arr,
+              : withIds,
           then: (resolve: (v: unknown[]) => void) => resolve([]),
         }
         return chain
@@ -150,7 +165,7 @@ function createMockDbOrTx(): TransactionClient {
     update: (table: unknown) => ({
       set: (values: Record<string, unknown>) => ({
         where: () => {
-          if (table === schema.groupPackages) {
+          if (table === schema.umrahPackageOptions) {
             mockDbState.packageUpdates.push(values)
           }
           if (table === schema.groupTickets) {
@@ -634,8 +649,8 @@ describe("Spec 0063 (AC-3): maxDuration=60, Per-Row Quarantine, Advisory Locks, 
         flightGroupKey: "SV-739-LHE-2027-02-10",
         upstreamSource: null,
         status: "published",
-        publishedPackageId: "pkg-live-1",
-        publishedDepartureId: "dep-live-1",
+        publishedOptionId: "pkg-live-1",
+        publishedFlightGroupId: "dep-live-1",
         publishedTicketId: null,
         payloadJson: makeValidPackage({
           vendorExternalRef: "saer:published-pkg-1",
@@ -685,8 +700,8 @@ describe("Spec 0063 (AC-3): maxDuration=60, Per-Row Quarantine, Advisory Locks, 
     )
     expect(quarantinedRow).toBeDefined()
     expect(quarantinedRow?.status).toBe("quarantined")
-    expect(quarantinedRow?.publishedPackageId).toBe("pkg-live-1")
-    expect(quarantinedRow?.publishedDepartureId).toBe("dep-live-1")
+    expect(quarantinedRow?.publishedOptionId).toBe("pkg-live-1")
+    expect(quarantinedRow?.publishedFlightGroupId).toBe("dep-live-1")
 
     const payloadJson = quarantinedRow?.payloadJson as Record<string, unknown>
     expect(payloadJson.access_token).toBe("[REDACTED]")

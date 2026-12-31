@@ -28,7 +28,7 @@ usage() {
 Usage: sudo bash provision-sync-vm.sh [OPTIONS]
 
 Options:
-  --skip-packages         Skip apt/NodeSource/Chrome installation (re-apply dirs, symlinks, units, perms)
+  --skip-packages         Skip apt/NodeSource installation (re-apply dirs, symlinks, units, perms)
   --unit-source <dir>     Override systemd unit source directory (default: ../systemd)
   --env-source <dir>      Override .env.example source directory (default: ../env)
   -h, --help              Show this help message
@@ -125,7 +125,7 @@ Delegate=cpu cpuset io memory pids
 EOF
 systemctl daemon-reload
 
-# 2. Install Ubuntu 24.04 packages (Node 22 LTS, Chrome Stable .deb, Xvfb, chrony, UFW, fail2ban)
+# 2. Install Ubuntu 24.04 packages (Node 22 LTS, chrony, UFW, fail2ban — Zero-Chrome)
 if [[ "${SKIP_PACKAGES}" == "false" ]]; then
   if ! command -v apt-get >/dev/null 2>&1; then
     echo "[provision] ERROR: apt-get not found; this bootstrap targets Ubuntu 24.04 LTS." >&2
@@ -148,11 +148,9 @@ if [[ "${SKIP_PACKAGES}" == "false" ]]; then
     fail2ban \
     unattended-upgrades \
     age \
-    xvfb \
-    x11vnc \
     iproute2
 
-  # Node.js 22 LTS (required by web + all 8 MCP coordinators)
+  # Node.js 22 LTS (required by web + all 12 Pure-HTTP MCP coordinators)
   NEED_NODE="true"
   if command -v node >/dev/null 2>&1; then
     NODE_MAJOR="$(node -p 'Number(process.versions.node.split(".")[0])')"
@@ -173,32 +171,12 @@ if [[ "${SKIP_PACKAGES}" == "false" ]]; then
     apt-get install -y nodejs
   fi
 
-  # Official Google Chrome Stable .deb for UpSky & TFC CDP ONLY (avoids Ubuntu 24.04 Snap confinement on /var/lib/alramlah)
-  ARCH="$(dpkg --print-architecture)"
-  if [[ "${ARCH}" == "amd64" ]]; then
-    if ! command -v google-chrome >/dev/null 2>&1; then
-      log "Installing Google Chrome Stable (.deb, non-Snap) for UpSky & TFC CDP services..."
-      install -d -m 0755 /etc/apt/keyrings
-      curl -fsSL https://dl.google.com/linux/linux_signing_key.pub \
-        | gpg --dearmor --yes -o /etc/apt/keyrings/google-chrome.gpg
-      chmod 0644 /etc/apt/keyrings/google-chrome.gpg
-      echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" \
-        > /etc/apt/sources.list.d/google-chrome.list
-      apt-get update -y
-      apt-get install -y google-chrome-stable
-    else
-      log "Google Chrome already installed at $(command -v google-chrome)."
-    fi
-  else
-    log "WARN: Architecture '${ARCH}' is not amd64; install Playwright Chromium manually and set UPSKY_MCP_CHROME / TFC_MCP_CHROME in /etc/alramlah/env/mcp-{upsky,tfctours}.env."
-  fi
-
   # Enable NTP (chrony — critical for KPT Travels RFC 6238 TOTP < 5s offset), fail2ban & unattended security updates
   systemctl enable --now chrony
   systemctl enable --now fail2ban
   systemctl enable --now unattended-upgrades
 
-  # UFW firewall: default deny incoming, allow OpenSSH ONLY (all 8 MCPs + 2 CDPs stay loopback 127.0.0.1)
+  # UFW firewall: default deny incoming, allow OpenSSH ONLY (all 12 Pure-HTTP MCPs stay loopback 127.0.0.1)
   log "Configuring UFW firewall (default deny incoming, SSH only)..."
   ufw default deny incoming
   ufw default allow outgoing
@@ -221,12 +199,9 @@ install -d -m 0700 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" \
   "${DATA_ROOT}/vendor-sync/logs" \
   "${DATA_ROOT}/backups" \
   "${DATA_ROOT}/mcp" \
-  "${DATA_ROOT}/exports" \
-  "${DATA_ROOT}/chromium" \
-  "${DATA_ROOT}/chromium/upsky" \
-  "${DATA_ROOT}/chromium/tfctours"
+  "${DATA_ROOT}/exports"
 
-for vendor in upsky saer tfctours jinnah rahimia kpttravels skypass travelnetwork; do
+for vendor in upsky saer tfctours jinnah rahimia kpttravels skypass travelnetwork alhaider alsaboor mct amaarshoaib; do
   install -d -m 0700 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" \
     "${DATA_ROOT}/mcp/${vendor}" \
     "${DATA_ROOT}/exports/${vendor}"
@@ -243,10 +218,10 @@ ensure_symlink "${SERVICE_HOME}/.rahimia-mcp" "${DATA_ROOT}/mcp/rahimia"
 ensure_symlink "${SERVICE_HOME}/.kpttravels-mcp" "${DATA_ROOT}/mcp/kpttravels"
 ensure_symlink "${SERVICE_HOME}/.skypass-mcp" "${DATA_ROOT}/mcp/skypass"
 ensure_symlink "${SERVICE_HOME}/.travelnetwork-mcp" "${DATA_ROOT}/mcp/travelnetwork"
-
-# Share persistent Chromium profiles between alramlah-cdp-{upsky,tfctours}.service and MCP home dirs
-ensure_symlink "${DATA_ROOT}/mcp/upsky/chrome-profile" "${DATA_ROOT}/chromium/upsky"
-ensure_symlink "${DATA_ROOT}/mcp/tfctours/chrome-profile" "${DATA_ROOT}/chromium/tfctours"
+ensure_symlink "${SERVICE_HOME}/.alhaider-mcp" "${DATA_ROOT}/mcp/alhaider"
+ensure_symlink "${SERVICE_HOME}/.alsaboor-mcp" "${DATA_ROOT}/mcp/alsaboor"
+ensure_symlink "${SERVICE_HOME}/.mct-mcp" "${DATA_ROOT}/mcp/mct"
+ensure_symlink "${SERVICE_HOME}/.amaarshoaib-mcp" "${DATA_ROOT}/mcp/amaarshoaib"
 
 # 5. Seed /etc/alramlah/env/*.env templates without overwriting existing secret files
 log "Seeding missing environment files in ${ENV_ROOT} (chmod 600)..."
@@ -264,7 +239,7 @@ for template in "${ENV_SOURCE_DIR}"/*.env.example; do
   fi
 done
 
-# 6. Install all 15 managed systemd user unit files (do NOT auto-enable vendor-sync.timer!)
+# 6. Install all 17 managed systemd user unit files (do NOT auto-enable vendor-sync.timer!)
 USER_SYSTEMD_DIR="${SERVICE_HOME}/.config/systemd/user"
 install -d -m 0755 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${SERVICE_HOME}/.config"
 install -d -m 0755 -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" "${SERVICE_HOME}/.config/systemd"
@@ -323,9 +298,9 @@ Next operator steps (run as user '${SERVICE_USER}'):
 
 1. Clone & build repositories under ${CODE_ROOT}:
    - ${CODE_ROOT}/al-ramlah-travels/web  (npm ci)
-   - ${CODE_ROOT}/{upsky,saer,tfctours,jinnah-travels,rahimia,kpttravels,skypass,travelnetwork}-mcp (npm ci && npm run build)
+   - ${CODE_ROOT}/{upsky,saer,tfctours,jinnah-travels,rahimia,kpttravels,skypass,travelnetwork,alhaider,alsaboor,mct,amaarshoaib}-mcp (npm ci && npm run build)
 2. Populate secrets in ${ENV_ROOT}/*.env (verify chmod 600; leave ALRAMLAH_SYNC_CONFIRMED_HOST blank until dry-run passes).
-3. Start the 8 MCP coordinators + 2 CDP browsers:
+3. Start the 12 Pure-HTTP MCP coordinators:
      systemctl --user daemon-reload
      systemctl --user enable --now alramlah-mcp-coordinators.target
      systemctl --user enable --now alramlah-sync-backup.timer
@@ -338,7 +313,7 @@ Next operator steps (run as user '${SERVICE_USER}'):
    - Set ALRAMLAH_SYNC_CONFIRMED_HOST=alramlahtravels.com in ${ENV_ROOT}/vendor-sync.env
    - Run: cd ${CODE_ROOT}/al-ramlah-travels/web && npm run vendor:sync -- resume
    - Run: systemctl --user enable --now alramlah-vendor-sync.timer
-   - Enable Global Sync & desired suppliers in Admin Studio (/admin/studio)
+   - Enable Global Sync & desired suppliers in Admin Sync Control Plane (/admin/sync)
    - Inspect status anytime (do NOT run schedule:install): npm run vendor:sync -- schedule:status
 ===============================================================================
 EOF

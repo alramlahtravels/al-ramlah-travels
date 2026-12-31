@@ -2,8 +2,6 @@
 
 <!-- impeccable:product-schema 1 -->
 
-<!-- impeccable:product-schema 1 -->
-
 ## Platform
 
 web
@@ -18,7 +16,7 @@ web
    - Need reliable asynchronous WhatsApp and email communication, transparent PKR totals, verifiable reference numbers, and printable/digital confirmation vouchers.
 3. **Al Ramlah Travels Operations Staff (`staff`) & Agency Leadership (`super_admin`)**
    - Operating from Askari 10, Sector C, Airport Road, Lahore Cantt, Pakistan (`Asia/Karachi`, PKT UTC+5).
-   - Ingesting consolidator supplier flyers and posters, calculating live airfare/hotel/transport/Ziyarat quotes, managing WhatsApp Cloud conversations, verifying payment receipts, scheduling social campaigns, and enforcing response SLAs.
+   - Ingesting consolidator supplier inventory, calculating live airfare/hotel/transport/Ziyarat quotes, managing WhatsApp handoffs, verifying payment receipts, exporting branded posters/PDFs, and enforcing response SLAs.
 
 ## Product Purpose
 
@@ -26,7 +24,7 @@ Al Ramlah Travels (`سفريات الرملة`) is an end-to-end Haramain pilgri
 
 Success means:
 - Pilgrims configure exact itineraries or select fixed departures in minutes, understand what is fixed versus live-quoted upfront, and receive confirmed quotes within the agency's response SLA (`<= 24` hours; admin overdue alerts calibrated by agency SLA settings).
-- Operations staff turn supplier flyers or WhatsApp inquiries into itemized quotes, verified payment records, social campaigns, and signed confirmation vouchers from a unified four-hub workspace without leaking wholesale margins or unverified claims.
+- Operations staff turn supplier inventory or WhatsApp inquiries into itemized quotes, verified payment records, branded posters/PDFs, and signed confirmation vouchers from a unified admin workspace without leaking wholesale margins or unverified claims.
 
 ## Positioning
 
@@ -46,13 +44,12 @@ Success means:
 - **Public Hub-and-Spoke Storefront & Attribution**: Indexable Umrah package catalog, city departure spokes (`/umrah-packages/from-lahore`, `from-karachi`, `from-islamabad`), individual package detail routes, Saudi e-visa guide (`/umrah-visa`), indicative Hajj 2027 Maktab guide (`/hajj-2027`), Makkah/Madinah hotel guides (`/hotels/[city]`), Ziyarat landmark guides (`/ziyarat`, `/ziyarat/[city]`), agency trust/legal pages (`/about`, `/contact`, `/faq`, `/privacy`, `/terms`, `/refund-policy`), and first-touch UTM/referrer attribution capture.
 - **Custom 5-Pillar Umrah Journey Builder**: Multi-step itinerary configurator covering Visa, Flights, Makkah & Madinah Hotels (chronological stay date-chaining, shared vs. private room auto-allocation, per-hotel meal plans), Ground Transport & Haramain High-Speed Rail (per-leg fleet sizing, Badr detour option, station transfers), and Scholar-Guided Ziyarat, supporting deep-linked URL prefill from city and guide spokes.
 - **Pilgrim Status Tracker & Signed QR Voucher**: Anti-enumeration lookup (`ART-...` reference plus >=9-digit E.164 phone match) enabling pilgrims to review itemized quotes, accept quotes or request revisions online, and unlock a printable, cryptographically signed QR confirmation voucher (`/voucher/[token]`) once `approved` with verified deposit or full payment.
-- **4-Hub Admin Portal**:
+- **Admin Portal** *(Social Scheduler retired in `Spec 0077` / `D-07`; transitioning to V2 5-Workspace Admin OS)*:
   - **Command Overview (`/admin`)**: Pipeline velocity, pending quotes, SLA overdue telemetry, and operational shortcuts.
-  - **Package & Poster Studio (`/admin/studio`)**: Multimodal BYO-poster and supplier flyer AI extraction (`studio`, `vault`, `packages`), commission calculations, multi-sheet and single-package poster rendering, and direct group package publishing.
-  - **Campaigns & Outreach (`/admin/campaigns`)**: Core 5 social calendar & composer (`social` across Instagram, Facebook Pages, YouTube, plus approval-gated Google Business Profile v1 and TikTok v2), ban-safe manual assisted WhatsApp Group/Status copy-pack queue & Cloud broadcasts (`whatsapp`), and 14-day VIP outreach CRM (`outreach`).
-  - **Pilgrim Inbox & Quote Desk (`/admin/desk`)**: Live Meta WhatsApp Cloud API inbox (`inbox` with 3-priority auto-responder, guided 3-step intake, global `"STOP"`/`"RUKO"` opt-out, 24-hour customer-care template gate, AI quoting copilot), `@dnd-kit` Kanban and tabular quote pipeline (`pipeline`), live quoting worksheet & append-only payment ledger (`/admin/applications/[id]`), and contact messages (`web_messages`).
+  - **Package & Poster Studio (`/admin/studio`)**: Supplier inventory staging, commission calculations, markup rules, and direct group package / ticket publishing.
+  - **Pilgrim Inbox & Quote Desk (`/admin/desk`)**: `@dnd-kit` Kanban and tabular quote pipeline (`pipeline`), live quoting worksheet & append-only payment ledger (`/admin/applications/[id]`), and contact messages (`web_messages`).
   - **Catalog & Suppliers (`/admin/catalog`)**: Unified CRUD for hotels, visa tariffs, transport fleet/sectors/rates, Ziyarat sites, airlines/departure cities, Hajj 2027 packages, suppliers, website CMS, and messages.
-  - **Connections & Settings (`/admin/settings`)**: Social OAuth, Meta WABA credentials, infrastructure & Gotenberg health, agency NAP & corporate IBAN verification gate, `super_admin` staff RBAC, and deep health diagnostics.
+  - **Settings & Governance (`/admin/settings`)**: Agency NAP & corporate IBAN verification gate, `super_admin` staff RBAC, immutable audit logs, and deep system health diagnostics.
 
 ### Hard Constraints
 - Never expose a manual visa-duration selector (`short_term` vs. `long_term`) to pilgrims; compute duration strictly on the server from KSA Arrival and Departure dates.
@@ -65,7 +62,7 @@ Success means:
 
 - **Public Pilgrim Storefront** (`/`, `/umrah-packages/**`, `/umrah-visa`, `/hajj-2027`, `/hotels/**`, `/ziyarat/**`, `/about`, `/contact`, `/faq`, `/privacy`, `/terms`, `/refund-policy`): **`Persuade` / `Read`** — editorial clarity, answer-first Haramain guidance, verified local trust signals, and clear paths into fixed departures or custom quoting.
 - **Custom 5-Pillar Journey Builder, Status Tracker & QR Voucher** (`/#journey-builder`, `/#track-status`, `/voucher/[token]`): **`Operate` + `Persuade`** — interactive, guard-railed configuration and real-time itinerary verification balanced with pilgrim reassurance and concise trust cues.
-- **4-Hub Admin Portal** (`/admin`, `/admin/studio`, `/admin/campaigns`, `/admin/desk`, `/admin/catalog`, `/admin/settings`, `/admin/applications/[id]`): **High-density `Operate`** — crisp tabular worksheets, Kanban boards, split-pane WhatsApp inbox, campaign calendars, and keyboard-first search (`Cmd+K` / `Ctrl+K`) built for consultant throughput.
+- **Admin Portal** (`/admin`, `/admin/studio`, `/admin/desk`, `/admin/catalog`, `/admin/settings`, `/admin/applications/[id]`): **High-density `Operate`** — crisp tabular worksheets, Kanban boards, and keyboard-first search (`Cmd+K` / `Ctrl+K`) built for consultant throughput.
 
 ## Brand Commitments
 
@@ -83,7 +80,7 @@ Success means:
 - Canonical Lahore Cantt headquarters NAP, verified hotline numbers, email, working hours, and official social profile URLs (`Facebook`, `Instagram`, `YouTube`, `TikTok`).
 - Live database-backed pilgrimage inventory: Haramain hotels with exact proximity meters, transport sectors and fleet capacities, historical Makkah & Madinah Ziyarat landmarks, airlines, departure cities, seasonal group departures, and verified FAQ entries.
 - Official brand emblem (`public/logo.jpg`) and editorial Haramain sanctuary photography for public hero and Ziyarat showcases.
-- **Explicit Absences (Do Not Fabricate)**: Regulatory license numbers (`DTS`, `MoRA`, `IATA`, `NTN`) and corporate IBAN details prior to `super_admin` database entry/verification; verified pilgrim testimonial/review aggregates when zero verified rows exist; confirmed Hajj 2027 quotas or binding Maktab prices ahead of official government announcements; and live analytics metrics for unapproved social provider scopes (`GBP_API_APPROVED`, `TIKTOK_DIRECT_POST_APPROVED`).
+- **Explicit Absences (Do Not Fabricate)**: Regulatory license numbers (`DTS`, `MoRA`, `IATA`, `NTN`) and corporate IBAN details prior to `super_admin` database entry/verification; verified pilgrim testimonial/review aggregates when zero verified rows exist; and confirmed Hajj 2027 quotas or binding Maktab prices ahead of official government announcements.
 
 ## Product Principles
 

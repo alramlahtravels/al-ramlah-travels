@@ -1,0 +1,33 @@
+[Unit]
+Description=Al Ramlah Travels Al-Haider Travels MCP Coordinator (127.0.0.1:8796, Pure HTTP)
+After=network-online.target
+PartOf=alramlah-mcp-coordinators.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/alramlah/alhaider-mcp
+Environment=NODE_ENV=production
+Environment=ALHAIDER_MCP_PORT=8796
+Environment=ALHAIDER_MCP_HOME=/var/lib/alramlah/mcp/alhaider
+Environment=ALHAIDER_MCP_ENV_FILE=/etc/alramlah/env/mcp-alhaider.env
+EnvironmentFile=/etc/alramlah/env/mcp-alhaider.env
+Environment=ALHAIDER_MCP_HOST=127.0.0.1
+# Canonical non-symlinked entrypoint for pure-HTTP REST API + Laravel fallback coordinator.
+ExecStart=/usr/bin/node /opt/alramlah/alhaider-mcp/dist/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+UMask=0077
+MemoryHigh=96M
+MemoryMax=128M
+CPUQuota=50%
+TasksMax=64
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=alramlah-mcp-alhaider
+
+[Install]
+WantedBy=alramlah-mcp-coordinators.target

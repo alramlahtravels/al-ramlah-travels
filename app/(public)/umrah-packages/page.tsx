@@ -322,6 +322,34 @@ export default async function UmrahPackagesHubPage() {
               </nav>
             </div>
 
+            <div className="flex flex-col justify-between gap-4 rounded-2xl border border-border bg-card p-5 sm:flex-row sm:items-center sm:p-6">
+              <div className="flex min-w-0 flex-col gap-1">
+                <h3 className="inline-flex items-center gap-2 text-base font-bold text-primary">
+                  <Compass
+                    className="size-4 shrink-0 text-gold-text"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Holding Your Own Flight Tickets? Explore Land-Only Umrah
+                    Packages (Visa + Hotels + Transfers)
+                  </span>
+                </h3>
+                <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                  Built for overseas Pakistanis and own-ticket pilgrims with
+                  verified Makkah and Madinah hotels, Saudi e-visa, and ground
+                  transfers priced in PKR.
+                </p>
+              </div>
+              <Link
+                href="/umrah-packages/land-only"
+                prefetch={false}
+                className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 self-start rounded-xl border border-primary bg-background px-4 py-2 text-xs font-bold whitespace-nowrap text-primary transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 motion-reduce:transition-none sm:self-auto"
+              >
+                <span>View Land-Only Packages</span>
+                <ArrowRight className="size-3.5" aria-hidden="true" />
+              </Link>
+            </div>
+
             <div className="flex flex-col justify-between gap-4 rounded-2xl border border-gold-border bg-card p-5 sm:flex-row sm:items-center sm:p-6">
               <div className="flex min-w-0 flex-col gap-1">
                 <h3 className="inline-flex items-center gap-2 text-base font-bold text-primary">

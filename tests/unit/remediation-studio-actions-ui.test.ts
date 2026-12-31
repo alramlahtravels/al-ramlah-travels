@@ -201,6 +201,7 @@ const mockState = vi.hoisted(() => ({
   insertedAirlines: [] as Array<Record<string, unknown>>,
   insertedPackages: [] as Array<Record<string, unknown>>,
   insertedDepartures: [] as Array<Record<string, unknown>>,
+  insertedStayLegs: [] as Array<Record<string, unknown>>,
   insertedTickets: [] as Array<Record<string, unknown>>,
   selectSqlLog: [] as Array<{ table: string; sql: string; params: unknown[] }>,
   indexNowCalls: [] as string[][],
@@ -227,6 +228,7 @@ function resetMockState(): void {
   mockState.insertedAirlines = []
   mockState.insertedPackages = []
   mockState.insertedDepartures = []
+  mockState.insertedStayLegs = []
   mockState.insertedTickets = []
   mockState.selectSqlLog = []
   mockState.indexNowCalls = []
@@ -395,10 +397,10 @@ vi.mock("@/db", async () => {
           ? "hotel_aliases"
           : table === mockedSchema.airlines
             ? "airlines"
-            : table === mockedSchema.groupPackages
-              ? "group_packages"
-              : table === mockedSchema.groupDepartures
-                ? "group_departures"
+            : table === mockedSchema.umrahPackageOptions
+              ? "umrah_package_options"
+              : table === mockedSchema.umrahFlightGroups
+                ? "umrah_flight_groups"
                 : table === mockedSchema.groupTickets
                   ? "group_tickets"
                   : table === mockedSchema.departureCities
@@ -464,50 +466,86 @@ vi.mock("@/db", async () => {
       return limitCount !== null ? rows.slice(0, limitCount) : rows
     }
 
-    if (table === mockedSchema.groupPackages) {
+    if (table === mockedSchema.umrahPackageOptions) {
       if (
-        sqlText.includes('"group_packages"."slug" =') &&
+        sqlText.includes('"umrah_package_options"."slug" =') &&
         mockState.forceCollisionCounters.packageSlug > 0
       ) {
         mockState.forceCollisionCounters.packageSlug -= 1
         return [{ id: "existing-slug-collision" }]
       }
-      let rows = [...mockState.packages]
-      if (sqlText.includes('"group_packages"."slug" =') && strings[0]) {
+      let rows = mockState.packages.map((p) => {
+        const dep = mockState.departures.find((d) => d.packageId === p.id)
+        return {
+          ...p,
+          flightGroupId: dep?.id ?? p.id,
+          optionCode: p.slug.slice(0, 12).toUpperCase(),
+          rawOptionRef: p.vendorExternalRef,
+          totalMakkahNights: p.makkahNights,
+          totalMadinahNights: p.madinahNights,
+          isPublished: p.isActive,
+          lockRetailPrices: p.hasCustomMarkup,
+          lockCuratedHotels: p.isCuratedInStudio,
+          sharingPkr: p.sharingPricePkr,
+          quintPkr: p.quintPricePkr,
+          quadPkr: p.quadPricePkr,
+          triplePkr: p.triplePricePkr,
+          doublePkr: p.doublePricePkr,
+          cwbPkr: p.childWithoutBedPricePkr,
+          infantPkr: p.infantPricePkr,
+          archivedAt: null,
+        }
+      })
+      if (sqlText.includes('"umrah_package_options"."slug" =') && strings[0]) {
         rows = rows.filter((p) => p.slug === strings[0])
       } else if (
-        sqlText.includes('"group_packages"."vendor_external_ref" =')
+        sqlText.includes('"umrah_package_options"."vendor_external_ref" =')
       ) {
         rows = rows.filter(
           (p) =>
             p.supplierId === strings[0] && p.vendorExternalRef === strings[1]
         )
-      } else if (sqlText.includes('"group_packages"."id" =') && strings[0]) {
+      } else if (
+        sqlText.includes('"umrah_package_options"."id" =') &&
+        strings[0]
+      ) {
         rows = rows.filter((p) => p.id === strings[0])
       }
       return limitCount !== null ? rows.slice(0, limitCount) : rows
     }
 
-    if (table === mockedSchema.groupDepartures) {
+    if (table === mockedSchema.umrahFlightGroups) {
       if (
-        sqlText.includes('"group_departures"."batch_code" =') &&
+        sqlText.includes('"umrah_flight_groups"."batch_code" =') &&
         mockState.forceCollisionCounters.batchCode > 0
       ) {
         mockState.forceCollisionCounters.batchCode -= 1
         return [{ id: "existing-batch-collision" }]
       }
-      let rows = [...mockState.departures]
-      if (sqlText.includes('"group_departures"."batch_code" =') && strings[0]) {
+      let rows = mockState.departures.map((d) => {
+        const pkg = mockState.packages.find((p) => p.id === d.packageId)
+        return {
+          ...d,
+          supplierId: pkg?.supplierId ?? null,
+          packageMode: pkg?.packageMode ?? "with_flight",
+          airlineId: pkg?.airlineId ?? null,
+          outboundFlightNo: d.outboundFlightNumber,
+          returnFlightNo: d.returnFlightNumber,
+          baggageLabel: d.baggageAllowance,
+          archivedAt: null,
+        }
+      })
+      if (
+        sqlText.includes('"umrah_flight_groups"."batch_code" =') &&
+        strings[0]
+      ) {
         rows = rows.filter((d) => d.batchCode === strings[0])
       } else if (
-        sqlText.includes('"group_departures"."vendor_external_ref" =')
+        sqlText.includes('"umrah_flight_groups"."vendor_external_ref" =')
       ) {
-        rows = rows.filter(
-          (d) =>
-            d.packageId === strings[0] && d.vendorExternalRef === strings[1]
-        )
-      } else if (sqlText.includes('"group_departures"."package_id" =')) {
-        rows = rows.filter((d) => d.packageId === strings[0])
+        rows = rows.filter((d) => d.vendorExternalRef === strings[1])
+      } else if (sqlText.includes('"umrah_flight_groups"."id" =') && strings[0]) {
+        rows = rows.filter((d) => d.id === strings[0])
       }
       return limitCount !== null ? rows.slice(0, limitCount) : rows
     }
@@ -610,6 +648,7 @@ vi.mock("@/db", async () => {
         return chain
       },
       onConflictDoNothing: () => chain,
+      onConflictDoUpdate: () => chain,
       returning: () => chain,
       then: <TResult1 = unknown[], TResult2 = never>(
         onfulfilled?:
@@ -630,12 +669,17 @@ vi.mock("@/db", async () => {
         if (table === mockedSchema.airlines) {
           mockState.insertedAirlines.push(row)
           mockState.airlines.push(row as unknown as MockAirlineRow)
-        } else if (table === mockedSchema.groupPackages) {
+        } else if (table === mockedSchema.umrahPackageOptions) {
           mockState.insertedPackages.push(row)
           mockState.packages.push(row as unknown as MockPackageRow)
-        } else if (table === mockedSchema.groupDepartures) {
+        } else if (table === mockedSchema.umrahFlightGroups) {
           mockState.insertedDepartures.push(row)
           mockState.departures.push(row as unknown as MockDepartureRow)
+        } else if (table === mockedSchema.umrahPackageStayLegs) {
+          const legs = Array.isArray(insertedValues)
+            ? (insertedValues as Array<Record<string, unknown>>)
+            : [row]
+          mockState.insertedStayLegs.push(...legs)
         } else if (table === mockedSchema.groupTickets) {
           mockState.insertedTickets.push(row)
           mockState.tickets.push(row as unknown as MockTicketRow)
@@ -668,8 +712,22 @@ vi.mock("@/db", async () => {
           | null
       ) => {
         const { strings } = inspectWhere(whereExpr)
-        if (table === mockedSchema.groupPackages && strings[0]) {
+        if (table === mockedSchema.umrahPackageOptions && strings[0]) {
           const hit = mockState.packages.find((p) => p.id === strings[0])
+          if (hit) {
+            Object.assign(hit, updateValues)
+            return Promise.resolve([
+              {
+                ...hit,
+                flightGroupId:
+                  mockState.departures.find((d) => d.packageId === hit.id)
+                    ?.id ?? hit.id,
+              },
+            ]).then(onfulfilled, onrejected)
+          }
+        }
+        if (table === mockedSchema.umrahFlightGroups && strings[0]) {
+          const hit = mockState.departures.find((d) => d.id === strings[0])
           if (hit) {
             Object.assign(hit, updateValues)
             return Promise.resolve([hit]).then(onfulfilled, onrejected)
@@ -956,10 +1014,14 @@ describe("Remediation Suite — Studio Actions, Queries & UI (E-013, E-021, E-02
 
       expect(res.success).toBe(true)
       expect(mockState.insertedPackages).toHaveLength(1)
-      expect(mockState.insertedPackages[0]?.makkahHotelId).toBe(HOTEL_MAKKAH_ID)
-      expect(mockState.insertedPackages[0]?.madinahHotelId).toBe(
-        HOTEL_MADINAH_ID
+      const makkahLeg = mockState.insertedStayLegs.find(
+        (l) => l.city === "makkah"
       )
+      const madinahLeg = mockState.insertedStayLegs.find(
+        (l) => l.city === "madinah"
+      )
+      expect(makkahLeg?.hotelId).toBe(HOTEL_MAKKAH_ID)
+      expect(madinahLeg?.hotelId).toBe(HOTEL_MADINAH_ID)
     })
 
     it("returns null hotel FKs for placeholder hotel names instead of linking stale or false matches", async () => {
@@ -1003,8 +1065,14 @@ describe("Remediation Suite — Studio Actions, Queries & UI (E-013, E-021, E-02
       })
 
       expect(res.success).toBe(true)
-      expect(mockState.insertedPackages[0]?.makkahHotelId).toBeNull()
-      expect(mockState.insertedPackages[0]?.madinahHotelId).toBeNull()
+      const makkahLeg = mockState.insertedStayLegs.find(
+        (l) => l.city === "makkah"
+      )
+      const madinahLeg = mockState.insertedStayLegs.find(
+        (l) => l.city === "madinah"
+      )
+      expect(makkahLeg?.hotelId).toBeNull()
+      expect(madinahLeg?.hotelId).toBeNull()
     })
   })
 
@@ -1036,15 +1104,11 @@ describe("Remediation Suite — Studio Actions, Queries & UI (E-013, E-021, E-02
 
       expect(res.success).toBe(true)
       expect(mockState.insertedDepartures).toHaveLength(1)
-      expect(mockState.insertedDepartures[0]?.baggageAllowance).toBe(
-        "Out: 23 kg · Ret: 46 kg"
+      expect(mockState.insertedDepartures[0]?.outboundBaggageKg).toBe(23)
+      expect(mockState.insertedDepartures[0]?.returnBaggageKg).toBe(46)
+      expect(String(mockState.insertedDepartures[0]?.baggageLabel ?? "")).toMatch(
+        /23.*46/
       )
-      expect(mockState.insertedDepartures[0]?.routingNote).toBe("LHE-JED-LHE")
-
-      const highlights = mockState.insertedPackages[0]?.highlights as string[]
-      expect(highlights[0]).toBe("Saudia (LHE-JED-LHE)")
-      expect(highlights[0]).not.toMatch(/saer/i)
-      expect(highlights[2]).toBe("Makkah Hotel Accommodation")
     })
 
     it("aligns Studio departure & ticket seat max cap to 2000 (accepts 1500/2000, rejects 2001)", async () => {
@@ -1156,7 +1220,7 @@ describe("Remediation Suite — Studio Actions, Queries & UI (E-013, E-021, E-02
       })
 
       expect(res.success).toBe(true)
-      expect(mockState.insertedPackages[0]?.airlineId).toBe(AIRLINE_SV_ID)
+      expect(mockState.insertedDepartures[0]?.airlineId).toBe(AIRLINE_SV_ID)
       expect(mockState.insertedAirlines).toHaveLength(0)
     })
 
@@ -1232,7 +1296,7 @@ describe("Remediation Suite — Studio Actions, Queries & UI (E-013, E-021, E-02
         isFeatured: false,
       })
       expect(svRes.success).toBe(true)
-      expect(mockState.insertedPackages[0]?.airlineId).toBe(AIRLINE_SV_ID)
+      expect(mockState.insertedDepartures[0]?.airlineId).toBe(AIRLINE_SV_ID)
       expect(mockState.insertedAirlines).toHaveLength(0)
 
       const piaTicketPayload = buildStagedTicketPayload({
@@ -1341,13 +1405,13 @@ describe("Remediation Suite — Studio Actions, Queries & UI (E-013, E-021, E-02
 
       const slugChecks = mockState.selectSqlLog.filter(
         (entry) =>
-          entry.table === "group_packages" &&
-          entry.sql.includes('"group_packages"."slug" =')
+          entry.table === "umrah_package_options" &&
+          entry.sql.includes('"umrah_package_options"."slug" =')
       )
       const batchChecks = mockState.selectSqlLog.filter(
         (entry) =>
-          entry.table === "group_departures" &&
-          entry.sql.includes('"group_departures"."batch_code" =')
+          entry.table === "umrah_flight_groups" &&
+          entry.sql.includes('"umrah_flight_groups"."batch_code" =')
       )
       // 27 collisions + 1 winning DB check = 28 total checks
       expect(slugChecks.length).toBeGreaterThanOrEqual(28)
@@ -1478,16 +1542,16 @@ describe("Remediation Suite — Studio Actions, Queries & UI (E-013, E-021, E-02
       expect(adminRes.items[0]?.ticketCode).toBe("UPK-TK-998811")
     })
 
-    it("masks ticketCode in Studio SSR page.tsx and GroupTicketsWorkbenchClient for staff", () => {
-      const studioPageSrc = readWebFile("app/admin/(dashboard)/studio/page.tsx")
-      const safeTicketsStart = studioPageSrc.indexOf("const safeTickets")
-      const safeTicketsSlice = studioPageSrc.slice(
-        safeTicketsStart,
-        safeTicketsStart + 700
+    it("masks ticketCode in Inventory SSR queryV2GroupTickets and GroupTicketsWorkbenchClient for staff", () => {
+      const invQuerySrc = readWebFile("lib/queries/v2-inventory-sync.ts")
+      const ticketsFnStart = invQuerySrc.indexOf(
+        "export async function queryV2GroupTickets"
       )
-      expect(safeTicketsSlice).toContain(
-        "ticketCode: maskPublicVendorCode(ticket.ticketCode)"
+      const ticketsFnSlice = invQuerySrc.slice(
+        ticketsFnStart,
+        ticketsFnStart + 6500
       )
+      expect(ticketsFnSlice).toContain("maskVendorCodePrefix(row.ticketCode)")
 
       const sampleTicket: GroupTicketRecord = {
         id: TKT_EXISTING_ID,

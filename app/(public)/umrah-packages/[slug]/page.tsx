@@ -1,10 +1,28 @@
 import type { Metadata } from "next"
 import Link from "next/link"
 import { notFound, permanentRedirect, redirect } from "next/navigation"
-import { ArrowRight } from "lucide-react"
+import {
+  ArrowRight,
+  Building2,
+  Bus,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  Footprints,
+  MessageCircle,
+  Minus,
+  Plane,
+  Star,
+  UtensilsCrossed,
+} from "lucide-react"
 import { HaramainSectionReveal } from "@/components/motion"
+import { CompareToggleButton } from "@/components/public/compare/compare-toggle-button"
+import { formatPkr, toWaMeUrl } from "@/components/public/public-utils"
+import { ExpiredDepartureRecovery } from "@/components/public/umrah/expired-departure-recovery"
 import { UmrahFlightOptionsMatrix } from "@/components/public/umrah/umrah-flight-board"
 import { UmrahPackageDetailShowcase } from "@/components/public/umrah/umrah-package-detail-showcase"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { UmrahCityGatewayView } from "@/components/seo/umrah-city-gateway-view"
 import { UmrahDeparturesSchedule } from "@/components/seo/umrah-departures-schedule"
 import { UmrahNationalDurationSpokeView } from "@/components/seo/umrah-national-duration-spoke-view"
@@ -12,8 +30,14 @@ import {
   buildUmrahCitySpokeMetadata,
   buildUmrahPackageSlugMetadata,
   computeLowestPositivePackagePrice,
+  formatHotelMealPlanLabel,
   TIER_DISPLAY_LABELS,
 } from "@/components/seo/umrah-pricing-helpers"
+import {
+  resolvePublicV2PackageOrExpiredRecovery,
+} from "@/lib/public/v2-storefront-queries"
+import type { PublicCompareCandidate } from "@/lib/public/family-compare"
+import { formatDisplayDate, getTodayPktIso } from "@/lib/domain/date-formatters"
 import { getUmrahGatewayCorridorPageData } from "@/lib/seo/corridor-queries"
 import {
   buildBreadcrumbJsonLd,
@@ -30,7 +54,6 @@ import {
   resolveUmrahPackageSeoIndexing,
   type PublicGroupPackageDto,
 } from "@/lib/seo/public-queries"
-import { getTodayPktIso } from "@/lib/domain/date-formatters"
 import { resolveInactiveUmrahPackageRedirectBySlug } from "@/lib/seo/package-redirects"
 import {
   ALL_PAKISTAN_GATEWAY_CITY_SLUGS,
@@ -165,6 +188,39 @@ export async function generateMetadata({
   if (!pkg || !pkg.isActive) {
     const inactiveRedirect =
       await resolveInactiveUmrahPackageRedirectBySlug(normalizedSlug)
+    if (!inactiveRedirect) {
+      const resolution =
+        await resolvePublicV2PackageOrExpiredRecovery(normalizedSlug)
+      if (resolution.kind === "expired_recovery") {
+        const recoveryMeta = buildPublicMetadata({
+          path: "/umrah-packages",
+          title: "Departure Sold Out | Upcoming Umrah Dates | Al Ramlah",
+          description:
+            "This departure is sold out. Explore next available Umrah dates on similar airlines and verified Haramain hotels in transparent PKR.",
+          noIndex: true,
+        })
+        return {
+          ...recoveryMeta,
+          robots: {
+            index: false,
+            follow: true,
+            googleBot: {
+              index: false,
+              follow: true,
+            },
+          },
+        }
+      }
+      if (resolution.kind === "live") {
+        return buildPublicMetadata({
+          path: `/umrah-packages/${resolution.option.slug}`,
+          title: `${resolution.option.title} | Al Ramlah Travels`,
+          description:
+            "Transparent PKR Umrah package with verified Makkah & Madinah hotels, visa, and ground transport from Al Ramlah Travels.",
+          noIndex: !resolution.option.slug,
+        })
+      }
+    }
     return buildPublicMetadata({
       path: inactiveRedirect?.targetPath ?? "/umrah-packages",
       title: inactiveRedirect
@@ -436,6 +492,407 @@ function buildFallbackOptionAndFlight(pkg: PublicGroupPackageDto): {
   return { flight, options: [leadOption] }
 }
 
+function renderLiveV2PackageDetail(
+  option: PublicCompareCandidate,
+  agencyWhatsapp: string
+) {
+  const isLandOnly = option.packageMode === "land_only"
+  const mealLabel = formatHotelMealPlanLabel(option.hotelMealPlan)
+  const cleanedGifted = option.giftedInclusions
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+  const hasZiyarat = Boolean(option.includesZiyarat)
+
+  const tierEntries: ReadonlyArray<{
+    label: string
+    price: number | null
+  }> = [
+    { label: "Sharing", price: option.sharingPkr },
+    { label: "Quint (5-Bed)", price: option.quintPkr },
+    { label: "Quad (4-Bed)", price: option.quadPkr },
+    { label: "Triple (3-Bed)", price: option.triplePkr },
+    { label: "Double (2-Bed)", price: option.doublePkr },
+    { label: "Child Without Bed", price: option.cwbPkr },
+    { label: "Infant", price: option.infantPkr },
+  ]
+
+  const hasPositiveLead =
+    typeof option.leadPricePkr === "number" && option.leadPricePkr > 0
+  const waHref = toWaMeUrl(
+    agencyWhatsapp,
+    [
+      `Assalam-o-Alaikum, I would like to inquire about this Umrah package:`,
+      `Package: ${option.title} [${option.code}]`,
+      `Mode: ${isLandOnly ? "Land-Only (No Flight)" : "With Flight"}`,
+      hasPositiveLead
+        ? `Starting from: ${formatPkr(option.leadPricePkr!)}`
+        : "Rate: On Request",
+      "Please share live confirmation details and booking steps.",
+    ].join("\n")
+  )
+
+  const breadcrumbJsonLd = buildBreadcrumbJsonLd([
+    { label: "Home", href: "/" },
+    { label: "Umrah Packages", href: "/umrah-packages" },
+    ...(isLandOnly
+      ? [{ label: "Land-Only Packages", href: "/umrah-packages/land-only" }]
+      : []),
+    { label: option.title, href: `/umrah-packages/${option.slug}` },
+  ])
+
+  const stayItems =
+    option.stayLegs.length > 0
+      ? option.stayLegs
+      : [
+          ...(option.makkahHotel
+            ? [
+                {
+                  legOrder: 1,
+                  city: "makkah" as const,
+                  hotelName: option.makkahHotel.name,
+                  nights: option.makkahHotel.nights,
+                  distanceMeters: option.makkahHotel.distanceMeters,
+                  isShuttle: option.makkahHotel.isShuttle,
+                  stars: option.makkahHotel.stars,
+                },
+              ]
+            : []),
+          ...(option.madinahHotel
+            ? [
+                {
+                  legOrder: 2,
+                  city: "madinah" as const,
+                  hotelName: option.madinahHotel.name,
+                  nights: option.madinahHotel.nights,
+                  distanceMeters: option.madinahHotel.distanceMeters,
+                  isShuttle: option.madinahHotel.isShuttle,
+                  stars: option.madinahHotel.stars,
+                },
+              ]
+            : []),
+        ]
+
+  return (
+    <div className="min-h-screen bg-background">
+      <JsonLd data={breadcrumbJsonLd} />
+
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
+        <section className="overflow-hidden rounded-2xl border border-border bg-card">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-primary px-6 py-4 text-primary-foreground">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge className="border-gold/45 bg-sidebar/75 text-gold">
+                {isLandOnly ? "Land-Only (No Flight)" : "With Flight"}
+              </Badge>
+              <span className="font-mono text-xs text-primary-foreground/85 tabular-nums">
+                {option.code}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-xs text-primary-foreground/90">
+              <span className="inline-flex items-center gap-1.5">
+                <Clock className="size-3.5 text-gold" aria-hidden="true" />
+                <span className="font-mono font-semibold tabular-nums">
+                  {option.durationDays}
+                </span>{" "}
+                Days
+              </span>
+              {!isLandOnly && option.seatsRemaining !== null ? (
+                <span className="rounded-full bg-sidebar/75 px-2.5 py-0.5 font-mono font-semibold text-gold tabular-nums">
+                  {option.seatsRemaining}{" "}
+                  {option.seatsRemaining === 1 ? "seat" : "seats"} left
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-6 p-6 sm:p-8">
+            <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
+              <div className="flex max-w-3xl flex-col gap-2">
+                <h1 className="font-heading text-2xl font-bold tracking-[-0.025em] text-primary sm:text-3xl">
+                  {option.title}
+                </h1>
+                {!isLandOnly &&
+                (option.airlineName ||
+                  option.gatewayCode ||
+                  option.departureDate) ? (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-muted-foreground">
+                    {option.airlineName || option.gatewayCode ? (
+                      <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                        <Plane
+                          className="size-4 text-primary"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {option.airlineName || "Group Flight"}{" "}
+                          {option.gatewayCode
+                            ? `(${option.gatewayCode} to ${option.arrivalAirportCode || "JED"})`
+                            : ""}
+                        </span>
+                      </span>
+                    ) : null}
+                    {option.departureDate ? (
+                      <span className="inline-flex items-center gap-1.5 font-mono text-foreground tabular-nums">
+                        <Calendar
+                          className="size-4 text-gold-text"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {formatDisplayDate(option.departureDate)}
+                          {option.returnDate
+                            ? ` to ${formatDisplayDate(option.returnDate)}`
+                            : ""}
+                        </span>
+                      </span>
+                    ) : null}
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    Flights excluded: ideal for overseas Pakistanis and pilgrims
+                    holding their own tickets.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center">
+                <CompareToggleButton
+                  item={{
+                    id: option.id,
+                    slug: option.slug,
+                    title: option.title,
+                    leadPricePkr: option.leadPricePkr,
+                    packageMode: option.packageMode,
+                    durationDays: option.durationDays,
+                  }}
+                />
+                <Button
+                  size="lg"
+                  render={
+                    <a
+                      href={waHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-wa-surface="v2-package-detail"
+                    />
+                  }
+                  nativeButton={false}
+                  className="h-10 whitespace-nowrap"
+                >
+                  <MessageCircle data-icon="inline-start" aria-hidden="true" />
+                  Book on WhatsApp
+                </Button>
+              </div>
+            </div>
+
+            {stayItems.length > 0 ? (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {stayItems.map((stay) => (
+                  <div
+                    key={`${stay.legOrder}-${stay.city}-${stay.hotelName}`}
+                    className="flex flex-col gap-2 rounded-xl bg-secondary/65 p-4"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-primary">
+                        <Building2 className="size-4" aria-hidden="true" />
+                        <span>
+                          {stay.city === "madinah" ? "Madinah" : "Makkah"} (
+                          <span className="font-mono tabular-nums">
+                            {stay.nights}
+                          </span>{" "}
+                          Nights)
+                        </span>
+                      </span>
+                      {stay.stars && stay.stars > 0 ? (
+                        <span className="inline-flex items-center gap-0.5 font-mono font-semibold text-gold-text tabular-nums">
+                          <Star
+                            className="size-3.5 fill-gold text-gold-text"
+                            aria-hidden="true"
+                          />
+                          <span>{stay.stars}</span>
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="text-base font-bold text-foreground">
+                      {formatHotelDisplayName(stay.hotelName)}
+                    </p>
+                    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                      {stay.isShuttle ? (
+                        <>
+                          <Bus
+                            className="size-3.5 text-gold-text"
+                            aria-hidden="true"
+                          />
+                          <span>Shuttle service</span>
+                        </>
+                      ) : stay.distanceMeters !== null ? (
+                        <>
+                          <Footprints
+                            className="size-3.5 text-primary"
+                            aria-hidden="true"
+                          />
+                          <span className="font-mono tabular-nums">
+                            {stay.distanceMeters}m walk
+                          </span>
+                        </>
+                      ) : (
+                        <span>Haram vicinity</span>
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            <div className="flex flex-col gap-3 border-t border-border pt-5">
+              <h2 className="font-heading text-lg font-bold text-primary">
+                Transparent Retail PKR Matrix
+              </h2>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-7">
+                {tierEntries.map((entry) => {
+                  const isPriced =
+                    typeof entry.price === "number" && entry.price > 0
+                  return (
+                    <div
+                      key={entry.label}
+                      className="flex flex-col gap-1 rounded-xl bg-secondary/55 p-3"
+                    >
+                      <span className="text-xs text-muted-foreground">
+                        {entry.label}
+                      </span>
+                      <span
+                        className={
+                          isPriced
+                            ? "font-mono text-sm font-bold text-primary tabular-nums"
+                            : "text-xs font-medium text-muted-foreground"
+                        }
+                      >
+                        {isPriced ? formatPkr(entry.price!) : "On Request"}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-3 border-t border-border pt-5">
+              <h2 className="font-heading text-lg font-bold text-primary">
+                Included Services
+              </h2>
+              <div className="flex flex-wrap gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-3 py-1 font-medium text-foreground">
+                  {option.includesVisa ? (
+                    <CheckCircle2
+                      className="size-3.5 text-status-success"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Minus
+                      className="size-3.5 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {option.includesVisa
+                      ? "Saudi E-Visa Included"
+                      : "Visa Not Included"}
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-3 py-1 font-medium text-foreground">
+                  {option.includesTransport ? (
+                    <CheckCircle2
+                      className="size-3.5 text-status-success"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Minus
+                      className="size-3.5 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {option.includesTransport
+                      ? "Ground Transfers Included"
+                      : "Transfers Not Included"}
+                  </span>
+                </span>
+                {mealLabel ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-3 py-1 font-medium text-foreground">
+                    <UtensilsCrossed
+                      className="size-3.5 text-gold-text"
+                      aria-hidden="true"
+                    />
+                    <span>Meals: {mealLabel}</span>
+                  </span>
+                ) : null}
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-3 py-1 font-medium text-foreground">
+                  {hasZiyarat ? (
+                    <CheckCircle2
+                      className="size-3.5 text-gold-text"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Minus
+                      className="size-3.5 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {hasZiyarat ? "Ziyarat Included" : "Ziyarat Not Included"}
+                  </span>
+                </span>
+                {cleanedGifted.map((gift) => (
+                  <span
+                    key={gift}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-accent px-3 py-1 font-semibold text-gold-text"
+                  >
+                    <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                    <span>{gift}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <nav
+          aria-label="Explore related Umrah packages"
+          className="flex flex-wrap items-center gap-2 border-t border-border pt-6"
+        >
+          <Button
+            variant="outline"
+            size="sm"
+            render={<Link href="/umrah-packages" />}
+            nativeButton={false}
+            className="whitespace-nowrap"
+          >
+            All Umrah Packages
+            <ArrowRight data-icon="inline-end" aria-hidden="true" />
+          </Button>
+          {isLandOnly ? (
+            <Button
+              variant="outline"
+              size="sm"
+              render={<Link href="/umrah-packages/land-only" />}
+              nativeButton={false}
+              className="whitespace-nowrap"
+            >
+              All Land-Only Packages
+            </Button>
+          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            render={<Link href="/custom-umrah" />}
+            nativeButton={false}
+            className="whitespace-nowrap"
+          >
+            Custom Umrah Builder
+          </Button>
+        </nav>
+      </div>
+    </div>
+  )
+}
+
 export default async function UmrahPackageDetailPage({
   params,
 }: UmrahPackageDetailPageProps) {
@@ -523,6 +980,27 @@ export default async function UmrahPackageDetailPage({
         redirect(inactiveRedirect.targetPath)
       }
       permanentRedirect(inactiveRedirect.targetPath)
+    }
+
+    const v2Resolution =
+      await resolvePublicV2PackageOrExpiredRecovery(normalizedSlug)
+    if (v2Resolution.kind === "expired_recovery") {
+      return (
+        <div className="min-h-screen bg-background">
+          <ExpiredDepartureRecovery
+            expiredOption={v2Resolution.expiredOption}
+            expiredReason={v2Resolution.expiredReason}
+            replacements={v2Resolution.replacements}
+            agencyWhatsapp={company.primaryWhatsapp}
+          />
+        </div>
+      )
+    }
+    if (v2Resolution.kind === "live") {
+      return renderLiveV2PackageDetail(
+        v2Resolution.option,
+        company.primaryWhatsapp
+      )
     }
     notFound()
   }

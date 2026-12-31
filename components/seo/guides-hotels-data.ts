@@ -135,8 +135,6 @@ export const FALLBACK_PUBLIC_HOTELS_BY_CITY: Record<
         "full_board",
       ],
       mealsAvailable: true,
-      validFrom: null,
-      validUntil: null,
       locationNotes:
         "Zero-step elevator descent into King Abdulaziz & Ajyad Gate plaza.",
       isVerified: true,
@@ -176,8 +174,6 @@ export const FALLBACK_PUBLIC_HOTELS_BY_CITY: Record<
         "full_board",
       ],
       mealsAvailable: true,
-      validFrom: null,
-      validUntil: null,
       locationNotes:
         "Dedicated private escalator access into Abraj Al Bait concourse.",
       isVerified: true,
@@ -217,8 +213,6 @@ export const FALLBACK_PUBLIC_HOTELS_BY_CITY: Record<
         "full_board",
       ],
       mealsAvailable: true,
-      validFrom: null,
-      validUntil: null,
       locationNotes:
         "Flat marble walkway facing King Fahad Gate 79 on the western piazza.",
       isVerified: true,
@@ -258,8 +252,6 @@ export const FALLBACK_PUBLIC_HOTELS_BY_CITY: Record<
         "full_board",
       ],
       mealsAvailable: true,
-      validFrom: null,
-      validUntil: null,
       locationNotes:
         "Continuous air-conditioned coach loop along Ibrahim Al Khalil / Kudai.",
       isVerified: true,
@@ -290,8 +282,6 @@ export const FALLBACK_PUBLIC_HOTELS_BY_CITY: Record<
       offersDining: false,
       availableMealPlans: ["room_only"],
       mealsAvailable: false,
-      validFrom: null,
-      validUntil: null,
       locationNotes:
         "Straight level approach along Ibrahim Al Khalil Road surrounded by Pakistani restaurants.",
       isVerified: true,
@@ -333,8 +323,6 @@ export const FALLBACK_PUBLIC_HOTELS_BY_CITY: Record<
         "full_board",
       ],
       mealsAvailable: true,
-      validFrom: null,
-      validUntil: null,
       locationNotes:
         "Premier Northern Markaziyah address immediately facing King Fahd & Ladies Gate 25.",
       isVerified: true,
@@ -370,8 +358,6 @@ export const FALLBACK_PUBLIC_HOTELS_BY_CITY: Record<
         "full_board",
       ],
       mealsAvailable: true,
-      validFrom: null,
-      validUntil: null,
       locationNotes:
         "Front-row Northern Markaziyah sanctuary overlooking the Prophet's Mosque canopy.",
       isVerified: true,
@@ -411,8 +397,6 @@ export const FALLBACK_PUBLIC_HOTELS_BY_CITY: Record<
         "full_board",
       ],
       mealsAvailable: true,
-      validFrom: null,
-      validUntil: null,
       locationNotes:
         "Steps from the northern entrance along Madinah's central pedestrian avenue.",
       isVerified: true,
@@ -443,8 +427,6 @@ export const FALLBACK_PUBLIC_HOTELS_BY_CITY: Record<
       offersDining: true,
       availableMealPlans: ["room_only", "breakfast", "half_board"],
       mealsAvailable: true,
-      validFrom: null,
-      validUntil: null,
       locationNotes:
         "Southern Markaziyah location convenient to Bab Al-Salam, Rawdah entry, and Jannat al-Baqi.",
       isVerified: true,
@@ -479,8 +461,6 @@ export const FALLBACK_PUBLIC_HOTELS_BY_CITY: Record<
       offersDining: false,
       availableMealPlans: ["room_only"],
       mealsAvailable: false,
-      validFrom: null,
-      validUntil: null,
       locationNotes:
         "Level paved walk into Masjid an-Nabawi outer courtyards without needing a shuttle bus.",
       isVerified: true,

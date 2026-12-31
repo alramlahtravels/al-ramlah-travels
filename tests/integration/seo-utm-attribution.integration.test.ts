@@ -130,8 +130,9 @@ describe("SEO-026 / GB-07: Real PostgreSQL 7-Column Attribution Persistence & Fo
   const createdUserIds: string[] = []
   const createdApplicationIds: string[] = []
   const createdContactIds: string[] = []
-  const createdDepartureIds: string[] = []
-  const createdPackageIds: string[] = []
+  const createdFlightGroupIds: string[] = []
+  const createdOptionIds: string[] = []
+  const createdSupplierIds: string[] = []
   const usedIps = [
     "203.0.113.141",
     "203.0.113.142",
@@ -142,8 +143,8 @@ describe("SEO-026 / GB-07: Real PostgreSQL 7-Column Attribution Persistence & Fo
   ]
 
   let superAdminCookie = ""
-  let fixturePackageId = ""
-  let fixtureDepartureId = ""
+  let fixtureOptionId = ""
+  let fixtureFlightGroupId = ""
 
   beforeAll(async () => {
     assertAuditSafeEnvironment()
@@ -178,42 +179,70 @@ describe("SEO-026 / GB-07: Real PostgreSQL 7-Column Attribution Persistence & Fo
       lheCity = insertedCity!
     }
 
-    const [pkg] = await db
-      .insert(schema.groupPackages)
-      .values({
-        title: `W6C Attribution Group Package ${suffix}`,
-        slug: `w6c-attribution-group-${suffix}`,
-        tier: "gold",
-        durationDays: 14,
-        makkahNights: 7,
-        madinahNights: 7,
-        quadPricePkr: 325000,
-        triplePricePkr: 355000,
-        doublePricePkr: 395000,
-        sharingPricePkr: 295000,
-        infantPricePkr: 68000,
-        isFeatured: false,
-        isActive: true,
-      })
-      .returning()
-    fixturePackageId = pkg!.id
-    createdPackageIds.push(fixturePackageId)
+    let [supplier] = await db
+      .select()
+      .from(schema.suppliers)
+      .where(eq(schema.suppliers.vendorAdapter, "manual"))
+      .limit(1)
+    if (!supplier) {
+      ;[supplier] = await db
+        .insert(schema.suppliers)
+        .values({
+          name: `W6C Attribution Supplier ${suffix}`,
+          slug: `w6c-attr-sup-${suffix}`,
+          codePrefix: "W6C",
+          vendorAdapter: "manual",
+          isActive: true,
+        })
+        .returning()
+      createdSupplierIds.push(supplier!.id)
+    }
 
-    const [dep] = await db
-      .insert(schema.groupDepartures)
+    const [fg] = await db
+      .insert(schema.umrahFlightGroups)
       .values({
-        packageId: fixturePackageId,
         batchCode: `W6C-BATCH-${suffix.toUpperCase()}`,
+        supplierId: supplier!.id,
+        vendorExternalRef: `w6c-fg-${suffix}`,
+        packageMode: "with_flight",
         departureCityId: lheCity.id,
+        arrivalAirportCode: "JED",
         departureDate: "2027-03-10",
         returnDate: "2027-03-24",
+        durationDays: 14,
         totalSeats: 30,
         bookedSeats: 4,
         status: "open",
       })
       .returning()
-    fixtureDepartureId = dep!.id
-    createdDepartureIds.push(fixtureDepartureId)
+    fixtureFlightGroupId = fg!.id
+    createdFlightGroupIds.push(fixtureFlightGroupId)
+
+    const [opt] = await db
+      .insert(schema.umrahPackageOptions)
+      .values({
+        flightGroupId: fixtureFlightGroupId,
+        title: `W6C Attribution Group Package ${suffix}`,
+        slug: `w6c-attribution-group-${suffix}`,
+        optionCode: `W6C-${suffix.toUpperCase()}`,
+        tier: "4_star",
+        supplierId: supplier!.id,
+        vendorExternalRef: `w6c-opt-${suffix}`,
+        totalMakkahNights: 7,
+        totalMadinahNights: 7,
+        quadPkr: 325000,
+        triplePkr: 355000,
+        doublePkr: 395000,
+        sharingPkr: 295000,
+        infantPkr: 68000,
+        leadPricePkr: 295000,
+        isLeadOption: true,
+        isFeatured: false,
+        isPublished: true,
+      })
+      .returning()
+    fixtureOptionId = opt!.id
+    createdOptionIds.push(fixtureOptionId)
   }, 45_000)
 
   afterAll(async () => {
@@ -248,15 +277,20 @@ describe("SEO-026 / GB-07: Real PostgreSQL 7-Column Attribution Persistence & Fo
         .delete(schema.applications)
         .where(inArray(schema.applications.id, createdApplicationIds))
     }
-    if (createdDepartureIds.length > 0) {
+    if (createdOptionIds.length > 0) {
       await db
-        .delete(schema.groupDepartures)
-        .where(inArray(schema.groupDepartures.id, createdDepartureIds))
+        .delete(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, createdOptionIds))
     }
-    if (createdPackageIds.length > 0) {
+    if (createdFlightGroupIds.length > 0) {
       await db
-        .delete(schema.groupPackages)
-        .where(inArray(schema.groupPackages.id, createdPackageIds))
+        .delete(schema.umrahFlightGroups)
+        .where(inArray(schema.umrahFlightGroups.id, createdFlightGroupIds))
+    }
+    if (createdSupplierIds.length > 0) {
+      await db
+        .delete(schema.suppliers)
+        .where(inArray(schema.suppliers.id, createdSupplierIds))
     }
     if (createdUserIds.length > 0) {
       await db
@@ -333,9 +367,9 @@ describe("SEO-026 / GB-07: Real PostgreSQL 7-Column Attribution Persistence & Fo
       },
       () =>
         submitGroupBookingApplication({
-          groupPackageId: fixturePackageId,
-          groupDepartureId: fixtureDepartureId,
-          selectedRoomType: "quad",
+          packageOptionId: fixtureOptionId,
+          flightGroupId: fixtureFlightGroupId,
+          selectedRoomType: "double",
           passengers: { adults: 2, children: 0, infants: 0 },
           contact: {
             customerName: "W6C Group Attribution Pilgrim",

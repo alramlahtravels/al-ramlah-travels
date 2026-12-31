@@ -15,9 +15,7 @@ import { db } from "@/db"
 import * as schema from "@/db/schema"
 import {
   parseFlightSegmentsJsonb,
-  parseMultiHotelOptionsJsonb,
   parseRoomOccupancyRulesJsonb,
-  parseStayLegsJsonb,
   type FlightSegmentsJson,
 } from "@/db/schema/jsonb-parsers"
 import { createPublicCachedLoader } from "@/lib/cache/safe-unstable-cache"
@@ -26,6 +24,7 @@ import {
   CANONICAL_VENDOR_NAME_SCRUB_RE,
   sanitizeGoogleMapsUrl,
 } from "@/lib/domain/hotel-canonical"
+import { loadSynthesizedVisaRates } from "@/lib/domain/v2-rate-helpers"
 import { getCachedCompanyInfo } from "@/lib/seo/company-info-loader"
 import { PUBLIC_CACHE_TAGS } from "@/lib/seo/cache-tags"
 import {
@@ -141,8 +140,6 @@ const PUBLIC_HOTEL_SELECT = {
   availableRoomTypes: schema.hotels.availableRoomTypes,
   offersDining: schema.hotels.offersDining,
   availableMealPlans: schema.hotels.availableMealPlans,
-  validFrom: schema.hotels.validFrom,
-  validUntil: schema.hotels.validUntil,
   locationNotes: schema.hotels.locationNotes,
   isVerified: schema.hotels.isVerified,
   googleMapsUrl: schema.hotels.googleMapsUrl,
@@ -169,83 +166,129 @@ const PUBLIC_DEPARTURE_CITY_SELECT = {
   airportName: schema.departureCities.airportName,
 }
 
-const PUBLIC_GROUP_DEPARTURE_SELECT = {
-  id: schema.groupDepartures.id,
-  packageId: schema.groupDepartures.packageId,
-  batchCode: schema.groupDepartures.batchCode,
-  departureCityId: schema.groupDepartures.departureCityId,
-  departureDate: schema.groupDepartures.departureDate,
-  returnDate: schema.groupDepartures.returnDate,
-  totalSeats: schema.groupDepartures.totalSeats,
-  bookedSeats: schema.groupDepartures.bookedSeats,
-  status: schema.groupDepartures.status,
-  quintPriceOverridePkr: schema.groupDepartures.quintPriceOverridePkr,
-  quadPriceOverridePkr: schema.groupDepartures.quadPriceOverridePkr,
-  triplePriceOverridePkr: schema.groupDepartures.triplePriceOverridePkr,
-  doublePriceOverridePkr: schema.groupDepartures.doublePriceOverridePkr,
-  sharingPriceOverridePkr: schema.groupDepartures.sharingPriceOverridePkr,
-  outboundFlightNumber: schema.groupDepartures.outboundFlightNumber,
-  returnFlightNumber: schema.groupDepartures.returnFlightNumber,
-  flightScheduleSummary: schema.groupDepartures.flightScheduleSummary,
-  routingNote: schema.groupDepartures.routingNote,
-  baggageAllowance: schema.groupDepartures.baggageAllowance,
-  arrivalAirportCode: schema.groupDepartures.arrivalAirportCode,
-  isDirect: schema.groupDepartures.isDirect,
-  stopsCount: schema.groupDepartures.stopsCount,
-  viaAirportCode: schema.groupDepartures.viaAirportCode,
-  segmentsJson: schema.groupDepartures.segmentsJson,
-  seatsPlus: schema.groupDepartures.seatsPlus,
-  updatedAt: schema.groupDepartures.updatedAt,
+const PUBLIC_UMRAH_FLIGHT_GROUP_SELECT = {
+  id: schema.umrahFlightGroups.id,
+  batchCode: schema.umrahFlightGroups.batchCode,
+  packageMode: schema.umrahFlightGroups.packageMode,
+  departureCityId: schema.umrahFlightGroups.departureCityId,
+  airlineId: schema.umrahFlightGroups.airlineId,
+  departureDate: schema.umrahFlightGroups.departureDate,
+  returnDate: schema.umrahFlightGroups.returnDate,
+  durationDays: schema.umrahFlightGroups.durationDays,
+  totalSeats: schema.umrahFlightGroups.totalSeats,
+  bookedSeats: schema.umrahFlightGroups.bookedSeats,
+  localUnconfirmedHolds: schema.umrahFlightGroups.localUnconfirmedHolds,
+  status: schema.umrahFlightGroups.status,
+  visibilityMode: schema.umrahFlightGroups.visibilityMode,
+  outboundFlightNo: schema.umrahFlightGroups.outboundFlightNo,
+  outboundDepTime: schema.umrahFlightGroups.outboundDepTime,
+  outboundArrTime: schema.umrahFlightGroups.outboundArrTime,
+  returnFlightNo: schema.umrahFlightGroups.returnFlightNo,
+  returnDepTime: schema.umrahFlightGroups.returnDepTime,
+  returnArrTime: schema.umrahFlightGroups.returnArrTime,
+  baggageLabel: schema.umrahFlightGroups.baggageLabel,
+  inFlightMealIncluded: schema.umrahFlightGroups.inFlightMealIncluded,
+  arrivalAirportCode: schema.umrahFlightGroups.arrivalAirportCode,
+  isDirect: schema.umrahFlightGroups.isDirect,
+  stopsCount: schema.umrahFlightGroups.stopsCount,
+  viaAirportCode: schema.umrahFlightGroups.viaAirportCode,
+  segmentsJson: schema.umrahFlightGroups.segmentsJson,
+  seatsPlus: schema.umrahFlightGroups.seatsPlus,
+  updatedAt: schema.umrahFlightGroups.updatedAt,
 }
 
-const PUBLIC_GROUP_PACKAGE_BASE_SELECT = {
-  id: schema.groupPackages.id,
-  slug: schema.groupPackages.slug,
-  title: schema.groupPackages.title,
-  tier: schema.groupPackages.tier,
-  packageMode: schema.groupPackages.packageMode,
-  durationDays: schema.groupPackages.durationDays,
-  makkahNights: schema.groupPackages.makkahNights,
-  madinahNights: schema.groupPackages.madinahNights,
-  airlineId: schema.groupPackages.airlineId,
-  supplierId: schema.groupPackages.supplierId,
-  makkahHotelId: schema.groupPackages.makkahHotelId,
-  madinahHotelId: schema.groupPackages.madinahHotelId,
-  includesVisa: schema.groupPackages.includesVisa,
-  includesTransport: schema.groupPackages.includesTransport,
-  includesZiyarat: schema.groupPackages.includesZiyarat,
-  quadPricePkr: schema.groupPackages.quadPricePkr,
-  triplePricePkr: schema.groupPackages.triplePricePkr,
-  doublePricePkr: schema.groupPackages.doublePricePkr,
-  sharingPricePkr: schema.groupPackages.sharingPricePkr,
-  quintPricePkr: schema.groupPackages.quintPricePkr,
-  childWithoutBedPricePkr: schema.groupPackages.childWithoutBedPricePkr,
-  infantPricePkr: schema.groupPackages.infantPricePkr,
-  makkahHotelNameSnapshot: schema.groupPackages.makkahHotelNameSnapshot,
-  makkahDistanceMeters: schema.groupPackages.makkahDistanceMeters,
-  makkahStars: schema.groupPackages.makkahStars,
-  makkahIsShuttle: schema.groupPackages.makkahIsShuttle,
-  makkahOrSimilar: schema.groupPackages.makkahOrSimilar,
-  madinahHotelNameSnapshot: schema.groupPackages.madinahHotelNameSnapshot,
-  madinahDistanceMeters: schema.groupPackages.madinahDistanceMeters,
-  madinahStars: schema.groupPackages.madinahStars,
-  madinahIsShuttle: schema.groupPackages.madinahIsShuttle,
-  madinahOrSimilar: schema.groupPackages.madinahOrSimilar,
-  stayLegsJson: schema.groupPackages.stayLegsJson,
-  hotelMealPlan: schema.groupPackages.hotelMealPlan,
-  inFlightMealIncluded: schema.groupPackages.inFlightMealIncluded,
-  roomOccupancyRulesJson: schema.groupPackages.roomOccupancyRulesJson,
-  giftedInclusions: schema.groupPackages.giftedInclusions,
-  highlights: schema.groupPackages.highlights,
-  isFeatured: schema.groupPackages.isFeatured,
-  isActive: schema.groupPackages.isActive,
-  sortOrder: schema.groupPackages.sortOrder,
-  updatedAt: schema.groupPackages.updatedAt,
+const PUBLIC_UMRAH_OPTION_SELECT = {
+  id: schema.umrahPackageOptions.id,
+  flightGroupId: schema.umrahPackageOptions.flightGroupId,
+  slug: schema.umrahPackageOptions.slug,
+  optionCode: schema.umrahPackageOptions.optionCode,
+  title: schema.umrahPackageOptions.title,
+  tier: schema.umrahPackageOptions.tier,
+  supplierId: schema.umrahPackageOptions.supplierId,
+  totalMakkahNights: schema.umrahPackageOptions.totalMakkahNights,
+  totalMadinahNights: schema.umrahPackageOptions.totalMadinahNights,
+  hotelMealPlan: schema.umrahPackageOptions.hotelMealPlan,
+  includesVisa: schema.umrahPackageOptions.includesVisa,
+  includesTransport: schema.umrahPackageOptions.includesTransport,
+  includesZiyarat: schema.umrahPackageOptions.includesZiyarat,
+  giftedInclusions: schema.umrahPackageOptions.giftedInclusions,
+  roomOccupancyRulesJson: schema.umrahPackageOptions.roomOccupancyRulesJson,
+  isLeadOption: schema.umrahPackageOptions.isLeadOption,
+  isFeatured: schema.umrahPackageOptions.isFeatured,
+  isPublished: schema.umrahPackageOptions.isPublished,
+  visibilityMode: schema.umrahPackageOptions.visibilityMode,
+  sharingPkr: schema.umrahPackageOptions.sharingPkr,
+  quintPkr: schema.umrahPackageOptions.quintPkr,
+  quadPkr: schema.umrahPackageOptions.quadPkr,
+  triplePkr: schema.umrahPackageOptions.triplePkr,
+  doublePkr: schema.umrahPackageOptions.doublePkr,
+  cwbPkr: schema.umrahPackageOptions.cwbPkr,
+  infantPkr: schema.umrahPackageOptions.infantPkr,
+  leadPricePkr: schema.umrahPackageOptions.leadPricePkr,
+  updatedAt: schema.umrahPackageOptions.updatedAt,
 }
 
-const PUBLIC_GROUP_PACKAGE_FULL_SELECT = {
-  ...PUBLIC_GROUP_PACKAGE_BASE_SELECT,
-  multiHotelOptions: schema.groupPackages.multiHotelOptions,
+const PUBLIC_UMRAH_STAY_LEG_SELECT = {
+  packageOptionId: schema.umrahPackageStayLegs.packageOptionId,
+  legOrder: schema.umrahPackageStayLegs.legOrder,
+  city: schema.umrahPackageStayLegs.city,
+  hotelId: schema.umrahPackageStayLegs.hotelId,
+  hotelNameSnapshot: schema.umrahPackageStayLegs.hotelNameSnapshot,
+  starsSnapshot: schema.umrahPackageStayLegs.starsSnapshot,
+  distanceMetersSnapshot: schema.umrahPackageStayLegs.distanceMetersSnapshot,
+  isShuttle: schema.umrahPackageStayLegs.isShuttle,
+  propertyGuarantee: schema.umrahPackageStayLegs.propertyGuarantee,
+  nights: schema.umrahPackageStayLegs.nights,
+}
+
+function mapUmrahOptionTierToPublicTier(
+  tier: string
+): PublicGroupPackageDto["tier"] {
+  if (tier === "3_star" || tier === "bronze") return "bronze"
+  if (tier === "4_star" || tier === "silver") return "silver"
+  if (tier === "5_star" || tier === "gold") return "gold"
+  if (tier === "vip_5star") return "vip_5star"
+  return "economy"
+}
+
+function toSafeNonNegInt(value: number | null | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return 0
+  }
+  return Math.round(value)
+}
+
+function formatFlightScheduleSummary(fg: {
+  outboundDepTime: string | null
+  outboundArrTime: string | null
+  returnDepTime: string | null
+  returnArrTime: string | null
+}): string | null {
+  const outPart = [fg.outboundDepTime, fg.outboundArrTime]
+    .filter((v): v is string => Boolean(v && v.trim()))
+    .join("–")
+  const retPart = [fg.returnDepTime, fg.returnArrTime]
+    .filter((v): v is string => Boolean(v && v.trim()))
+    .join("–")
+  if (outPart && retPart) return `Out ${outPart} | Ret ${retPart}`
+  if (outPart) return `Out ${outPart}`
+  if (retPart) return `Ret ${retPart}`
+  return null
+}
+
+function formatCompactHotelDistance(
+  meters: number | null | undefined,
+  isShuttle: boolean
+): string {
+  if (isShuttle) {
+    return meters && meters > 0
+      ? `${meters.toLocaleString()}m (Shuttle)`
+      : "24/7 Shuttle"
+  }
+  if (typeof meters === "number" && Number.isFinite(meters) && meters > 0) {
+    return `${meters.toLocaleString()} m`
+  }
+  return "Haram Access"
 }
 
 export interface PublicHotelDto {
@@ -267,8 +310,6 @@ export interface PublicHotelDto {
     "room_only" | "breakfast" | "half_board" | "full_board"
   >
   mealsAvailable: boolean
-  validFrom: string | null
-  validUntil: string | null
   locationNotes: string | null
   isVerified: boolean
   googleMapsUrl: string
@@ -297,8 +338,6 @@ interface PublicHotelRow {
   availableMealPlans: Array<
     "room_only" | "breakfast" | "half_board" | "full_board"
   >
-  validFrom: string | null
-  validUntil: string | null
   locationNotes: string | null
   isVerified: boolean
   googleMapsUrl: string | null
@@ -331,8 +370,6 @@ function toPublicHotelDto(row: PublicHotelRow): PublicHotelDto {
       ? row.availableMealPlans
       : ["room_only", "breakfast", "half_board", "full_board"],
     mealsAvailable: row.offersDining,
-    validFrom: row.validFrom,
-    validUntil: row.validUntil,
     locationNotes: sanitizePublicLocationNotes(row.locationNotes),
     isVerified: Boolean(row.isVerified),
     googleMapsUrl:
@@ -399,35 +436,6 @@ export interface PublicGroupDepartureDto {
   segments?: FlightSegmentsJson | null
   seatsPlus?: boolean
   updatedAt: Date
-}
-
-interface PublicGroupDepartureRow {
-  id: string
-  packageId: string
-  batchCode: string
-  departureCityId: string
-  departureDate: string
-  returnDate: string
-  totalSeats: number
-  bookedSeats: number
-  status: "open" | "filling_fast" | "sold_out" | "closed"
-  quintPriceOverridePkr: number | null
-  quadPriceOverridePkr: number | null
-  triplePriceOverridePkr: number | null
-  doublePriceOverridePkr: number | null
-  sharingPriceOverridePkr: number | null
-  outboundFlightNumber: string | null
-  returnFlightNumber: string | null
-  flightScheduleSummary: string | null
-  routingNote: string | null
-  baggageAllowance: string | null
-  arrivalAirportCode?: string | null
-  isDirect?: boolean | null
-  stopsCount?: number | null
-  viaAirportCode?: string | null
-  segmentsJson?: FlightSegmentsJson | null
-  seatsPlus?: boolean | null
-  updatedAt: Date | string
 }
 
 export interface PublicMultiHotelOptionDto {
@@ -499,58 +507,108 @@ export interface PublicGroupPackageDto {
   departures: PublicGroupDepartureDto[]
 }
 
-interface PublicGroupPackageRow {
+interface PublicV2FlightGroupRow {
   id: string
-  slug: string
-  title: string
-  tier: "vip_5star" | "gold" | "silver" | "bronze" | "economy"
+  batchCode: string
   packageMode: "with_flight" | "land_only"
-  durationDays: number
-  makkahNights: number
-  madinahNights: number
+  departureCityId: string | null
   airlineId: string | null
-  supplierId?: string | null
-  makkahHotelId: string | null
-  madinahHotelId: string | null
-  includesVisa: boolean
-  includesTransport: boolean
-  includesZiyarat: boolean
-  quadPricePkr: number
-  triplePricePkr: number
-  doublePricePkr: number
-  sharingPricePkr: number
-  quintPricePkr: number
-  childWithoutBedPricePkr: number
-  infantPricePkr: number
-  makkahHotelNameSnapshot: string | null
-  makkahDistanceMeters: number | null
-  makkahStars: number | null
-  makkahIsShuttle: boolean
-  makkahOrSimilar?: boolean | null
-  madinahHotelNameSnapshot: string | null
-  madinahDistanceMeters: number | null
-  madinahStars: number | null
-  madinahIsShuttle: boolean
-  madinahOrSimilar?: boolean | null
-  stayLegsJson?: unknown
-  hotelMealPlan?: "room_only" | "breakfast" | "half_board" | "full_board" | null
-  inFlightMealIncluded?: boolean | null
-  roomOccupancyRulesJson?: unknown
-  giftedInclusions: string[]
-  multiHotelOptions?: unknown
-  highlights: string[]
-  isFeatured: boolean
-  isActive: boolean
-  sortOrder: number
+  departureDate: string | null
+  returnDate: string | null
+  durationDays: number | null
+  totalSeats: number
+  bookedSeats: number
+  localUnconfirmedHolds: number
+  status: "open" | "filling_fast" | "sold_out" | "closed"
+  visibilityMode: "live" | "backup_standby"
+  outboundFlightNo: string | null
+  outboundDepTime: string | null
+  outboundArrTime: string | null
+  returnFlightNo: string | null
+  returnDepTime: string | null
+  returnArrTime: string | null
+  baggageLabel: string | null
+  inFlightMealIncluded: boolean | null
+  arrivalAirportCode: string | null
+  isDirect: boolean
+  stopsCount: number
+  viaAirportCode: string | null
+  segmentsJson: FlightSegmentsJson | null
+  seatsPlus: boolean
   updatedAt: Date | string
 }
 
+interface PublicV2OptionRow {
+  id: string
+  flightGroupId: string
+  slug: string
+  optionCode: string
+  title: string
+  tier: string
+  supplierId: string
+  totalMakkahNights: number
+  totalMadinahNights: number
+  hotelMealPlan: "room_only" | "breakfast" | "half_board" | "full_board"
+  includesVisa: boolean
+  includesTransport: boolean
+  includesZiyarat: boolean
+  giftedInclusions: string[]
+  roomOccupancyRulesJson: unknown
+  isLeadOption: boolean
+  isFeatured: boolean
+  isPublished: boolean
+  visibilityMode: "live" | "backup_standby"
+  sharingPkr: number | null
+  quintPkr: number | null
+  quadPkr: number | null
+  triplePkr: number | null
+  doublePkr: number | null
+  cwbPkr: number | null
+  infantPkr: number | null
+  leadPricePkr: number | null
+  updatedAt: Date | string
+}
+
+interface PublicV2StayLegRow {
+  packageOptionId: string
+  legOrder: number
+  city: "makkah" | "madinah"
+  hotelId: string | null
+  hotelNameSnapshot: string
+  starsSnapshot: number | null
+  distanceMetersSnapshot: number | null
+  isShuttle: boolean
+  propertyGuarantee: "exact" | "or_similar_pool"
+  nights: number
+}
+
 interface RawGroupPackagesBundle {
-  pkgRows: PublicGroupPackageRow[]
-  depRows: PublicGroupDepartureRow[]
+  optionRows: PublicV2OptionRow[]
+  fgRows: PublicV2FlightGroupRow[]
+  stayLegRows: PublicV2StayLegRow[]
   airlineRows: PublicAirlineDto[]
   cityRows: PublicDepartureCityRow[]
   hotelRows: PublicHotelRow[]
+}
+
+const STAY_LEG_QUERY_CHUNK_SIZE = 400
+
+async function fetchStayLegsChunked(
+  optionIds: readonly string[]
+): Promise<PublicV2StayLegRow[]> {
+  if (optionIds.length === 0) return []
+  const uniqueIds = Array.from(new Set(optionIds))
+  const results: PublicV2StayLegRow[] = []
+  for (let i = 0; i < uniqueIds.length; i += STAY_LEG_QUERY_CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + STAY_LEG_QUERY_CHUNK_SIZE)
+    const rows = await db
+      .select(PUBLIC_UMRAH_STAY_LEG_SELECT)
+      .from(schema.umrahPackageStayLegs)
+      .where(inArray(schema.umrahPackageStayLegs.packageOptionId, chunk))
+      .orderBy(asc(schema.umrahPackageStayLegs.legOrder))
+    results.push(...rows)
+  }
+  return results
 }
 
 async function getInactiveSupplierIdSet(
@@ -580,279 +638,313 @@ async function getInactiveSupplierIdSet(
   return inactive
 }
 
-async function fetchGroupPackagesRaw(
-  includeMultiHotelOptions: boolean
-): Promise<RawGroupPackagesBundle> {
+async function fetchGroupPackagesRaw(): Promise<RawGroupPackagesBundle> {
   const todayPktIso = getTodayPktIso()
-  const pkgQuery = includeMultiHotelOptions
-    ? db
-        .select(PUBLIC_GROUP_PACKAGE_FULL_SELECT)
-        .from(schema.groupPackages)
-        .where(eq(schema.groupPackages.isActive, true))
-        .orderBy(
-          desc(schema.groupPackages.isFeatured),
-          asc(schema.groupPackages.sortOrder)
-        )
-    : db
-        .select(PUBLIC_GROUP_PACKAGE_BASE_SELECT)
-        .from(schema.groupPackages)
-        .where(eq(schema.groupPackages.isActive, true))
-        .orderBy(
-          desc(schema.groupPackages.isFeatured),
-          asc(schema.groupPackages.sortOrder)
-        )
 
-  const [rawPkgRows, depRows, airlineRows, cityRows] = await Promise.all([
-    pkgQuery,
+  const [fgRows, rawOptionRows, airlineRows, cityRows] = await Promise.all([
     db
-      .select(PUBLIC_GROUP_DEPARTURE_SELECT)
-      .from(schema.groupDepartures)
+      .select(PUBLIC_UMRAH_FLIGHT_GROUP_SELECT)
+      .from(schema.umrahFlightGroups)
       .where(
         and(
-          ne(schema.groupDepartures.status, "closed"),
-          gte(schema.groupDepartures.departureDate, todayPktIso)
+          isNull(schema.umrahFlightGroups.archivedAt),
+          ne(schema.umrahFlightGroups.status, "closed"),
+          or(
+            eq(schema.umrahFlightGroups.packageMode, "land_only"),
+            gte(schema.umrahFlightGroups.departureDate, todayPktIso)
+          )
         )
       )
-      .orderBy(asc(schema.groupDepartures.departureDate)),
+      .orderBy(asc(schema.umrahFlightGroups.departureDate)),
+    db
+      .select(PUBLIC_UMRAH_OPTION_SELECT)
+      .from(schema.umrahPackageOptions)
+      .where(
+        and(
+          eq(schema.umrahPackageOptions.isPublished, true),
+          isNull(schema.umrahPackageOptions.archivedAt)
+        )
+      )
+      .orderBy(
+        desc(schema.umrahPackageOptions.isFeatured),
+        desc(schema.umrahPackageOptions.isLeadOption),
+        asc(schema.umrahPackageOptions.leadPricePkr),
+        asc(schema.umrahPackageOptions.slug)
+      ),
     db.select(PUBLIC_AIRLINE_SELECT).from(schema.airlines),
     db.select(PUBLIC_DEPARTURE_CITY_SELECT).from(schema.departureCities),
   ])
 
+  const fgIdSet = new Set(fgRows.map((fg) => fg.id))
   const inactiveSupplierIds = await getInactiveSupplierIdSet(
-    rawPkgRows.map((p) => p.supplierId)
+    rawOptionRows.map((p) => p.supplierId)
   )
-  const pkgRows =
-    inactiveSupplierIds.size > 0
-      ? rawPkgRows.filter(
-          (p) => !p.supplierId || !inactiveSupplierIds.has(p.supplierId)
-        )
-      : rawPkgRows
+  const optionRows = rawOptionRows.filter(
+    (opt) =>
+      fgIdSet.has(opt.flightGroupId) &&
+      (!opt.supplierId || !inactiveSupplierIds.has(opt.supplierId))
+  )
 
-  if (pkgRows.length === 0) {
+  if (optionRows.length === 0) {
     return {
-      pkgRows: [],
-      depRows: [],
+      optionRows: [],
+      fgRows: [],
+      stayLegRows: [],
       airlineRows: [],
       cityRows: [],
       hotelRows: [],
     }
   }
 
+  const stayLegRows = await fetchStayLegsChunked(
+    optionRows.map((opt) => opt.id)
+  )
   const hotelIds = Array.from(
     new Set(
-      pkgRows
-        .flatMap((pkg) => [pkg.makkahHotelId, pkg.madinahHotelId])
+      stayLegRows
+        .map((leg) => leg.hotelId)
         .filter((id): id is string => Boolean(id))
     )
   )
 
-  const hotelRows =
-    hotelIds.length > 0
-      ? await db
-          .select(PUBLIC_HOTEL_SELECT)
-          .from(schema.hotels)
-          .where(inArray(schema.hotels.id, hotelIds))
-      : []
+  const hotelRows: PublicHotelRow[] = []
+  for (let i = 0; i < hotelIds.length; i += STAY_LEG_QUERY_CHUNK_SIZE) {
+    const chunk = hotelIds.slice(i, i + STAY_LEG_QUERY_CHUNK_SIZE)
+    const rows = await db
+      .select(PUBLIC_HOTEL_SELECT)
+      .from(schema.hotels)
+      .where(inArray(schema.hotels.id, chunk))
+    hotelRows.push(...rows)
+  }
 
-  return { pkgRows, depRows, airlineRows, cityRows, hotelRows }
+  return { optionRows, fgRows, stayLegRows, airlineRows, cityRows, hotelRows }
 }
 
-function sanitizePublicMultiHotelOptions(
-  rawOptions: unknown
-): PublicMultiHotelOptionDto[] {
-  return parseMultiHotelOptionsJsonb(rawOptions).map((opt) => ({
-    pkgCode: opt.pkgCode,
-    label: opt.label,
-    makkahHotelName: opt.makkahHotelName,
-    makkahDistance: opt.makkahDistance,
-    ...(opt.makkahShuttle !== undefined
-      ? { makkahShuttle: opt.makkahShuttle }
-      : {}),
-    ...(opt.makkahOrSimilar !== undefined
-      ? { makkahOrSimilar: opt.makkahOrSimilar }
-      : {}),
-    ...(opt.makkahNights !== undefined
-      ? { makkahNights: opt.makkahNights }
-      : {}),
-    madinahHotelName: opt.madinahHotelName,
-    madinahDistance: opt.madinahDistance,
-    ...(opt.madinahShuttle !== undefined
-      ? { madinahShuttle: opt.madinahShuttle }
-      : {}),
-    ...(opt.madinahOrSimilar !== undefined
-      ? { madinahOrSimilar: opt.madinahOrSimilar }
-      : {}),
-    ...(opt.madinahNights !== undefined
-      ? { madinahNights: opt.madinahNights }
-      : {}),
-    ...(opt.stays && opt.stays.length > 0
-      ? { stays: sanitizePublicStayLegs(opt.stays) }
-      : {}),
-    sharingPricePkr: opt.sharingPricePkr,
-    quintPricePkr: opt.quintPricePkr ?? 0,
-    quadPricePkr: opt.quadPricePkr,
-    triplePricePkr: opt.triplePricePkr,
-    doublePricePkr: opt.doublePricePkr,
-    ...(opt.childWithoutBedPricePkr !== undefined
-      ? { childWithoutBedPricePkr: opt.childWithoutBedPricePkr }
-      : {}),
-    ...(opt.infantPricePkr !== undefined
-      ? { infantPricePkr: opt.infantPricePkr }
-      : {}),
-  }))
-}
-
-function sanitizePublicStayLegs(
-  rawStayLegs: unknown
+function projectV2StayLegs(
+  rows: readonly PublicV2StayLegRow[]
 ): PublicFlightHotelStayLegDto[] {
-  const parsed = parseStayLegsJsonb(rawStayLegs)
-  if (parsed.length === 0) return []
-  return [...parsed]
-    .sort((a, b) => a.leg - b.leg)
+  if (rows.length === 0) return []
+  return [...rows]
+    .sort((a, b) => a.legOrder - b.legOrder)
     .map((leg, idx) => ({
       leg: idx + 1,
       city: leg.city,
-      hotelName: leg.name.replace(CANONICAL_VENDOR_NAME_SCRUB_RE, "").trim(),
-      stars: leg.stars ?? null,
-      distanceMeters: leg.distanceMeters ?? null,
+      hotelName: leg.hotelNameSnapshot
+        .replace(CANONICAL_VENDOR_NAME_SCRUB_RE, "")
+        .trim(),
+      stars: leg.starsSnapshot ?? null,
+      distanceMeters: leg.distanceMetersSnapshot ?? null,
       isShuttle: leg.isShuttle === true,
-      orSimilar: leg.orSimilar === true,
+      orSimilar: leg.propertyGuarantee === "or_similar_pool",
       nights: leg.nights,
     }))
     .filter((leg) => leg.hotelName.length > 0)
 }
 
-function toPublicGroupPackageDto(
-  row: PublicGroupPackageRow & {
-    airline: PublicAirlineDto | null
-    makkahHotel: PublicHotelRow | null
-    madinahHotel: PublicHotelRow | null
-    departures: Array<
-      PublicGroupDepartureRow & {
-        departureCity: PublicDepartureCityRow | null
-      }
-    >
-  },
-  includeMultiHotelOptions = true
-): PublicGroupPackageDto {
-  const makkahHotel = row.makkahHotel ? toPublicHotelDto(row.makkahHotel) : null
-  const madinahHotel = row.madinahHotel
-    ? toPublicHotelDto(row.madinahHotel)
-    : null
-
+function buildMultiHotelOptionFromSibling(
+  sibling: PublicV2OptionRow,
+  siblingLegs: readonly PublicV2StayLegRow[]
+): PublicMultiHotelOptionDto {
+  const ordered = [...siblingLegs].sort((a, b) => a.legOrder - b.legOrder)
+  const makkahLeg = ordered.find((l) => l.city === "makkah") ?? null
+  const madinahLeg = ordered.find((l) => l.city === "madinah") ?? null
+  const projectedLegs = projectV2StayLegs(ordered)
   return {
-    id: row.id,
-    slug: row.slug,
-    title: row.title,
-    tier: row.tier,
-    packageMode: row.packageMode,
-    durationDays: row.durationDays,
-    makkahNights: row.makkahNights,
-    madinahNights: row.madinahNights,
-    includesVisa: row.includesVisa,
-    includesTransport: row.includesTransport,
-    includesZiyarat: row.includesZiyarat,
-    quadPricePkr: row.quadPricePkr,
-    triplePricePkr: row.triplePricePkr,
-    doublePricePkr: row.doublePricePkr,
-    sharingPricePkr: row.sharingPricePkr,
-    quintPricePkr: row.quintPricePkr,
-    childWithoutBedPricePkr: row.childWithoutBedPricePkr,
-    infantPricePkr: row.infantPricePkr,
-    makkahHotelNameSnapshot: row.makkahHotelNameSnapshot,
-    makkahDistanceMeters: row.makkahDistanceMeters,
-    makkahStars: row.makkahStars,
-    makkahIsShuttle: row.makkahIsShuttle,
-    makkahOrSimilar: row.makkahOrSimilar === true,
-    madinahHotelNameSnapshot: row.madinahHotelNameSnapshot,
-    madinahDistanceMeters: row.madinahDistanceMeters,
-    madinahStars: row.madinahStars,
-    madinahIsShuttle: row.madinahIsShuttle,
-    madinahOrSimilar: row.madinahOrSimilar === true,
-    stayLegsJson: sanitizePublicStayLegs(row.stayLegsJson),
-    hotelMealPlan:
-      row.hotelMealPlan === "breakfast" ||
-      row.hotelMealPlan === "half_board" ||
-      row.hotelMealPlan === "full_board"
-        ? row.hotelMealPlan
-        : "room_only",
-    inFlightMealIncluded:
-      typeof row.inFlightMealIncluded === "boolean"
-        ? row.inFlightMealIncluded
-        : null,
-    roomOccupancyRulesJson: parseRoomOccupancyRulesJsonb(
-      row.roomOccupancyRulesJson
-    ),
-    giftedInclusions: Array.isArray(row.giftedInclusions)
-      ? row.giftedInclusions
-      : [],
-    multiHotelOptions: includeMultiHotelOptions
-      ? sanitizePublicMultiHotelOptions(row.multiHotelOptions)
-      : [],
-    highlights: Array.isArray(row.highlights) ? row.highlights : [],
-    isFeatured: row.isFeatured,
-    isActive: row.isActive,
-    sortOrder: row.sortOrder,
-    updatedAt: toHydratedDate(row.updatedAt),
-    airline: row.airline
+    pkgCode: maskPublicVendorCode(sibling.optionCode),
+    label: sibling.title,
+    makkahHotelName:
+      makkahLeg?.hotelNameSnapshot
+        .replace(CANONICAL_VENDOR_NAME_SCRUB_RE, "")
+        .trim() ?? "",
+    makkahDistance: makkahLeg
+      ? formatCompactHotelDistance(
+          makkahLeg.distanceMetersSnapshot,
+          makkahLeg.isShuttle
+        )
+      : "",
+    ...(makkahLeg ? { makkahShuttle: makkahLeg.isShuttle } : {}),
+    ...(makkahLeg
+      ? { makkahOrSimilar: makkahLeg.propertyGuarantee === "or_similar_pool" }
+      : {}),
+    makkahNights: sibling.totalMakkahNights,
+    madinahHotelName:
+      madinahLeg?.hotelNameSnapshot
+        .replace(CANONICAL_VENDOR_NAME_SCRUB_RE, "")
+        .trim() ?? "",
+    madinahDistance: madinahLeg
+      ? formatCompactHotelDistance(
+          madinahLeg.distanceMetersSnapshot,
+          madinahLeg.isShuttle
+        )
+      : "",
+    ...(madinahLeg ? { madinahShuttle: madinahLeg.isShuttle } : {}),
+    ...(madinahLeg
       ? {
-          id: row.airline.id,
-          name: row.airline.name,
-          iataCode: row.airline.iataCode,
-          logoUrl: row.airline.logoUrl,
-          isDirectAvailable: row.airline.isDirectAvailable,
-          isConnectingAvailable: row.airline.isConnectingAvailable,
+          madinahOrSimilar:
+            madinahLeg.propertyGuarantee === "or_similar_pool",
+        }
+      : {}),
+    madinahNights: sibling.totalMadinahNights,
+    ...(projectedLegs.length > 0 ? { stays: projectedLegs } : {}),
+    sharingPricePkr: toSafeNonNegInt(sibling.sharingPkr),
+    quintPricePkr: toSafeNonNegInt(sibling.quintPkr),
+    quadPricePkr: toSafeNonNegInt(sibling.quadPkr),
+    triplePricePkr: toSafeNonNegInt(sibling.triplePkr),
+    doublePricePkr: toSafeNonNegInt(sibling.doublePkr),
+    childWithoutBedPricePkr: toSafeNonNegInt(sibling.cwbPkr),
+    infantPricePkr: toSafeNonNegInt(sibling.infantPkr),
+  }
+}
+
+function projectFlightGroupDepartureDto(
+  optionId: string,
+  fg: PublicV2FlightGroupRow,
+  city: PublicDepartureCityRow | null
+): PublicGroupDepartureDto | null {
+  if (!fg.departureDate) {
+    return null
+  }
+  const seatsRemaining =
+    fg.status === "sold_out" || fg.status === "closed"
+      ? 0
+      : Math.max(0, fg.totalSeats - fg.bookedSeats - fg.localUnconfirmedHolds)
+  return {
+    id: fg.id,
+    packageId: optionId,
+    batchCode: maskPublicVendorCode(fg.batchCode),
+    departureCityId: fg.departureCityId ?? "",
+    departureCity: city
+      ? {
+          id: city.id,
+          cityName: city.cityName,
+          name: city.cityName,
+          airportCode: city.airportCode,
+          airportName: city.airportName,
         }
       : null,
-    makkahHotel,
-    madinahHotel,
-    departures: row.departures.map((dep) => ({
-      id: dep.id,
-      packageId: dep.packageId,
-      batchCode: maskPublicVendorCode(dep.batchCode),
-      departureCityId: dep.departureCityId,
-      departureCity: dep.departureCity
-        ? {
-            id: dep.departureCity.id,
-            cityName: dep.departureCity.cityName,
-            name: dep.departureCity.cityName,
-            airportCode: dep.departureCity.airportCode,
-            airportName: dep.departureCity.airportName,
-          }
+    departureDate: fg.departureDate,
+    returnDate: fg.returnDate ?? fg.departureDate,
+    totalSeats: fg.totalSeats,
+    bookedSeats: fg.bookedSeats,
+    seatsRemaining,
+    status: fg.status,
+    quintPriceOverridePkr: null,
+    quadPriceOverridePkr: null,
+    triplePriceOverridePkr: null,
+    doublePriceOverridePkr: null,
+    sharingPriceOverridePkr: null,
+    outboundFlightNumber: fg.outboundFlightNo,
+    returnFlightNumber: fg.returnFlightNo,
+    flightScheduleSummary: formatFlightScheduleSummary(fg),
+    routingNote:
+      fg.packageMode === "land_only" ? "Land-Only Ground" : null,
+    baggageAllowance: fg.baggageLabel,
+    arrivalAirportCode: fg.arrivalAirportCode?.trim().toUpperCase() || "JED",
+    isDirect:
+      typeof fg.isDirect === "boolean" ? fg.isDirect : (fg.stopsCount ?? 0) === 0,
+    stopsCount:
+      typeof fg.stopsCount === "number" && fg.stopsCount > 0
+        ? Math.floor(fg.stopsCount)
+        : 0,
+    viaAirportCode: fg.viaAirportCode?.trim().toUpperCase() || null,
+    segments: parseFlightSegmentsJsonb(fg.segmentsJson),
+    seatsPlus: fg.seatsPlus === true,
+    updatedAt: toHydratedDate(fg.updatedAt),
+  }
+}
+
+function toPublicGroupPackageDto(
+  opt: PublicV2OptionRow,
+  fg: PublicV2FlightGroupRow,
+  stayLegs: readonly PublicV2StayLegRow[],
+  airline: PublicAirlineDto | null,
+  city: PublicDepartureCityRow | null,
+  hotelMap: ReadonlyMap<string, PublicHotelRow>,
+  multiHotelOptions: PublicMultiHotelOptionDto[]
+): PublicGroupPackageDto {
+  const orderedLegs = [...stayLegs].sort((a, b) => a.legOrder - b.legOrder)
+  const makkahLeg = orderedLegs.find((l) => l.city === "makkah") ?? null
+  const madinahLeg = orderedLegs.find((l) => l.city === "madinah") ?? null
+  const makkahHotelRow = makkahLeg?.hotelId
+    ? (hotelMap.get(makkahLeg.hotelId) ?? null)
+    : null
+  const madinahHotelRow = madinahLeg?.hotelId
+    ? (hotelMap.get(madinahLeg.hotelId) ?? null)
+    : null
+  const projectedDeparture = projectFlightGroupDepartureDto(opt.id, fg, city)
+  const totalNights = opt.totalMakkahNights + opt.totalMadinahNights
+  const durationDays =
+    fg.durationDays && fg.durationDays > 0
+      ? fg.durationDays
+      : Math.max(1, totalNights > 0 ? totalNights + 1 : 1)
+  const optUpdated = toHydratedDate(opt.updatedAt)
+  const fgUpdated = toHydratedDate(fg.updatedAt)
+
+  return {
+    id: opt.id,
+    slug: opt.slug,
+    title: opt.title,
+    tier: mapUmrahOptionTierToPublicTier(opt.tier),
+    packageMode: fg.packageMode,
+    durationDays,
+    makkahNights: opt.totalMakkahNights,
+    madinahNights: opt.totalMadinahNights,
+    includesVisa: opt.includesVisa,
+    includesTransport: opt.includesTransport,
+    includesZiyarat: opt.includesZiyarat,
+    quadPricePkr: toSafeNonNegInt(opt.quadPkr),
+    triplePricePkr: toSafeNonNegInt(opt.triplePkr),
+    doublePricePkr: toSafeNonNegInt(opt.doublePkr),
+    sharingPricePkr: toSafeNonNegInt(opt.sharingPkr),
+    quintPricePkr: toSafeNonNegInt(opt.quintPkr),
+    childWithoutBedPricePkr: toSafeNonNegInt(opt.cwbPkr),
+    infantPricePkr: toSafeNonNegInt(opt.infantPkr),
+    makkahHotelNameSnapshot: makkahLeg?.hotelNameSnapshot ?? null,
+    makkahDistanceMeters: makkahLeg?.distanceMetersSnapshot ?? null,
+    makkahStars: makkahLeg?.starsSnapshot ?? null,
+    makkahIsShuttle: makkahLeg?.isShuttle ?? false,
+    makkahOrSimilar: makkahLeg?.propertyGuarantee === "or_similar_pool",
+    madinahHotelNameSnapshot: madinahLeg?.hotelNameSnapshot ?? null,
+    madinahDistanceMeters: madinahLeg?.distanceMetersSnapshot ?? null,
+    madinahStars: madinahLeg?.starsSnapshot ?? null,
+    madinahIsShuttle: madinahLeg?.isShuttle ?? false,
+    madinahOrSimilar: madinahLeg?.propertyGuarantee === "or_similar_pool",
+    stayLegsJson: projectV2StayLegs(orderedLegs),
+    hotelMealPlan:
+      opt.hotelMealPlan === "breakfast" ||
+      opt.hotelMealPlan === "half_board" ||
+      opt.hotelMealPlan === "full_board"
+        ? opt.hotelMealPlan
+        : "room_only",
+    inFlightMealIncluded:
+      typeof fg.inFlightMealIncluded === "boolean"
+        ? fg.inFlightMealIncluded
         : null,
-      departureDate: dep.departureDate,
-      returnDate: dep.returnDate,
-      totalSeats: dep.totalSeats,
-      bookedSeats: dep.bookedSeats,
-      seatsRemaining:
-        dep.status === "sold_out" || dep.status === "closed"
-          ? 0
-          : Math.max(0, dep.totalSeats - dep.bookedSeats),
-      status: dep.status,
-      quintPriceOverridePkr: dep.quintPriceOverridePkr,
-      quadPriceOverridePkr: dep.quadPriceOverridePkr,
-      triplePriceOverridePkr: dep.triplePriceOverridePkr,
-      doublePriceOverridePkr: dep.doublePriceOverridePkr,
-      sharingPriceOverridePkr: dep.sharingPriceOverridePkr,
-      outboundFlightNumber: dep.outboundFlightNumber,
-      returnFlightNumber: dep.returnFlightNumber,
-      flightScheduleSummary: dep.flightScheduleSummary,
-      routingNote: dep.routingNote,
-      baggageAllowance: dep.baggageAllowance,
-      arrivalAirportCode: dep.arrivalAirportCode?.trim().toUpperCase() || "JED",
-      isDirect:
-        typeof dep.isDirect === "boolean"
-          ? dep.isDirect
-          : (dep.stopsCount ?? 0) === 0,
-      stopsCount:
-        typeof dep.stopsCount === "number" && dep.stopsCount > 0
-          ? Math.floor(dep.stopsCount)
-          : 0,
-      viaAirportCode: dep.viaAirportCode?.trim().toUpperCase() || null,
-      segments: parseFlightSegmentsJsonb(dep.segmentsJson),
-      seatsPlus: dep.seatsPlus === true,
-      updatedAt: toHydratedDate(dep.updatedAt),
-    })),
+    roomOccupancyRulesJson: parseRoomOccupancyRulesJsonb(
+      opt.roomOccupancyRulesJson
+    ),
+    giftedInclusions: Array.isArray(opt.giftedInclusions)
+      ? opt.giftedInclusions
+      : [],
+    multiHotelOptions,
+    highlights: [],
+    isFeatured: opt.isFeatured,
+    isActive: opt.isPublished,
+    sortOrder: opt.isLeadOption ? 0 : 1,
+    updatedAt: optUpdated.getTime() >= fgUpdated.getTime() ? optUpdated : fgUpdated,
+    airline: airline
+      ? {
+          id: airline.id,
+          name: airline.name,
+          iataCode: airline.iataCode,
+          logoUrl: airline.logoUrl,
+          isDirectAvailable: airline.isDirectAvailable,
+          isConnectingAvailable: airline.isConnectingAvailable,
+        }
+      : null,
+    makkahHotel: makkahHotelRow ? toPublicHotelDto(makkahHotelRow) : null,
+    madinahHotel: madinahHotelRow ? toPublicHotelDto(madinahHotelRow) : null,
+    departures: projectedDeparture ? [projectedDeparture] : [],
   }
 }
 
@@ -860,58 +952,71 @@ function assemblePublicGroupPackages(
   raw: RawGroupPackagesBundle,
   includeMultiHotelOptions: boolean
 ): PublicGroupPackageDto[] {
-  if (raw.pkgRows.length === 0) {
+  if (raw.optionRows.length === 0) {
     return []
   }
 
+  const fgMap = new Map(raw.fgRows.map((fg) => [fg.id, fg]))
   const airlineMap = new Map(raw.airlineRows.map((a) => [a.id, a]))
   const cityMap = new Map(raw.cityRows.map((c) => [c.id, c]))
   const hotelMap = new Map(raw.hotelRows.map((h) => [h.id, h]))
 
-  const depsByPackage = new Map<
-    string,
-    Array<
-      PublicGroupDepartureRow & {
-        departureCity: PublicDepartureCityRow | null
-      }
-    >
-  >()
-
-  for (const dep of raw.depRows) {
-    const list = depsByPackage.get(dep.packageId) ?? []
-    list.push({
-      ...dep,
-      departureCity: cityMap.get(dep.departureCityId) ?? null,
-    })
-    depsByPackage.set(dep.packageId, list)
+  const legsByOptId = new Map<string, PublicV2StayLegRow[]>()
+  for (const leg of raw.stayLegRows) {
+    const list = legsByOptId.get(leg.packageOptionId) ?? []
+    list.push(leg)
+    legsByOptId.set(leg.packageOptionId, list)
   }
 
-  return raw.pkgRows.map((row) =>
-    toPublicGroupPackageDto(
-      {
-        ...row,
-        airline: row.airlineId ? (airlineMap.get(row.airlineId) ?? null) : null,
-        makkahHotel: row.makkahHotelId
-          ? (hotelMap.get(row.makkahHotelId) ?? null)
-          : null,
-        madinahHotel: row.madinahHotelId
-          ? (hotelMap.get(row.madinahHotelId) ?? null)
-          : null,
-        departures: depsByPackage.get(row.id) ?? [],
-      },
-      includeMultiHotelOptions
+  const optionsByFgId = new Map<string, PublicV2OptionRow[]>()
+  if (includeMultiHotelOptions) {
+    for (const opt of raw.optionRows) {
+      const list = optionsByFgId.get(opt.flightGroupId) ?? []
+      list.push(opt)
+      optionsByFgId.set(opt.flightGroupId, list)
+    }
+  }
+
+  const result: PublicGroupPackageDto[] = []
+  for (const opt of raw.optionRows) {
+    const fg = fgMap.get(opt.flightGroupId)
+    if (!fg) continue
+    const multiHotelOptions = includeMultiHotelOptions
+      ? (optionsByFgId.get(opt.flightGroupId) ?? [])
+          .filter((sib) => sib.id !== opt.id)
+          .slice(0, 200)
+          .map((sib) =>
+            buildMultiHotelOptionFromSibling(
+              sib,
+              legsByOptId.get(sib.id) ?? []
+            )
+          )
+      : []
+
+    result.push(
+      toPublicGroupPackageDto(
+        opt,
+        fg,
+        legsByOptId.get(opt.id) ?? [],
+        fg.airlineId ? (airlineMap.get(fg.airlineId) ?? null) : null,
+        fg.departureCityId ? (cityMap.get(fg.departureCityId) ?? null) : null,
+        hotelMap,
+        multiHotelOptions
+      )
     )
-  )
+  }
+
+  return result
 }
 
 /**
  * 1. Request-deduped loader for all active Umrah group packages (`with_flight` & `land_only`, wholesale net & SAR stripped).
- * Uses slim SQL projections + Map stitching so 350+ active packages hydrate cleanly without lateral joins.
+ * Reads exclusively from normalized V2 `umrah_flight_groups`, `umrah_package_options`, and `umrah_package_stay_legs`.
  */
 export const getPublicGroupPackages = cache(
   async (): Promise<PublicGroupPackageDto[]> => {
     try {
-      const raw = await fetchGroupPackagesRaw(true)
+      const raw = await fetchGroupPackagesRaw()
       return assemblePublicGroupPackages(raw, true)
     } catch {
       return []
@@ -920,8 +1025,8 @@ export const getPublicGroupPackages = cache(
 )
 
 const loadPublicGroupPackagesSummaryCached = createPublicCachedLoader(
-  async (): Promise<RawGroupPackagesBundle> => fetchGroupPackagesRaw(false),
-  ["public-group-packages-summary-v1"],
+  async (): Promise<RawGroupPackagesBundle> => fetchGroupPackagesRaw(),
+  ["public-group-packages-summary-v2"],
   {
     revalidate: 1800,
     tags: [PUBLIC_CACHE_TAGS.packages],
@@ -930,7 +1035,7 @@ const loadPublicGroupPackagesSummaryCached = createPublicCachedLoader(
 
 /**
  * Cross-request cached summary loader for all active Umrah packages (`multiHotelOptions: []`),
- * keeping Next.js Data Cache entries well below 2 MB even with 400+ packages.
+ * keeping Next.js Data Cache entries well below 2 MB.
  */
 export const getPublicGroupPackagesSummary = cache(
   async (): Promise<PublicGroupPackageDto[]> => {
@@ -939,7 +1044,7 @@ export const getPublicGroupPackagesSummary = cache(
       return assemblePublicGroupPackages(raw, false)
     } catch {
       try {
-        const raw = await fetchGroupPackagesRaw(false)
+        const raw = await fetchGroupPackagesRaw()
         return assemblePublicGroupPackages(raw, false)
       } catch {
         return []
@@ -952,14 +1057,29 @@ const loadPublicGroupPackageSlugsCached = createPublicCachedLoader(
   async (safeLimit: number): Promise<Array<{ slug: string }>> => {
     const rows = await db
       .select({
-        slug: schema.groupPackages.slug,
-        supplierId: schema.groupPackages.supplierId,
+        slug: schema.umrahPackageOptions.slug,
+        supplierId: schema.umrahPackageOptions.supplierId,
       })
-      .from(schema.groupPackages)
-      .where(eq(schema.groupPackages.isActive, true))
+      .from(schema.umrahPackageOptions)
+      .innerJoin(
+        schema.umrahFlightGroups,
+        eq(
+          schema.umrahPackageOptions.flightGroupId,
+          schema.umrahFlightGroups.id
+        )
+      )
+      .where(
+        and(
+          eq(schema.umrahPackageOptions.isPublished, true),
+          isNull(schema.umrahPackageOptions.archivedAt),
+          isNull(schema.umrahFlightGroups.archivedAt)
+        )
+      )
       .orderBy(
-        desc(schema.groupPackages.isFeatured),
-        asc(schema.groupPackages.sortOrder)
+        desc(schema.umrahPackageOptions.isFeatured),
+        desc(schema.umrahPackageOptions.isLeadOption),
+        asc(schema.umrahPackageOptions.leadPricePkr),
+        asc(schema.umrahPackageOptions.slug)
       )
       .limit(safeLimit)
     const inactiveSupplierIds = await getInactiveSupplierIdSet(
@@ -973,7 +1093,7 @@ const loadPublicGroupPackageSlugsCached = createPublicCachedLoader(
       )
       .map((r) => ({ slug: r.slug }))
   },
-  ["public-group-package-slugs-v1"],
+  ["public-group-package-slugs-v2"],
   {
     revalidate: 3600,
     tags: [PUBLIC_CACHE_TAGS.packages],
@@ -994,106 +1114,142 @@ export const getPublicGroupPackageSlugs = cache(
   }
 )
 
-async function fetchPublicGroupPackageBySlugRaw(cleanSlug: string): Promise<
-  | (PublicGroupPackageRow & {
-      airline: PublicAirlineDto | null
-      makkahHotel: PublicHotelRow | null
-      madinahHotel: PublicHotelRow | null
-      departures: Array<
-        PublicGroupDepartureRow & {
-          departureCity: PublicDepartureCityRow | null
-        }
-      >
-    })
-  | null
-> {
+async function fetchPublicGroupPackageBySlugRaw(cleanSlug: string): Promise<{
+  opt: PublicV2OptionRow
+  fg: PublicV2FlightGroupRow
+  stayLegRows: PublicV2StayLegRow[]
+  siblingOptions: PublicV2OptionRow[]
+  siblingStayLegRows: PublicV2StayLegRow[]
+  airline: PublicAirlineDto | null
+  city: PublicDepartureCityRow | null
+  hotelRows: PublicHotelRow[]
+} | null> {
   const todayPktIso = getTodayPktIso()
-  const [pkgRow] = await db
-    .select(PUBLIC_GROUP_PACKAGE_FULL_SELECT)
-    .from(schema.groupPackages)
+  const [optRow] = await db
+    .select(PUBLIC_UMRAH_OPTION_SELECT)
+    .from(schema.umrahPackageOptions)
     .where(
       and(
-        eq(schema.groupPackages.slug, cleanSlug),
-        eq(schema.groupPackages.isActive, true)
+        eq(schema.umrahPackageOptions.slug, cleanSlug),
+        eq(schema.umrahPackageOptions.isPublished, true),
+        isNull(schema.umrahPackageOptions.archivedAt)
       )
     )
     .limit(1)
 
-  if (!pkgRow) {
+  if (!optRow) {
     return null
   }
 
-  if (pkgRow.supplierId) {
+  if (optRow.supplierId) {
     const inactiveSupplierIds = await getInactiveSupplierIdSet([
-      pkgRow.supplierId,
+      optRow.supplierId,
     ])
-    if (inactiveSupplierIds.has(pkgRow.supplierId)) {
+    if (inactiveSupplierIds.has(optRow.supplierId)) {
       return null
     }
   }
 
-  const hotelIds = [pkgRow.makkahHotelId, pkgRow.madinahHotelId].filter(
-    (id): id is string => Boolean(id)
-  )
-
-  const [depRows, airlineRows, hotelRows] = await Promise.all([
+  const [fgRows, siblingOptions] = await Promise.all([
     db
-      .select(PUBLIC_GROUP_DEPARTURE_SELECT)
-      .from(schema.groupDepartures)
+      .select(PUBLIC_UMRAH_FLIGHT_GROUP_SELECT)
+      .from(schema.umrahFlightGroups)
       .where(
         and(
-          eq(schema.groupDepartures.packageId, pkgRow.id),
-          ne(schema.groupDepartures.status, "closed"),
-          gte(schema.groupDepartures.departureDate, todayPktIso)
+          eq(schema.umrahFlightGroups.id, optRow.flightGroupId),
+          isNull(schema.umrahFlightGroups.archivedAt)
         )
       )
-      .orderBy(asc(schema.groupDepartures.departureDate)),
-    pkgRow.airlineId
+      .limit(1),
+    db
+      .select(PUBLIC_UMRAH_OPTION_SELECT)
+      .from(schema.umrahPackageOptions)
+      .where(
+        and(
+          eq(schema.umrahPackageOptions.flightGroupId, optRow.flightGroupId),
+          eq(schema.umrahPackageOptions.isPublished, true),
+          isNull(schema.umrahPackageOptions.archivedAt),
+          ne(schema.umrahPackageOptions.id, optRow.id)
+        )
+      )
+      .orderBy(
+        desc(schema.umrahPackageOptions.isLeadOption),
+        asc(schema.umrahPackageOptions.leadPricePkr),
+        asc(schema.umrahPackageOptions.slug)
+      )
+      .limit(200),
+  ])
+
+  const fg = fgRows[0]
+  if (!fg) {
+    return null
+  }
+
+  const allOptIds = [optRow.id, ...siblingOptions.map((s) => s.id)]
+  const [allStayLegs, airlineRows, cityRows] = await Promise.all([
+    fetchStayLegsChunked(allOptIds),
+    fg.airlineId
       ? db
           .select(PUBLIC_AIRLINE_SELECT)
           .from(schema.airlines)
-          .where(eq(schema.airlines.id, pkgRow.airlineId))
+          .where(eq(schema.airlines.id, fg.airlineId))
           .limit(1)
       : Promise.resolve([]),
-    hotelIds.length > 0
+    fg.departureCityId
       ? db
-          .select(PUBLIC_HOTEL_SELECT)
-          .from(schema.hotels)
-          .where(inArray(schema.hotels.id, hotelIds))
+          .select(PUBLIC_DEPARTURE_CITY_SELECT)
+          .from(schema.departureCities)
+          .where(eq(schema.departureCities.id, fg.departureCityId))
+          .limit(1)
       : Promise.resolve([]),
   ])
 
-  const cityIds = Array.from(new Set(depRows.map((d) => d.departureCityId)))
-  const cityRows =
-    cityIds.length > 0
+  const stayLegRows = allStayLegs.filter(
+    (leg) => leg.packageOptionId === optRow.id
+  )
+  const siblingStayLegRows = allStayLegs.filter(
+    (leg) => leg.packageOptionId !== optRow.id
+  )
+  const hotelIds = Array.from(
+    new Set(
+      stayLegRows
+        .map((leg) => leg.hotelId)
+        .filter((id): id is string => Boolean(id))
+    )
+  )
+  const hotelRows =
+    hotelIds.length > 0
       ? await db
-          .select(PUBLIC_DEPARTURE_CITY_SELECT)
-          .from(schema.departureCities)
-          .where(inArray(schema.departureCities.id, cityIds))
+          .select(PUBLIC_HOTEL_SELECT)
+          .from(schema.hotels)
+          .where(inArray(schema.hotels.id, hotelIds))
       : []
 
-  const cityMap = new Map(cityRows.map((c) => [c.id, c]))
-  const hotelMap = new Map(hotelRows.map((h) => [h.id, h]))
+  const fgIsExpiredOrClosed =
+    fg.status === "closed" ||
+    (fg.packageMode !== "land_only" &&
+      fg.departureDate !== null &&
+      fg.departureDate < todayPktIso)
+
+  if (fgIsExpiredOrClosed) {
+    return null
+  }
 
   return {
-    ...pkgRow,
+    opt: optRow,
+    fg,
+    stayLegRows,
+    siblingOptions,
+    siblingStayLegRows,
     airline: airlineRows[0] ?? null,
-    makkahHotel: pkgRow.makkahHotelId
-      ? (hotelMap.get(pkgRow.makkahHotelId) ?? null)
-      : null,
-    madinahHotel: pkgRow.madinahHotelId
-      ? (hotelMap.get(pkgRow.madinahHotelId) ?? null)
-      : null,
-    departures: depRows.map((dep) => ({
-      ...dep,
-      departureCity: cityMap.get(dep.departureCityId) ?? null,
-    })),
+    city: cityRows[0] ?? null,
+    hotelRows,
   }
 }
 
 const loadPublicGroupPackageBySlugCached = createPublicCachedLoader(
   fetchPublicGroupPackageBySlugRaw,
-  ["public-group-package-by-slug-v1"],
+  ["public-group-package-by-slug-v2"],
   {
     revalidate: 1800,
     tags: [PUBLIC_CACHE_TAGS.packages],
@@ -1102,15 +1258,37 @@ const loadPublicGroupPackageBySlugCached = createPublicCachedLoader(
 
 /**
  * 2. Cached loader for a single active Umrah group package by URL `slug` (wholesale net & SAR stripped).
- * Includes upcoming non-cancelled departures ordered chronologically.
+ * Includes upcoming non-closed flight group departure and sibling hotel options.
  */
 export const getPublicGroupPackageBySlug = cache(
   async (slug: string): Promise<PublicGroupPackageDto | null> => {
     const cleanSlug = (slug || "").trim().toLowerCase()
     if (!cleanSlug) return null
     try {
-      const row = await loadPublicGroupPackageBySlugCached(cleanSlug)
-      return row ? toPublicGroupPackageDto(row, true) : null
+      const raw = await loadPublicGroupPackageBySlugCached(cleanSlug)
+      if (!raw) return null
+      const hotelMap = new Map(raw.hotelRows.map((h) => [h.id, h]))
+      const sibLegsByOptId = new Map<string, PublicV2StayLegRow[]>()
+      for (const leg of raw.siblingStayLegRows) {
+        const list = sibLegsByOptId.get(leg.packageOptionId) ?? []
+        list.push(leg)
+        sibLegsByOptId.set(leg.packageOptionId, list)
+      }
+      const multiHotelOptions = raw.siblingOptions.map((sib) =>
+        buildMultiHotelOptionFromSibling(
+          sib,
+          sibLegsByOptId.get(sib.id) ?? []
+        )
+      )
+      return toPublicGroupPackageDto(
+        raw.opt,
+        raw.fg,
+        raw.stayLegRows,
+        raw.airline,
+        raw.city,
+        hotelMap,
+        multiHotelOptions
+      )
     } catch {
       return null
     }
@@ -1237,20 +1415,18 @@ export interface PublicVisaRateDto {
 
 const loadPublicVisaRatesCached = createPublicCachedLoader(
   async (): Promise<PublicVisaRateDto[]> => {
-    return await db
-      .select({
-        id: schema.visaRates.id,
-        tier: schema.visaRates.tier,
-        label: schema.visaRates.label,
-        maxDays: schema.visaRates.maxDays,
-        pricePkr: schema.visaRates.pricePkr,
-        notes: schema.visaRates.notes,
-        updatedAt: schema.visaRates.updatedAt,
-      })
-      .from(schema.visaRates)
-      .orderBy(asc(schema.visaRates.maxDays))
+    const rows = await loadSynthesizedVisaRates(db)
+    return rows.map((row) => ({
+      id: row.id,
+      tier: row.tier,
+      label: row.label,
+      maxDays: row.maxDays,
+      pricePkr: row.pricePkr,
+      notes: row.notes,
+      updatedAt: row.updatedAt,
+    }))
   },
-  ["public-visa-rates-v1"],
+  ["public-visa-rates-v2"],
   {
     revalidate: 3600,
     tags: [PUBLIC_CACHE_TAGS.cms],
@@ -1276,18 +1452,13 @@ export const getPublicVisaRates = cache(
 
 const loadAllPublicHotelsCached = createPublicCachedLoader(
   async (): Promise<PublicHotelDto[]> => {
-    const todayPktIso = getTodayPktIso()
     const rows = await db
       .select(PUBLIC_HOTEL_SELECT)
       .from(schema.hotels)
       .where(
         and(
           eq(schema.hotels.isActive, true),
-          eq(schema.hotels.isVerified, true),
-          or(
-            isNull(schema.hotels.validUntil),
-            gte(schema.hotels.validUntil, todayPktIso)
-          )
+          eq(schema.hotels.isVerified, true)
         )
       )
       .orderBy(
@@ -1296,11 +1467,9 @@ const loadAllPublicHotelsCached = createPublicCachedLoader(
         sql`${schema.hotels.distanceMeters} ASC NULLS LAST`,
         asc(schema.hotels.sortOrder)
       )
-    return rows
-      .filter((row) => !row.validUntil || row.validUntil >= todayPktIso)
-      .map(toPublicHotelDto)
+    return rows.map(toPublicHotelDto)
   },
-  ["public-hotels-catalog-v2"],
+  ["public-hotels-catalog-v3"],
   {
     revalidate: 3600,
     tags: [PUBLIC_CACHE_TAGS.hotels],
@@ -1308,12 +1477,11 @@ const loadAllPublicHotelsCached = createPublicCachedLoader(
 )
 
 /**
- * 6. Cached loader for Makkah & Madinah hotels (ALL wholesale `*PriceSar*` columns stripped & expired/unverified contracts excluded).
+ * 6. Cached loader for Makkah & Madinah hotels (ALL wholesale `*PriceSar*` columns stripped & unverified properties excluded).
  */
 export const getPublicHotelsCatalog = cache(
   async (city?: "makkah" | "madinah"): Promise<PublicHotelDto[]> => {
     try {
-      const todayPktIso = getTodayPktIso()
       const rows = await loadAllPublicHotelsCached()
       const seenByCityAndSlug = new Set<string>()
       const deduplicated: PublicHotelDto[] = []
@@ -1321,7 +1489,6 @@ export const getPublicHotelsCatalog = cache(
       for (const h of rows) {
         if (h.isVerified !== true) continue
         if (city && h.city !== city) continue
-        if (h.validUntil && h.validUntil < todayPktIso) continue
 
         const slug =
           normalizeRouteSlug(formatHotelDisplayName(h.name), 100) ||
@@ -1346,18 +1513,13 @@ export const getPublicHotelsCatalog = cache(
 
 const loadHomeTopHotelsCached = createPublicCachedLoader(
   async (safeLimit: number): Promise<PublicHotelDto[]> => {
-    const todayPktIso = getTodayPktIso()
     const rows = await db
       .select(PUBLIC_HOTEL_SELECT)
       .from(schema.hotels)
       .where(
         and(
           eq(schema.hotels.isActive, true),
-          eq(schema.hotels.isVerified, true),
-          or(
-            isNull(schema.hotels.validUntil),
-            gte(schema.hotels.validUntil, todayPktIso)
-          )
+          eq(schema.hotels.isVerified, true)
         )
       )
       .orderBy(
@@ -1368,7 +1530,7 @@ const loadHomeTopHotelsCached = createPublicCachedLoader(
       .limit(safeLimit)
     return rows.map(toPublicHotelDto)
   },
-  ["public-home-top-hotels-v2"],
+  ["public-home-top-hotels-v3"],
   {
     revalidate: 3600,
     tags: [PUBLIC_CACHE_TAGS.hotels],
@@ -2722,138 +2884,168 @@ interface RawCanonicalIndexSnapshot {
 }
 
 async function fetchCanonicalIndexSnapshotRaw(): Promise<RawCanonicalIndexSnapshot> {
-  const rawPkgRows = await db
+  const rawRows = await db
     .select({
-      id: schema.groupPackages.id,
-      slug: schema.groupPackages.slug,
-      supplierId: schema.groupPackages.supplierId,
-      packageMode: schema.groupPackages.packageMode,
-      durationDays: schema.groupPackages.durationDays,
-      airlineId: schema.groupPackages.airlineId,
-      makkahHotelId: schema.groupPackages.makkahHotelId,
-      makkahHotelNameSnapshot: schema.groupPackages.makkahHotelNameSnapshot,
-      madinahHotelId: schema.groupPackages.madinahHotelId,
-      madinahHotelNameSnapshot: schema.groupPackages.madinahHotelNameSnapshot,
-      sharingPricePkr: schema.groupPackages.sharingPricePkr,
-      quintPricePkr: schema.groupPackages.quintPricePkr,
-      quadPricePkr: schema.groupPackages.quadPricePkr,
-      triplePricePkr: schema.groupPackages.triplePricePkr,
-      doublePricePkr: schema.groupPackages.doublePricePkr,
-      isFeatured: schema.groupPackages.isFeatured,
-      sortOrder: schema.groupPackages.sortOrder,
-      updatedAt: schema.groupPackages.updatedAt,
+      id: schema.umrahPackageOptions.id,
+      slug: schema.umrahPackageOptions.slug,
+      supplierId: schema.umrahPackageOptions.supplierId,
+      totalMakkahNights: schema.umrahPackageOptions.totalMakkahNights,
+      totalMadinahNights: schema.umrahPackageOptions.totalMadinahNights,
+      sharingPkr: schema.umrahPackageOptions.sharingPkr,
+      quintPkr: schema.umrahPackageOptions.quintPkr,
+      quadPkr: schema.umrahPackageOptions.quadPkr,
+      triplePkr: schema.umrahPackageOptions.triplePkr,
+      doublePkr: schema.umrahPackageOptions.doublePkr,
+      isLeadOption: schema.umrahPackageOptions.isLeadOption,
+      isFeatured: schema.umrahPackageOptions.isFeatured,
+      updatedAt: schema.umrahPackageOptions.updatedAt,
+      flightGroupId: schema.umrahFlightGroups.id,
+      packageMode: schema.umrahFlightGroups.packageMode,
+      durationDays: schema.umrahFlightGroups.durationDays,
+      airlineId: schema.umrahFlightGroups.airlineId,
+      departureCityId: schema.umrahFlightGroups.departureCityId,
+      departureDate: schema.umrahFlightGroups.departureDate,
+      status: schema.umrahFlightGroups.status,
+      fgUpdatedAt: schema.umrahFlightGroups.updatedAt,
     })
-    .from(schema.groupPackages)
-    .where(eq(schema.groupPackages.isActive, true))
+    .from(schema.umrahPackageOptions)
+    .innerJoin(
+      schema.umrahFlightGroups,
+      eq(
+        schema.umrahPackageOptions.flightGroupId,
+        schema.umrahFlightGroups.id
+      )
+    )
+    .where(
+      and(
+        eq(schema.umrahPackageOptions.isPublished, true),
+        isNull(schema.umrahPackageOptions.archivedAt),
+        isNull(schema.umrahFlightGroups.archivedAt)
+      )
+    )
     .orderBy(
-      desc(schema.groupPackages.isFeatured),
-      asc(schema.groupPackages.sortOrder)
+      desc(schema.umrahPackageOptions.isFeatured),
+      desc(schema.umrahPackageOptions.isLeadOption),
+      asc(schema.umrahPackageOptions.leadPricePkr),
+      asc(schema.umrahPackageOptions.slug)
     )
 
   const inactiveSupplierIds = await getInactiveSupplierIdSet(
-    rawPkgRows.map((p) => p.supplierId)
+    rawRows.map((p) => p.supplierId)
   )
-  const pkgRows =
+  const rows =
     inactiveSupplierIds.size > 0
-      ? rawPkgRows.filter(
+      ? rawRows.filter(
           (p) => !p.supplierId || !inactiveSupplierIds.has(p.supplierId)
         )
-      : rawPkgRows
+      : rawRows
 
-  if (pkgRows.length === 0) {
+  if (rows.length === 0) {
     return { packages: [], departures: [] }
   }
 
-  const pkgIds = pkgRows.map((p) => p.id)
-  const hotelIds = Array.from(
-    new Set(
-      pkgRows
-        .flatMap((p) => [p.makkahHotelId, p.madinahHotelId])
-        .filter((id): id is string => Boolean(id))
-    )
-  )
-
-  const [depRows, cityRows, hotelRows] = await Promise.all([
-    db
-      .select({
-        packageId: schema.groupDepartures.packageId,
-        departureCityId: schema.groupDepartures.departureCityId,
-        departureDate: schema.groupDepartures.departureDate,
-        status: schema.groupDepartures.status,
-        sharingPriceOverridePkr: schema.groupDepartures.sharingPriceOverridePkr,
-        quintPriceOverridePkr: schema.groupDepartures.quintPriceOverridePkr,
-        quadPriceOverridePkr: schema.groupDepartures.quadPriceOverridePkr,
-        triplePriceOverridePkr: schema.groupDepartures.triplePriceOverridePkr,
-        doublePriceOverridePkr: schema.groupDepartures.doublePriceOverridePkr,
-        updatedAt: schema.groupDepartures.updatedAt,
-      })
-      .from(schema.groupDepartures)
-      .where(inArray(schema.groupDepartures.packageId, pkgIds))
-      .orderBy(asc(schema.groupDepartures.departureDate)),
+  const [stayLegRows, cityRows] = await Promise.all([
+    fetchStayLegsChunked(rows.map((p) => p.id)),
     db
       .select({
         id: schema.departureCities.id,
         airportCode: schema.departureCities.airportCode,
       })
       .from(schema.departureCities),
-    hotelIds.length > 0
-      ? db
-          .select({
-            id: schema.hotels.id,
-            name: schema.hotels.name,
-          })
-          .from(schema.hotels)
-          .where(inArray(schema.hotels.id, hotelIds))
-      : Promise.resolve([]),
   ])
+
+  const hotelIds = Array.from(
+    new Set(
+      stayLegRows
+        .map((leg) => leg.hotelId)
+        .filter((id): id is string => Boolean(id))
+    )
+  )
+  const hotelRows: Array<{ id: string; name: string }> = []
+  for (let i = 0; i < hotelIds.length; i += STAY_LEG_QUERY_CHUNK_SIZE) {
+    const chunk = hotelIds.slice(i, i + STAY_LEG_QUERY_CHUNK_SIZE)
+    const batch = await db
+      .select({
+        id: schema.hotels.id,
+        name: schema.hotels.name,
+      })
+      .from(schema.hotels)
+      .where(inArray(schema.hotels.id, chunk))
+    hotelRows.push(...batch)
+  }
 
   const cityCodeById = new Map(cityRows.map((c) => [c.id, c.airportCode]))
   const hotelNameById = new Map(hotelRows.map((h) => [h.id, h.name]))
+  const legsByOptId = new Map<string, PublicV2StayLegRow[]>()
+  for (const leg of stayLegRows) {
+    const list = legsByOptId.get(leg.packageOptionId) ?? []
+    list.push(leg)
+    legsByOptId.set(leg.packageOptionId, list)
+  }
 
-  return {
-    packages: pkgRows.map((p) => ({
+  const packages: CanonicalPackageCandidateInput[] = []
+  const departures: CanonicalDepartureCandidateInput[] = []
+
+  for (const p of rows) {
+    const legs = legsByOptId.get(p.id) ?? []
+    const makkahLeg = legs.find((l) => l.city === "makkah") ?? null
+    const madinahLeg = legs.find((l) => l.city === "madinah") ?? null
+    const totalNights = p.totalMakkahNights + p.totalMadinahNights
+    const durationDays =
+      p.durationDays && p.durationDays > 0
+        ? p.durationDays
+        : Math.max(1, totalNights > 0 ? totalNights + 1 : 1)
+
+    packages.push({
       id: p.id,
       slug: p.slug,
       packageMode: p.packageMode,
-      durationDays: p.durationDays,
+      durationDays,
       airlineId: p.airlineId,
-      makkahHotelId: p.makkahHotelId,
-      makkahHotelNameSnapshot: p.makkahHotelNameSnapshot,
-      makkahHotelName: p.makkahHotelId
-        ? (hotelNameById.get(p.makkahHotelId) ?? null)
+      makkahHotelId: makkahLeg?.hotelId ?? null,
+      makkahHotelNameSnapshot: makkahLeg?.hotelNameSnapshot ?? null,
+      makkahHotelName: makkahLeg?.hotelId
+        ? (hotelNameById.get(makkahLeg.hotelId) ?? null)
         : null,
-      madinahHotelId: p.madinahHotelId,
-      madinahHotelNameSnapshot: p.madinahHotelNameSnapshot,
-      madinahHotelName: p.madinahHotelId
-        ? (hotelNameById.get(p.madinahHotelId) ?? null)
+      madinahHotelId: madinahLeg?.hotelId ?? null,
+      madinahHotelNameSnapshot: madinahLeg?.hotelNameSnapshot ?? null,
+      madinahHotelName: madinahLeg?.hotelId
+        ? (hotelNameById.get(madinahLeg.hotelId) ?? null)
         : null,
-      sharingPricePkr: p.sharingPricePkr,
-      quintPricePkr: p.quintPricePkr,
-      quadPricePkr: p.quadPricePkr,
-      triplePricePkr: p.triplePricePkr,
-      doublePricePkr: p.doublePricePkr,
+      sharingPricePkr: toSafeNonNegInt(p.sharingPkr),
+      quintPricePkr: toSafeNonNegInt(p.quintPkr),
+      quadPricePkr: toSafeNonNegInt(p.quadPkr),
+      triplePricePkr: toSafeNonNegInt(p.triplePkr),
+      doublePricePkr: toSafeNonNegInt(p.doublePkr),
       isFeatured: p.isFeatured,
-      sortOrder: p.sortOrder,
+      sortOrder: p.isLeadOption ? 0 : 1,
       updatedAt: p.updatedAt,
-    })),
-    departures: depRows.map((d) => ({
-      packageId: d.packageId,
-      departureDate: d.departureDate,
-      status: d.status,
-      airportCode: cityCodeById.get(d.departureCityId) ?? null,
-      sharingPriceOverridePkr: d.sharingPriceOverridePkr,
-      quintPriceOverridePkr: d.quintPriceOverridePkr,
-      quadPriceOverridePkr: d.quadPriceOverridePkr,
-      triplePriceOverridePkr: d.triplePriceOverridePkr,
-      doublePriceOverridePkr: d.doublePriceOverridePkr,
-      updatedAt: d.updatedAt,
-    })),
+    })
+
+    if (p.departureDate) {
+      departures.push({
+        packageId: p.id,
+        departureDate: p.departureDate,
+        status: p.status,
+        airportCode: p.departureCityId
+          ? (cityCodeById.get(p.departureCityId) ?? null)
+          : null,
+        sharingPriceOverridePkr: null,
+        quintPriceOverridePkr: null,
+        quadPriceOverridePkr: null,
+        triplePriceOverridePkr: null,
+        doublePriceOverridePkr: null,
+        updatedAt: p.fgUpdatedAt,
+      })
+    }
   }
+
+  return { packages, departures }
 }
 
 const loadCanonicalIndexSnapshotCached = createPublicCachedLoader(
   fetchCanonicalIndexSnapshotRaw,
-  ["public-canonical-indexable-packages-v1"],
+  ["public-canonical-indexable-packages-v2"],
   {
     revalidate: 1800,
     tags: [PUBLIC_CACHE_TAGS.packages],

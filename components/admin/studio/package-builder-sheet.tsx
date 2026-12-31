@@ -1047,26 +1047,45 @@ function PackageBuilderFormBody({
 
       const savedRow = res.data
       const savedBatches = res.batches ?? []
+      const mappedTier: PackageTier =
+        savedRow.tier === "5_star"
+          ? "vip_5star"
+          : savedRow.tier === "4_star"
+            ? "gold"
+            : savedRow.tier === "3_star"
+              ? "silver"
+              : "economy"
       const hydratedPkg: StudioBuilderPackage = {
         id: savedRow.id,
         title: savedRow.title,
         slug: savedRow.slug,
-        tier: savedRow.tier,
+        tier: mappedTier,
         packageMode: savedRow.packageMode,
         durationDays: savedRow.durationDays,
         makkahNights: savedRow.makkahNights,
         madinahNights: savedRow.madinahNights,
-        airlineId: savedRow.airlineId,
-        makkahHotelId: savedRow.makkahHotelId,
-        madinahHotelId: savedRow.madinahHotelId,
-        makkahHotelNameSnapshot: savedRow.makkahHotelNameSnapshot,
-        makkahDistanceMeters: savedRow.makkahDistanceMeters,
-        makkahStars: savedRow.makkahStars,
-        makkahIsShuttle: savedRow.makkahIsShuttle,
-        madinahHotelNameSnapshot: savedRow.madinahHotelNameSnapshot,
-        madinahDistanceMeters: savedRow.madinahDistanceMeters,
-        madinahStars: savedRow.madinahStars,
-        madinahIsShuttle: savedRow.madinahIsShuttle,
+        airlineId: airlineId || null,
+        makkahHotelId: makkahHotelId || null,
+        madinahHotelId: madinahHotelId || null,
+        makkahHotelNameSnapshot:
+          selectedMakkahHotel?.name ??
+          (makkahHotelNameSnapshot.trim() || null),
+        makkahDistanceMeters:
+          parseOptionalInt(makkahDistanceMeters) ??
+          selectedMakkahHotel?.distanceMeters ??
+          null,
+        makkahStars: selectedMakkahHotel?.starRating ?? pkg?.makkahStars ?? null,
+        makkahIsShuttle: makkahIsShuttle,
+        madinahHotelNameSnapshot:
+          selectedMadinahHotel?.name ??
+          (madinahHotelNameSnapshot.trim() || null),
+        madinahDistanceMeters:
+          parseOptionalInt(madinahDistanceMeters) ??
+          selectedMadinahHotel?.distanceMeters ??
+          null,
+        madinahStars:
+          selectedMadinahHotel?.starRating ?? pkg?.madinahStars ?? null,
+        madinahIsShuttle: madinahIsShuttle,
         includesVisa: savedRow.includesVisa,
         includesTransport: savedRow.includesTransport,
         includesZiyarat: savedRow.includesZiyarat,
@@ -1080,12 +1099,12 @@ function PackageBuilderFormBody({
         giftedInclusions: savedRow.giftedInclusions ?? [],
         multiHotelOptions: savedRow.multiHotelOptions ?? [],
         multiOptionsDbCount: (savedRow.multiHotelOptions ?? []).length,
-        isCuratedInStudio: Boolean(savedRow.isCuratedInStudio ?? true),
+        isCuratedInStudio: Boolean(pkg?.isCuratedInStudio ?? true),
         hasCustomMarkup: Boolean(savedRow.hasCustomMarkup),
-        highlights: savedRow.highlights ?? [],
+        highlights,
         isFeatured: savedRow.isFeatured,
         isActive: savedRow.isActive,
-        sortOrder: savedRow.sortOrder,
+        sortOrder,
         supplier: pkg?.supplier ?? null,
         airline: selectedAirline
           ? {
@@ -1117,27 +1136,32 @@ function PackageBuilderFormBody({
             }
           : null,
         departures: savedBatches.map((b) => {
-          const city = cityById.get(b.departureCityId)
+          const city = b.departureCityId
+            ? cityById.get(b.departureCityId)
+            : undefined
           return {
             id: b.id,
-            packageId: b.packageId,
+            packageId: savedRow.id,
             batchCode: b.batchCode,
-            departureCityId: b.departureCityId,
-            departureDate: b.departureDate,
-            returnDate: b.returnDate,
+            departureCityId: b.departureCityId ?? "",
+            departureDate: b.departureDate ?? "",
+            returnDate: b.returnDate ?? "",
             totalSeats: b.totalSeats,
             bookedSeats: b.bookedSeats,
             status: b.status,
-            sharingPriceOverridePkr: b.sharingPriceOverridePkr,
-            quintPriceOverridePkr: b.quintPriceOverridePkr,
-            quadPriceOverridePkr: b.quadPriceOverridePkr,
-            triplePriceOverridePkr: b.triplePriceOverridePkr,
-            doublePriceOverridePkr: b.doublePriceOverridePkr,
-            outboundFlightNumber: b.outboundFlightNumber,
-            returnFlightNumber: b.returnFlightNumber,
-            flightScheduleSummary: b.flightScheduleSummary,
-            routingNote: b.routingNote,
-            baggageAllowance: b.baggageAllowance,
+            sharingPriceOverridePkr: null,
+            quintPriceOverridePkr: null,
+            quadPriceOverridePkr: null,
+            triplePriceOverridePkr: null,
+            doublePriceOverridePkr: null,
+            outboundFlightNumber: b.outboundFlightNo,
+            returnFlightNumber: b.returnFlightNo,
+            flightScheduleSummary:
+              [b.outboundFlightNo, b.returnFlightNo]
+                .filter(Boolean)
+                .join(" / ") || null,
+            routingNote: b.viaAirportCode ? `Via ${b.viaAirportCode}` : null,
+            baggageAllowance: b.baggageLabel,
             departureCity: city
               ? {
                   id: city.id,

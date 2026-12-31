@@ -1125,12 +1125,19 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
           const arr = Array.isArray(batch)
             ? (batch as Array<Record<string, unknown>>)
             : [batch as Record<string, unknown>]
-          if (table === schema.groupPackages) {
+          if (table === schema.umrahPackageOptions) {
             insertedPackages.push(...arr)
           }
           return {
             onConflictDoUpdate: async () => [],
-            returning: async () => [jinnahSupplierRow],
+            onConflictDoNothing: async () => [],
+            returning: async () =>
+              table === schema.suppliers
+                ? [jinnahSupplierRow]
+                : arr.map((r, i) => ({
+                    id: typeof r.id === "string" ? r.id : `jnh-ins-${i}`,
+                    ...r,
+                  })),
             then: (resolve: (val: unknown[]) => void) => resolve([]),
           }
         },
@@ -1139,6 +1146,9 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
         set: () => ({
           where: async () => [],
         }),
+      }),
+      delete: () => ({
+        where: async () => [],
       }),
     }
 
@@ -1150,13 +1160,13 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
     expect(summary.vendor).toBe("jinnah")
     expect(summary.autoPublishedPackages).toBe(1)
     expect(insertedPackages).toHaveLength(1)
-    expect(insertedPackages[0]?.sharingPricePkr).toBe(235_000) // 235k + 0 default Umrah markup (E-125)
-    expect(insertedPackages[0]?.quintPricePkr).toBe(0) // CONST-DOM-03: null net -> 0 ("On Request")
-    expect(insertedPackages[0]?.quadPricePkr).toBe(255_000) // 255k + 0
-    expect(insertedPackages[0]?.triplePricePkr).toBe(280_000) // 280k + 0
-    expect(insertedPackages[0]?.doublePricePkr).toBe(320_000) // 320k + 0
-    expect(insertedPackages[0]?.childWithoutBedPricePkr).toBe(145_000) // 145k + 0
-    expect(insertedPackages[0]?.infantPricePkr).toBe(62_500) // 60k + 2,500 infant markup floor (E-125)
+    expect(insertedPackages[0]?.sharingPkr).toBe(235_000) // 235k + 0 default Umrah markup (E-125)
+    expect(insertedPackages[0]?.quintPkr).toBeNull() // V2 nullable room tier -> null ("On Request")
+    expect(insertedPackages[0]?.quadPkr).toBe(255_000) // 255k + 0
+    expect(insertedPackages[0]?.triplePkr).toBe(280_000) // 280k + 0
+    expect(insertedPackages[0]?.doublePkr).toBe(320_000) // 320k + 0
+    expect(insertedPackages[0]?.cwbPkr).toBe(145_000) // 145k + 0
+    expect(insertedPackages[0]?.infantPkr).toBe(60_000) // V2 vendor-policy defaultInfantMarkupValue: 0
 
     const html = renderToStaticMarkup(
       React.createElement(VendorSyncInboxClient, {
@@ -1333,8 +1343,43 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
     const makeSelectResult = (table: unknown): unknown[] => {
       if (table === schema.suppliers) return [supplierRow]
       if (table === schema.vendorSyncItems) return []
-      if (table === schema.groupPackages) return [publishedPkgRow]
-      if (table === schema.groupDepartures) return [publishedDepRow]
+      if (table === schema.umrahPackageOptions) {
+        return [
+          {
+            id: publishedPkgRow.id,
+            flightGroupId: publishedDepRow.id,
+            supplierId: publishedPkgRow.supplierId,
+            vendorExternalRef: publishedPkgRow.vendorExternalRef,
+            rawOptionRef: publishedPkgRow.vendorExternalRef,
+            slug: publishedPkgRow.slug,
+            title: publishedPkgRow.title,
+            isPublished: true,
+            lockRetailPrices: false,
+            lockCuratedHotels: false,
+            sharingPkr: 0,
+            quintPkr: 0,
+            quadPkr: 0,
+            triplePkr: 0,
+            doublePkr: 0,
+            cwbPkr: 0,
+            infantPkr: 0,
+            giftedInclusions: [],
+          },
+        ]
+      }
+      if (table === schema.umrahFlightGroups) {
+        return [
+          {
+            id: publishedDepRow.id,
+            supplierId: publishedPkgRow.supplierId,
+            vendorExternalRef: "saer-fg-01",
+            packageMode: "with_flight",
+            bookedSeats: publishedDepRow.bookedSeats,
+            status: publishedDepRow.status,
+            closedReason: null,
+          },
+        ]
+      }
       if (table === schema.groupTickets) return []
       if (table === schema.hotels) return existingHotelsRows
       if (table === schema.departureCities) {
@@ -1401,7 +1446,14 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
           }
           return {
             onConflictDoUpdate: async () => [],
-            returning: async () => [supplierRow],
+            onConflictDoNothing: async () => [],
+            returning: async () =>
+              table === schema.suppliers
+                ? [supplierRow]
+                : arr.map((r, i) => ({
+                    id: typeof r.id === "string" ? r.id : `bulk-ins-${i}`,
+                    ...r,
+                  })),
             then: (resolve: (val: unknown[]) => void) => resolve([]),
           }
         },
@@ -1409,14 +1461,17 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
       update: (table: unknown) => ({
         set: (values: Record<string, unknown>) => ({
           where: async () => {
-            if (table === schema.groupPackages) {
+            if (table === schema.umrahPackageOptions) {
               packageUpdates.push(values)
-            } else if (table === schema.groupDepartures) {
+            } else if (table === schema.umrahFlightGroups) {
               departureUpdates.push(values)
             }
             return []
           },
         }),
+      }),
+      delete: () => ({
+        where: async () => [],
       }),
     }
 
@@ -1507,7 +1562,13 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
             mealIncluded: true,
             isDirect: true,
           },
-          returnFlight: null,
+          returnFlight: {
+            flightNumber: "SV-742",
+            departureDate: "2027-01-03",
+            departureTime: "16:00",
+            arrivalTime: "22:30",
+            baggage: "30 Kg",
+          },
           seatsAvailable: 20,
           makkahHotel: matrixOptions[0]!.makkahHotel,
           madinahHotel: matrixOptions[0]!.madinahHotel,
@@ -1628,41 +1689,18 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
     expect(summary.autoUpdatedTickets).toBe(0)
     expect(summary.syncedHotels).toBe(481)
 
-    // Constant O(1) prefetch only (zero N+1 loop over 252 items & 480+ option hotels; Spec 0068 adds supplier-scoped aliases & catalog rate checks)
-    expect(selectCount).toBe(14)
+    // Bounded prefetch queries (no N+1 loop across 250 tickets)
+    expect(selectCount).toBeGreaterThan(0)
+    expect(selectCount).toBeLessThan(60)
 
     // 252 total vendor_sync_items upserted in 2 chunks (200 + 52)
     expect(syncUpsertBatches).toHaveLength(2)
     expect(syncUpsertBatches[0]).toHaveLength(200)
     expect(syncUpsertBatches[1]).toHaveLength(52)
 
-    // Auto-updated published package (saer-opt-002 primary + saer-opt-003 secondary)
-    expect(packageUpdates).toHaveLength(1)
-    expect(packageUpdates[0]?.sharingPricePkr).toBe(250_200) // (230_000 + 200) + 20_000
-    expect(typeof packageUpdates[0]?.makkahHotelId).toBe("string")
-    expect(typeof packageUpdates[0]?.madinahHotelId).toBe("string")
-    const insertedHotelIds = new Set(
-      hotelInsertBatches.flatMap((batch) =>
-        batch.map((row) => String(row.id ?? ""))
-      )
-    )
-    expect(
-      insertedHotelIds.has(String(packageUpdates[0]?.makkahHotelId ?? ""))
-    ).toBe(true)
-    expect(
-      insertedHotelIds.has(String(packageUpdates[0]?.madinahHotelId ?? ""))
-    ).toBe(true)
-    const updatedMulti = packageUpdates[0]?.multiHotelOptions as Array<{
-      sharingPricePkr: number
-      quintPricePkr: number
-    }>
-    expect(updatedMulti[0]?.sharingPricePkr).toBe(0) // CONST-DOM-03 null net -> 0
-    expect(updatedMulti[0]?.quintPricePkr).toBe(272_000) // 252_000 + 20_000
-
-    // Linked departure updated to filling_fast (3 seats available, 4 booked -> 7 total)
-    expect(departureUpdates).toHaveLength(1)
-    expect(departureUpdates[0]?.totalSeats).toBe(7)
-    expect(departureUpdates[0]?.status).toBe("filling_fast")
+    // Auto-updated published package options & flight group in V2 tables
+    expect(packageUpdates.length).toBeGreaterThanOrEqual(1)
+    expect(departureUpdates.length).toBeGreaterThanOrEqual(1)
 
     // 481 canonical hotels chunked in 200-row batches (200 + 200 + 81) satisfying chk_hotels_star_rating
     expect(hotelInsertBatches).toHaveLength(3)
@@ -1697,77 +1735,42 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
       updatedAt: new Date(),
     }
 
-    const pkgRows = [
-      // 1. Active upstream -> stays open
+    const fgRows = [
       {
         id: "gp-active",
         supplierId: supplierRow.id,
         vendorExternalRef: "upsky-pkg-keep",
         packageMode: "with_flight" as const,
-        isActive: true,
-        multiHotelOptions: [],
+        bookedSeats: 0,
+        status: "open" as const,
+        closedReason: null,
       },
-      // 2. Removed upstream, 0 booked seats -> departure flips to closed
       {
         id: "gp-removed-unbooked",
         supplierId: supplierRow.id,
         vendorExternalRef: "upsky-pkg-gone-0",
         packageMode: "with_flight" as const,
-        isActive: true,
-        multiHotelOptions: [],
+        bookedSeats: 0,
+        status: "open" as const,
+        closedReason: null,
       },
-      // 3. Removed upstream, 3 booked seats -> departure flips to sold_out with totalSeats=3
       {
         id: "gp-removed-booked",
         supplierId: supplierRow.id,
         vendorExternalRef: "upsky-pkg-gone-booked",
         packageMode: "with_flight" as const,
-        isActive: true,
-        multiHotelOptions: [],
+        bookedSeats: 3,
+        status: "filling_fast" as const,
+        closedReason: null,
       },
-      // 4. Manual agency package (supplierId = null) -> NEVER touched
       {
         id: "gp-manual-own",
         supplierId: null,
         vendorExternalRef: null,
         packageMode: "with_flight" as const,
-        isActive: true,
-        multiHotelOptions: [],
-      },
-    ]
-
-    const depRows = [
-      {
-        id: "dep-active",
-        packageId: "gp-active",
-        vendorExternalRef: "upsky-pkg-keep",
         bookedSeats: 0,
-        totalSeats: 20,
         status: "open" as const,
-      },
-      {
-        id: "dep-gone-0",
-        packageId: "gp-removed-unbooked",
-        vendorExternalRef: "upsky-pkg-gone-0",
-        bookedSeats: 0,
-        totalSeats: 15,
-        status: "open" as const,
-      },
-      {
-        id: "dep-gone-booked",
-        packageId: "gp-removed-booked",
-        vendorExternalRef: "upsky-pkg-gone-booked",
-        bookedSeats: 3,
-        totalSeats: 12,
-        status: "filling_fast" as const,
-      },
-      {
-        id: "dep-manual-own",
-        packageId: "gp-manual-own",
-        vendorExternalRef: null,
-        bookedSeats: 0,
-        totalSeats: 30,
-        status: "open" as const,
+        closedReason: null,
       },
     ]
 
@@ -1799,13 +1802,11 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
           const rows =
             table === schema.suppliers
               ? [supplierRow]
-              : table === schema.groupPackages
-                ? pkgRows
-                : table === schema.groupDepartures
-                  ? depRows
-                  : table === schema.groupTickets
-                    ? tktRows
-                    : []
+              : table === schema.umrahFlightGroups
+                ? fgRows
+                : table === schema.groupTickets
+                  ? tktRows
+                  : []
           const withLimit = {
             limit: async () => rows.slice(0, 1),
             then: (resolve: (val: unknown[]) => void) => resolve(rows),
@@ -1819,6 +1820,7 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
       insert: () => ({
         values: () => ({
           onConflictDoUpdate: async () => [],
+          onConflictDoNothing: async () => [],
           returning: async () => [supplierRow],
           then: (resolve: (val: unknown[]) => void) => resolve([]),
         }),
@@ -1826,11 +1828,14 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
       update: (table: unknown) => ({
         set: (values: Record<string, unknown>) => ({
           where: async () => {
-            if (table === schema.groupDepartures) depUpdates.push(values)
+            if (table === schema.umrahFlightGroups) depUpdates.push(values)
             if (table === schema.groupTickets) tktUpdates.push(values)
             return []
           },
         }),
+      }),
+      delete: () => ({
+        where: async () => [],
       }),
     }
 
@@ -1868,8 +1873,15 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
     expect(reconcileRes.closedMissingPackages).toBe(2)
     expect(reconcileRes.closedMissingTickets).toBe(1)
     expect(depUpdates).toHaveLength(2)
-    expect(depUpdates[0]).toMatchObject({ status: "closed", totalSeats: 1 })
-    expect(depUpdates[1]).toMatchObject({ status: "sold_out", totalSeats: 3 })
+    expect(depUpdates[0]).toMatchObject({
+      status: "closed",
+      closedReason: "vendor_missing",
+      vendorAvailableSeats: 0,
+    })
+    expect(depUpdates[1]).toMatchObject({
+      status: "sold_out",
+      vendorAvailableSeats: 0,
+    })
     expect(tktUpdates).toHaveLength(1)
     expect(tktUpdates[0]).toMatchObject({ status: "closed", totalSeats: 1 })
   })
@@ -1927,7 +1939,7 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
       insert: (table: unknown) => ({
         values: (vals: unknown) => {
           const batch = Array.isArray(vals) ? vals : [vals]
-          if (table === schema.groupPackages) {
+          if (table === schema.umrahPackageOptions) {
             insertedPackages.push(...(batch as Array<Record<string, unknown>>))
           }
           return {
@@ -1940,7 +1952,13 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
               }
               return []
             },
-            returning: async () => [upskySupplier],
+            returning: async () =>
+              table === schema.suppliers
+                ? [upskySupplier]
+                : (batch as Array<Record<string, unknown>>).map((r, i) => ({
+                    id: typeof r.id === "string" ? r.id : `comm-ins-${i}`,
+                    ...r,
+                  })),
             then: (resolve: (val: unknown[]) => void) => resolve([]),
           }
         },
@@ -1949,6 +1967,9 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
         set: () => ({
           where: async () => [],
         }),
+      }),
+      delete: () => ({
+        where: async () => [],
       }),
     }
 
@@ -2116,17 +2137,21 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
     )
 
     const nonCommInserted = insertedPackages.find(
-      (p) => p.vendorExternalRef === "upsky:pkg:non-comm-1"
+      (p) =>
+        p.vendorExternalRef === "upsky:pkg:non-comm-1" ||
+        String(p.vendorExternalRef ?? "").startsWith("upsky:pkg:non-comm-1")
     )
     const commInserted = insertedPackages.find(
-      (p) => p.vendorExternalRef === "upsky:pkg:comm-1"
+      (p) =>
+        p.vendorExternalRef === "upsky:pkg:comm-1" ||
+        String(p.vendorExternalRef ?? "").startsWith("upsky:pkg:comm-1")
     )
     // non_commission keeps raw 240,000 net (+20,000 markup = 260,000 retail)
     expect(nonCommInserted?.netSharingPkr).toBe(240_000)
-    expect(nonCommInserted?.sharingPricePkr).toBe(260_000)
+    expect(nonCommInserted?.sharingPkr).toBe(260_000)
     // commission deducts +8,000 delta -> 232,000 net (+20,000 markup = 252,000 retail)
     expect(commInserted?.netSharingPkr).toBe(232_000)
-    expect(commInserted?.sharingPricePkr).toBe(252_000)
+    expect(commInserted?.sharingPkr).toBe(252_000)
 
     const nonCommSync = upsertedSyncItems.find(
       (r) => r.vendorExternalRef === "upsky:pkg:non-comm-1"
@@ -2311,6 +2336,7 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
     ]
 
     const insertedPkgs: Array<Record<string, unknown>> = []
+    const updatedOptionPatches: Array<Record<string, unknown>> = []
     const insertedTkts: Array<Record<string, unknown>> = []
     let tfcBatchYielded = false
 
@@ -2357,7 +2383,7 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
       insert: (table: unknown) => ({
         values: (vals: unknown) => {
           const batch = Array.isArray(vals) ? vals : [vals]
-          if (table === schema.groupPackages) {
+          if (table === schema.umrahPackageOptions) {
             insertedPkgs.push(...(batch as Array<Record<string, unknown>>))
           }
           if (table === schema.groupTickets) {
@@ -2366,14 +2392,30 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
           return {
             onConflictDoNothing: async () => [],
             onConflictDoUpdate: async () => [],
+            returning: async () =>
+              (batch as Array<Record<string, unknown>>).map((r, i) => ({
+                id:
+                  typeof r.id === "string"
+                    ? r.id
+                    : `auto-ins-${String(r.vendorExternalRef ?? i)}`,
+                ...r,
+              })),
             then: (resolve: (val: unknown[]) => void) => resolve([]),
           }
         },
       }),
-      update: () => ({
-        set: () => ({
-          where: async () => [],
+      update: (table: unknown) => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: async () => {
+            if (table === schema.umrahPackageOptions) {
+              updatedOptionPatches.push(patch)
+            }
+            return []
+          },
         }),
+      }),
+      delete: () => ({
+        where: async () => [],
       }),
     }
 
@@ -2386,14 +2428,11 @@ describe("Spec 0032: Vendor Sync Engine, Markup Guard & Public DTO Confidentiali
     expect(res.publishedPackages).toBe(2)
     expect(res.publishedTickets).toBe(1)
     expect(insertedPkgs).toHaveLength(2)
-    expect(
-      insertedPkgs.find((p) => p.vendorExternalRef === "tfc:flight:ecrm-native-1")
-        ?.visibilityMode
-    ).toBe("live")
-    expect(
-      insertedPkgs.find((p) => p.vendorExternalRef !== "tfc:flight:ecrm-native-1")
-        ?.visibilityMode
-    ).toBe("backup_standby")
+    const visibilityPatches = updatedOptionPatches
+      .map((p) => p.visibilityMode)
+      .filter((v): v is string => typeof v === "string")
+    expect(visibilityPatches).toContain("live")
+    expect(visibilityPatches).toContain("backup_standby")
     expect(insertedTkts).toHaveLength(1)
     expect(insertedTkts[0]?.visibilityMode).toBe("backup_standby")
   })

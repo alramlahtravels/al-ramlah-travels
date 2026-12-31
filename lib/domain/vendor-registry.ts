@@ -1,5 +1,5 @@
 /**
- * Canonical Single-Source 8-Vendor Registry (`Spec 0068`, `Spec 0074`).
+ * Canonical Single-Source 12-Vendor Registry (`Spec 0068`, `Spec 0074`, `Spec 0086`).
  *
  * Pure isomorphic leaf module (zero Node, DB, or server-only imports) safe for
  * Server Components, Client Components, Server Actions, Edge, scripts, and tests.
@@ -16,6 +16,10 @@ export type CanonicalVendorKey =
   | "skypass"
   | "kpttravels"
   | "jinnah"
+  | "alhaider"
+  | "alsaboor"
+  | "mct"
+  | "amaarshoaib"
   | "saer"
   | "tfctours"
 
@@ -26,6 +30,10 @@ export type CanonicalRunnerVendorKey =
   | "skypass"
   | "kpt"
   | "jinnah"
+  | "alhaider"
+  | "alsaboor"
+  | "mct"
+  | "amaarshoaib"
   | "saer"
   | "tfc"
 
@@ -36,6 +44,10 @@ export type SyncVendorAdapter =
   | "skypass_mcp"
   | "kpt_mcp"
   | "jinnah_mcp"
+  | "alhaider_mcp"
+  | "alsaboor_mcp"
+  | "mct_mcp"
+  | "amaarshoaib_mcp"
   | "saer_mcp"
   | "tfc_mcp"
 
@@ -304,6 +316,158 @@ export const VENDOR_REGISTRY: readonly VendorRegistryEntry[] = Object.freeze([
     resoldStagingScopes: [],
     prefixTokens: ["jnh", "jinnah", "fup"],
     resoldUpstreamAliases: ["jinnah"],
+  },
+  {
+    key: "alsaboor",
+    runnerKey: "alsaboor",
+    adapter: "alsaboor_mcp",
+    slug: "alsaboor",
+    name: "Al-Saboor Portal",
+    shortLabel: "Al-Saboor MCP",
+    codePrefix: "ASB",
+    defaultPort: 8797,
+    mcpDirName: "alsaboor-mcp",
+    mcpHomeDirName: ".alsaboor-mcp",
+    tokenHeader: "x-alsaboor-token",
+    healthName: "alsaboor-mcp",
+    exportMethod: "exportAlramlah",
+    supplierTier: "direct",
+    priorityRank: 22,
+    defaultPriceBasis: "b2b_net",
+    supportsCommissionDeduction: false,
+    commissionScope: "none",
+    defaultCommissionDeductionPkr: 0,
+    defaultTicketUmrahCommissionDeductionPkr: 0,
+    defaultTicketOtherCommissionDeductionPkr: 0,
+    seatFulfillmentMode: "held_allotment",
+    bankSettlementReady: true,
+    holdPolicySummary:
+      "Zero-2FA Sabre GDS+NDC (Hold: ON, Cancel/Issue: OFF); direct SV blocks.",
+    requiresPortal2fa: false,
+    defaultAutoPublishPackages: false,
+    defaultAutoPublishTickets: true,
+    defaultSeedIsActive: false,
+    defaultUmrahMarkupPkr: 20_000,
+    defaultTicketMarkupPkr: 4_000,
+    resoldStagingScopes: [],
+    prefixTokens: ["asb", "alsaboor"],
+    resoldUpstreamAliases: [
+      "alsaboor",
+      "al-saboor",
+      "portal_6a47f395cb7e30814815e0c7",
+    ],
+  },
+  {
+    key: "mct",
+    runnerKey: "mct",
+    adapter: "mct_mcp",
+    slug: "mct",
+    name: "MCT Travels",
+    shortLabel: "MCT Travels MCP",
+    codePrefix: "MCT",
+    defaultPort: 8798,
+    mcpDirName: "mct-mcp",
+    mcpHomeDirName: ".mct-mcp",
+    tokenHeader: "x-mct-token",
+    healthName: "mct-mcp",
+    exportMethod: "exportAlramlah",
+    supplierTier: "direct",
+    priorityRank: 24,
+    defaultPriceBasis: "b2b_net",
+    supportsCommissionDeduction: false,
+    commissionScope: "none",
+    defaultCommissionDeductionPkr: 0,
+    defaultTicketUmrahCommissionDeductionPkr: 0,
+    defaultTicketOtherCommissionDeductionPkr: 0,
+    seatFulfillmentMode: "held_allotment",
+    bankSettlementReady: true,
+    holdPolicySummary:
+      "Sole Tenant-C JSON publisher + direct MUX blocks (gms_id === null only, D-18).",
+    requiresPortal2fa: false,
+    defaultAutoPublishPackages: true,
+    defaultAutoPublishTickets: true,
+    defaultSeedIsActive: false,
+    defaultUmrahMarkupPkr: 20_000,
+    defaultTicketMarkupPkr: 4_000,
+    resoldStagingScopes: [],
+    prefixTokens: ["mct"],
+    resoldUpstreamAliases: ["mct", "tenant_c"],
+  },
+  {
+    key: "amaarshoaib",
+    runnerKey: "amaarshoaib",
+    adapter: "amaarshoaib_mcp",
+    slug: "amaarshoaib",
+    name: "Amaar Shoaib Tours",
+    shortLabel: "Amaar Shoaib MCP",
+    codePrefix: "AMS",
+    defaultPort: 8799,
+    mcpDirName: "amaarshoaib-mcp",
+    mcpHomeDirName: ".amaarshoaib-mcp",
+    tokenHeader: "x-amaarshoaib-token",
+    healthName: "amaarshoaib-mcp",
+    exportMethod: "exportAlramlah",
+    supplierTier: "direct",
+    priorityRank: 26,
+    defaultPriceBasis: "b2b_net",
+    supportsCommissionDeduction: false,
+    commissionScope: "none",
+    defaultCommissionDeductionPkr: 0,
+    defaultTicketUmrahCommissionDeductionPkr: 0,
+    defaultTicketOtherCommissionDeductionPkr: 0,
+    seatFulfillmentMode: "held_allotment",
+    bankSettlementReady: true,
+    holdPolicySummary:
+      "Direct SV Umrah blocks + visa/bus rates; broken NDC /flights/ skipped.",
+    requiresPortal2fa: false,
+    defaultAutoPublishPackages: false,
+    defaultAutoPublishTickets: true,
+    defaultSeedIsActive: false,
+    defaultUmrahMarkupPkr: 20_000,
+    defaultTicketMarkupPkr: 4_000,
+    resoldStagingScopes: [],
+    prefixTokens: ["ams", "ast", "amaar", "amaarshoaib"],
+    resoldUpstreamAliases: ["amaarshoaib", "amaar-shoaib"],
+  },
+  {
+    key: "alhaider",
+    runnerKey: "alhaider",
+    adapter: "alhaider_mcp",
+    slug: "alhaider",
+    name: "Al-Haider International",
+    shortLabel: "Al-Haider MCP",
+    codePrefix: "ALH",
+    defaultPort: 8796,
+    mcpDirName: "alhaider-mcp",
+    mcpHomeDirName: ".alhaider-mcp",
+    tokenHeader: "x-alhaider-token",
+    healthName: "alhaider-mcp",
+    exportMethod: "exportAlramlah",
+    supplierTier: "direct",
+    priorityRank: 28,
+    defaultPriceBasis: "b2b_net",
+    supportsCommissionDeduction: false,
+    commissionScope: "none",
+    defaultCommissionDeductionPkr: 0,
+    defaultTicketUmrahCommissionDeductionPkr: 0,
+    defaultTicketOtherCommissionDeductionPkr: 0,
+    seatFulfillmentMode: "held_allotment",
+    bankSettlementReady: true,
+    holdPolicySummary:
+      "Official REST API (10-token cap P-29); persist 1-yr Bearer token.",
+    requiresPortal2fa: false,
+    defaultAutoPublishPackages: false,
+    defaultAutoPublishTickets: true,
+    defaultSeedIsActive: false,
+    defaultUmrahMarkupPkr: 20_000,
+    defaultTicketMarkupPkr: 4_000,
+    resoldStagingScopes: [],
+    prefixTokens: ["alh", "alhaider"],
+    resoldUpstreamAliases: [
+      "alhaider",
+      "al-haider",
+      "portal_6a5f3dd5649a787125d1f92c",
+    ],
   },
   {
     key: "saer",
@@ -781,6 +945,22 @@ const VENDOR_SCRUB_PATTERNS: Readonly<
     "travel\\s*network(?:\\s*(?:&|and)\\s*tours?)?",
     "travels?network(?:\\.pk)?",
   ],
+  alhaider: [
+    "al[-\\s]?haider(?:\\s+(?:international|travels?(?:\\s*(?:&|and)\\s*tours?)?))?",
+    "alhaider(?:\\.(?:pk|com))?",
+  ],
+  alsaboor: [
+    "al[-\\s]?saboor(?:\\s+(?:portal|travels?(?:\\s*(?:&|and)\\s*tours?)?))?",
+    "alsaboor(?:\\.(?:pk|com))?",
+  ],
+  mct: [
+    "mct\\s+travels?(?:\\s*(?:&|and)\\s*tours?)?",
+    "mcttravels?(?:\\.(?:pk|com))?",
+  ],
+  amaarshoaib: [
+    "amaar\\s+shoaib(?:\\s+(?:tours?|travels?))?",
+    "amaarshoaib(?:\\.(?:pk|com))?",
+  ],
 }
 
 const CANONICAL_VENDOR_SCRUB_ORDER: readonly CanonicalVendorKey[] = [
@@ -792,6 +972,10 @@ const CANONICAL_VENDOR_SCRUB_ORDER: readonly CanonicalVendorKey[] = [
   "rahimia",
   "skypass",
   "kpttravels",
+  "alhaider",
+  "alsaboor",
+  "mct",
+  "amaarshoaib",
 ]
 
 const CANONICAL_VENDOR_SCRUB_SOURCE = (() => {

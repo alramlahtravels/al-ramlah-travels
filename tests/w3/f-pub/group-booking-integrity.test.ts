@@ -12,6 +12,7 @@ describe("F-PUB T-019 (OD-09d): Group Booking Cross-Package Guard, Seat/Status V
   const createdAppIds: string[] = []
   const createdDepartureIds: string[] = []
   const createdPackageIds: string[] = []
+  const createdSupplierIds: string[] = []
 
   after(async () => {
     if (createdAppIds.length > 0) {
@@ -19,15 +20,20 @@ describe("F-PUB T-019 (OD-09d): Group Booking Cross-Package Guard, Seat/Status V
         .delete(schema.applications)
         .where(inArray(schema.applications.id, createdAppIds))
     }
-    if (createdDepartureIds.length > 0) {
-      await db
-        .delete(schema.groupDepartures)
-        .where(inArray(schema.groupDepartures.id, createdDepartureIds))
-    }
     if (createdPackageIds.length > 0) {
       await db
-        .delete(schema.groupPackages)
-        .where(inArray(schema.groupPackages.id, createdPackageIds))
+        .delete(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, createdPackageIds))
+    }
+    if (createdDepartureIds.length > 0) {
+      await db
+        .delete(schema.umrahFlightGroups)
+        .where(inArray(schema.umrahFlightGroups.id, createdDepartureIds))
+    }
+    if (createdSupplierIds.length > 0) {
+      await db
+        .delete(schema.suppliers)
+        .where(inArray(schema.suppliers.id, createdSupplierIds))
     }
     await closeDatabasePool()
   })
@@ -43,97 +49,85 @@ describe("F-PUB T-019 (OD-09d): Group Booking Cross-Package Guard, Seat/Status V
     const [city] = await db.select().from(schema.departureCities).limit(1)
     assert.ok(city, "Expected at least one seeded departure city")
 
-    const [pkgPremium] = await db
-      .insert(schema.groupPackages)
+    const [supplier] = await db
+      .insert(schema.suppliers)
       .values({
-        slug: `fpub-t019-premium-${uid}`,
-        title: `FPUB T019 Premium 5-Star (${uid})`,
-        tier: "vip_5star",
-        durationDays: 15,
-        makkahNights: 7,
-        madinahNights: 7,
-        quadPricePkr: 650000,
-        triplePricePkr: 720000,
-        doublePricePkr: 810000,
-        infantPricePkr: 95000,
+        name: `FPUB T019 Supplier ${uid}`,
+        slug: `fpub-t019-sup-${uid}`,
+        codePrefix: `F19${uid.slice(0, 2).toUpperCase()}`,
+        vendorAdapter: "manual",
         isActive: true,
       })
       .returning()
+    assert.ok(supplier)
+    createdSupplierIds.push(supplier.id)
 
-    const [pkgEconomy] = await db
-      .insert(schema.groupPackages)
-      .values({
-        slug: `fpub-t019-economy-${uid}`,
-        title: `FPUB T019 Economy (${uid})`,
-        tier: "economy",
-        durationDays: 15,
-        makkahNights: 7,
-        madinahNights: 7,
-        quadPricePkr: 280000,
-        triplePricePkr: 310000,
-        doublePricePkr: 350000,
-        infantPricePkr: 80000,
-        isActive: true,
-      })
-      .returning()
-
-    assert.ok(pkgPremium && pkgEconomy)
-    createdPackageIds.push(pkgPremium.id, pkgEconomy.id)
-
-    // Foreign departure belonging to pkgPremium
+    // Foreign flight group belonging to pkgPremium
     const [depPremium] = await db
-      .insert(schema.groupDepartures)
+      .insert(schema.umrahFlightGroups)
       .values({
-        packageId: pkgPremium.id,
-        departureCityId: city.id,
         batchCode: `FPUB-PREM-${uid.toUpperCase()}`,
+        supplierId: supplier.id,
+        vendorExternalRef: `fpub-t019-fg-prem-${uid}`,
+        packageMode: "with_flight",
+        departureCityId: city.id,
         departureDate: futureDepDate,
         returnDate: futureRetDate,
+        durationDays: 15,
         totalSeats: 40,
         bookedSeats: 10,
         status: "open",
       })
       .returning()
 
-    // Economy open departure with exactly 3 remaining seats (totalSeats=20, bookedSeats=17)
+    // Economy open flight group with exactly 3 remaining seats (totalSeats=20, bookedSeats=17)
     const [depEconomyOpen] = await db
-      .insert(schema.groupDepartures)
+      .insert(schema.umrahFlightGroups)
       .values({
-        packageId: pkgEconomy.id,
-        departureCityId: city.id,
         batchCode: `FPUB-ECO-OPEN-${uid.toUpperCase()}`,
+        supplierId: supplier.id,
+        vendorExternalRef: `fpub-t019-fg-open-${uid}`,
+        packageMode: "with_flight",
+        departureCityId: city.id,
         departureDate: futureDepDate,
         returnDate: futureRetDate,
+        durationDays: 15,
         totalSeats: 20,
         bookedSeats: 17,
         status: "filling_fast",
       })
       .returning()
 
-    // Economy sold_out departure
+    // Economy sold_out flight group
     const [depEconomySoldOut] = await db
-      .insert(schema.groupDepartures)
+      .insert(schema.umrahFlightGroups)
       .values({
-        packageId: pkgEconomy.id,
-        departureCityId: city.id,
         batchCode: `FPUB-ECO-SOLD-${uid.toUpperCase()}`,
+        supplierId: supplier.id,
+        vendorExternalRef: `fpub-t019-fg-sold-${uid}`,
+        packageMode: "with_flight",
+        departureCityId: city.id,
         departureDate: futureDepDate,
         returnDate: futureRetDate,
+        durationDays: 15,
         totalSeats: 20,
         bookedSeats: 20,
         status: "sold_out",
       })
       .returning()
 
-    // Economy past-dated departure
+    // Economy past-dated flight group
     const [depEconomyPast] = await db
-      .insert(schema.groupDepartures)
+      .insert(schema.umrahFlightGroups)
       .values({
-        packageId: pkgEconomy.id,
-        departureCityId: city.id,
         batchCode: `FPUB-ECO-PAST-${uid.toUpperCase()}`,
+        supplierId: supplier.id,
+        vendorExternalRef: `fpub-t019-fg-past-${uid}`,
+        packageMode: "with_flight",
+        departureCityId: city.id,
         departureDate: pastDepDate,
         returnDate: pastRetDate,
+        durationDays: 15,
         totalSeats: 20,
         bookedSeats: 2,
         status: "open",
@@ -148,11 +142,107 @@ describe("F-PUB T-019 (OD-09d): Group Booking Cross-Package Guard, Seat/Status V
       depEconomyPast.id
     )
 
-    // 1. Cross-package mismatch (Economy package + Premium departure) MUST be rejected
+    const [pkgPremium] = await db
+      .insert(schema.umrahPackageOptions)
+      .values({
+        flightGroupId: depPremium.id,
+        slug: `fpub-t019-premium-${uid}`,
+        optionCode: `OPT-PREM-${uid.toUpperCase()}`,
+        title: `FPUB T019 Premium 5-Star (${uid})`,
+        tier: "vip_5star",
+        supplierId: supplier.id,
+        vendorExternalRef: `fpub-t019-opt-prem-${uid}`,
+        totalMakkahNights: 7,
+        totalMadinahNights: 7,
+        quadPkr: 650000,
+        triplePkr: 720000,
+        doublePkr: 810000,
+        infantPkr: 95000,
+        leadPricePkr: 650000,
+        isLeadOption: true,
+        isPublished: true,
+      })
+      .returning()
+
+    const [pkgEconomy] = await db
+      .insert(schema.umrahPackageOptions)
+      .values({
+        flightGroupId: depEconomyOpen.id,
+        slug: `fpub-t019-economy-${uid}`,
+        optionCode: `OPT-ECO-${uid.toUpperCase()}`,
+        title: `FPUB T019 Economy (${uid})`,
+        tier: "economy",
+        supplierId: supplier.id,
+        vendorExternalRef: `fpub-t019-opt-eco-${uid}`,
+        totalMakkahNights: 7,
+        totalMadinahNights: 7,
+        quadPkr: 280000,
+        triplePkr: 310000,
+        doublePkr: 350000,
+        infantPkr: 80000,
+        leadPricePkr: 280000,
+        isLeadOption: true,
+        isPublished: true,
+      })
+      .returning()
+
+    const [pkgEconomySoldOut] = await db
+      .insert(schema.umrahPackageOptions)
+      .values({
+        flightGroupId: depEconomySoldOut.id,
+        slug: `fpub-t019-soldout-${uid}`,
+        optionCode: `OPT-SOLD-${uid.toUpperCase()}`,
+        title: `FPUB T019 Economy SoldOut (${uid})`,
+        tier: "economy",
+        supplierId: supplier.id,
+        vendorExternalRef: `fpub-t019-opt-sold-${uid}`,
+        totalMakkahNights: 7,
+        totalMadinahNights: 7,
+        quadPkr: 280000,
+        triplePkr: 310000,
+        doublePkr: 350000,
+        infantPkr: 80000,
+        leadPricePkr: 280000,
+        isLeadOption: true,
+        isPublished: true,
+      })
+      .returning()
+
+    const [pkgEconomyPast] = await db
+      .insert(schema.umrahPackageOptions)
+      .values({
+        flightGroupId: depEconomyPast.id,
+        slug: `fpub-t019-past-${uid}`,
+        optionCode: `OPT-PAST-${uid.toUpperCase()}`,
+        title: `FPUB T019 Economy Past (${uid})`,
+        tier: "economy",
+        supplierId: supplier.id,
+        vendorExternalRef: `fpub-t019-opt-past-${uid}`,
+        totalMakkahNights: 7,
+        totalMadinahNights: 7,
+        quadPkr: 280000,
+        triplePkr: 310000,
+        doublePkr: 350000,
+        infantPkr: 80000,
+        leadPricePkr: 280000,
+        isLeadOption: true,
+        isPublished: true,
+      })
+      .returning()
+
+    assert.ok(pkgPremium && pkgEconomy && pkgEconomySoldOut && pkgEconomyPast)
+    createdPackageIds.push(
+      pkgPremium.id,
+      pkgEconomy.id,
+      pkgEconomySoldOut.id,
+      pkgEconomyPast.id
+    )
+
+    // 1. Cross-package mismatch (Economy option + Premium flight group) MUST be rejected
     const crossPkgRes = await submitGroupBookingApplication({
       clientSubmissionId: `fpub-t019-cross-${crypto.randomUUID()}`,
-      groupPackageId: pkgEconomy.id,
-      groupDepartureId: depPremium.id,
+      packageOptionId: pkgEconomy.id,
+      flightGroupId: depPremium.id,
       roomOccupancyTier: "quad",
       passengers: { adults: 2, children: 0, infants: 0 },
       contact: {
@@ -163,13 +253,13 @@ describe("F-PUB T-019 (OD-09d): Group Booking Cross-Package Guard, Seat/Status V
       _testIp: "198.51.100.71",
     })
     assert.equal(crossPkgRes.success, false)
-    assert.match(crossPkgRes.error ?? "", /does not belong to this group package/i)
+    assert.match(crossPkgRes.error ?? "", /does not belong to this flight group/i)
 
     // 2. Sold-out departure rejected
     const soldOutRes = await submitGroupBookingApplication({
       clientSubmissionId: `fpub-t019-soldout-${crypto.randomUUID()}`,
-      groupPackageId: pkgEconomy.id,
-      groupDepartureId: depEconomySoldOut.id,
+      packageOptionId: pkgEconomySoldOut.id,
+      flightGroupId: depEconomySoldOut.id,
       roomOccupancyTier: "quad",
       passengers: { adults: 1, children: 0, infants: 0 },
       contact: {
@@ -185,8 +275,8 @@ describe("F-PUB T-019 (OD-09d): Group Booking Cross-Package Guard, Seat/Status V
     // 3. Past departure rejected
     const pastRes = await submitGroupBookingApplication({
       clientSubmissionId: `fpub-t019-past-${crypto.randomUUID()}`,
-      groupPackageId: pkgEconomy.id,
-      groupDepartureId: depEconomyPast.id,
+      packageOptionId: pkgEconomyPast.id,
+      flightGroupId: depEconomyPast.id,
       roomOccupancyTier: "quad",
       passengers: { adults: 1, children: 0, infants: 0 },
       contact: {
@@ -202,8 +292,8 @@ describe("F-PUB T-019 (OD-09d): Group Booking Cross-Package Guard, Seat/Status V
     // 4. Seat overflow rejected (4 seated pilgrims > 3 remaining seats)
     const seatOverflowRes = await submitGroupBookingApplication({
       clientSubmissionId: `fpub-t019-overflow-${crypto.randomUUID()}`,
-      groupPackageId: pkgEconomy.id,
-      groupDepartureId: depEconomyOpen.id,
+      packageOptionId: pkgEconomy.id,
+      flightGroupId: depEconomyOpen.id,
       roomOccupancyTier: "quad",
       passengers: { adults: 3, children: 1, infants: 0 },
       contact: {
@@ -220,9 +310,9 @@ describe("F-PUB T-019 (OD-09d): Group Booking Cross-Package Guard, Seat/Status V
     //    And per OD-09d, bookedSeats remains 17 (soft-held until admin confirmation)!
     const validRes = await submitGroupBookingApplication({
       clientSubmissionId: `fpub-t019-valid-${crypto.randomUUID()}`,
-      groupPackageId: pkgEconomy.id,
-      groupDepartureId: depEconomyOpen.id,
-      roomOccupancyTier: "quad",
+      packageOptionId: pkgEconomy.id,
+      flightGroupId: depEconomyOpen.id,
+      roomOccupancyTier: "triple",
       passengers: { adults: 2, children: 1, infants: 2 },
       contact: {
         customerName: "Valid Family Pilgrim",
@@ -235,11 +325,11 @@ describe("F-PUB T-019 (OD-09d): Group Booking Cross-Package Guard, Seat/Status V
     assert.ok(validRes.applicationId)
     createdAppIds.push(validRes.applicationId)
 
-    // 3 * 280,000 + 2 * 80,000 = 840,000 + 160,000 = 1,000,000 PKR
-    assert.equal(validRes.estimatedTotalPkr, 1000000)
+    // 3 * 310,000 + 2 * 80,000 = 930,000 + 160,000 = 1,090,000 PKR
+    assert.equal(validRes.estimatedTotalPkr, 1090000)
 
-    const reloadedDep = await db.query.groupDepartures.findFirst({
-      where: eq(schema.groupDepartures.id, depEconomyOpen.id),
+    const reloadedDep = await db.query.umrahFlightGroups.findFirst({
+      where: eq(schema.umrahFlightGroups.id, depEconomyOpen.id),
     })
     assert.equal(
       reloadedDep?.bookedSeats,

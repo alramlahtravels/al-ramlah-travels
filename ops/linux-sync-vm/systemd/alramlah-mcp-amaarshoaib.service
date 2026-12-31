@@ -1,0 +1,33 @@
+[Unit]
+Description=Al Ramlah Travels Amaar Shoaib Travels MCP Coordinator (127.0.0.1:8799, Pure HTTP)
+After=network-online.target
+PartOf=alramlah-mcp-coordinators.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/alramlah/amaarshoaib-mcp
+Environment=NODE_ENV=production
+Environment=AMAARSHOAIB_MCP_PORT=8799
+Environment=AMAARSHOAIB_MCP_HOME=/var/lib/alramlah/mcp/amaarshoaib
+Environment=AMAARSHOAIB_MCP_ENV_FILE=/etc/alramlah/env/mcp-amaarshoaib.env
+EnvironmentFile=/etc/alramlah/env/mcp-amaarshoaib.env
+Environment=AMAARSHOAIB_MCP_HOST=127.0.0.1
+# Canonical non-symlinked entrypoint for pure-HTTP Journey Online coordinator.
+ExecStart=/usr/bin/node /opt/alramlah/amaarshoaib-mcp/dist/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+UMask=0077
+MemoryHigh=96M
+MemoryMax=128M
+CPUQuota=50%
+TasksMax=64
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=alramlah-mcp-amaarshoaib
+
+[Install]
+WantedBy=alramlah-mcp-coordinators.target

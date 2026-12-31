@@ -44,7 +44,6 @@ if (process.env.NODE_ENV === "test") {
     "GEMINI_API_KEY",
     "GOOGLE_GENERATIVE_AI_API_KEY",
     "OPENAI_API_KEY",
-    "COMPOSIO_API_KEY",
   ]) {
     process.env[key] = ""
   }
@@ -206,10 +205,6 @@ describe("F-ADMIN T-075 & OD-07: Super-Admin RBAC, Audit Logging, Zero Set-Cooki
             distanceLabel: "200m Haram Courtyard",
             accessType: "walking",
             imageUrl: "https://alramlahtravels.com/images/makkah.jpg",
-            doublePriceSar: 500,
-            triplePriceSar: 600,
-            quadPriceSar: 700,
-            sharingPriceSar: 200,
             amenities: [],
             galleryUrls: [],
             isFeatured: false,

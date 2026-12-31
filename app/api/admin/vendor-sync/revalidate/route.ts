@@ -226,7 +226,7 @@ export async function POST(request: Request) {
       return nextRevision
     })
 
-    const adminPaths = ["/admin/studio", "/admin/catalog"] as const
+    const adminPaths = ["/admin/inventory", "/admin/sync", "/admin/catalog"] as const
     for (const adminPath of adminPaths) {
       try {
         revalidatePath(adminPath)

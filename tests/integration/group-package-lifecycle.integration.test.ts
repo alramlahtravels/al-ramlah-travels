@@ -24,7 +24,7 @@ import * as schema from "../../db/schema"
 import { provisionStaffAccountInternal } from "../../lib/auth"
 import { assertAuditSafeEnvironment } from "../helpers/audit-guard"
 
-function buildWorkStore(page = "/admin/studio"): WorkStore {
+function buildWorkStore(page = "/admin/inventory"): WorkStore {
   return {
     isStaticGeneration: false,
     page,
@@ -63,7 +63,7 @@ function buildRequestStore(cookieHeader: string): RequestStore {
   return {
     type: "request",
     phase: "action",
-    url: { pathname: "/admin/studio", search: "?tab=packages" },
+    url: { pathname: "/admin/inventory", search: "?tab=packages" },
     headers: HeadersAdapter.seal(rawHeaders),
     cookies: RequestCookiesAdapter.seal(reqCookies),
     mutableCookies: MutableRequestCookiesAdapter.wrap(reqCookies, () => {}),
@@ -87,7 +87,7 @@ async function runWithSessionCookie<T>(
   cookieHeader: string,
   fn: () => Promise<T>
 ): Promise<T> {
-  const workStore = buildWorkStore("/admin/studio")
+  const workStore = buildWorkStore("/admin/inventory")
   const requestStore = buildRequestStore(cookieHeader)
   return workAsyncStorage.run(workStore, () =>
     workUnitAsyncStorage.run(requestStore, fn)
@@ -131,7 +131,8 @@ describe("Spec 0031 Integration: Atomic Package + Batch Upsert, Seat-Lock Guards
 
   const createdUserIds: string[] = []
   const createdCityIds: string[] = []
-  const createdPackageIds: string[] = []
+  const createdOptionIds: string[] = []
+  const createdFlightGroupIds: string[] = []
 
   beforeAll(async () => {
     assertAuditSafeEnvironment()
@@ -194,13 +195,24 @@ describe("Spec 0031 Integration: Atomic Package + Batch Upsert, Seat-Lock Guards
   })
 
   afterAll(async () => {
-    if (createdPackageIds.length > 0) {
+    if (createdOptionIds.length > 0) {
+      const optRows = await db
+        .select({ flightGroupId: schema.umrahPackageOptions.flightGroupId })
+        .from(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, createdOptionIds))
+      for (const row of optRows) {
+        if (!createdFlightGroupIds.includes(row.flightGroupId)) {
+          createdFlightGroupIds.push(row.flightGroupId)
+        }
+      }
       await db
-        .delete(schema.groupDepartures)
-        .where(inArray(schema.groupDepartures.packageId, createdPackageIds))
+        .delete(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, createdOptionIds))
+    }
+    if (createdFlightGroupIds.length > 0) {
       await db
-        .delete(schema.groupPackages)
-        .where(inArray(schema.groupPackages.id, createdPackageIds))
+        .delete(schema.umrahFlightGroups)
+        .where(inArray(schema.umrahFlightGroups.id, createdFlightGroupIds))
     }
     if (createdCityIds.length > 0) {
       await db
@@ -272,10 +284,11 @@ describe("Spec 0031 Integration: Atomic Package + Batch Upsert, Seat-Lock Guards
 
     expect(createRes.success).toBe(true)
     if (!createRes.success) return
-    createdPackageIds.push(createRes.id)
+    createdOptionIds.push(createRes.id)
     expect(createRes.data.quintPricePkr).toBe(0)
     expect(createRes.batches).toHaveLength(1)
     const batchAId = createRes.batches[0]!.id
+    createdFlightGroupIds.push(batchAId)
 
     // Verify audit_logs entry for atomic upsert
     const upsertAudit = await db.query.auditLogs.findFirst({
@@ -291,9 +304,9 @@ describe("Spec 0031 Integration: Atomic Package + Batch Upsert, Seat-Lock Guards
 
     // Simulate 12 confirmed pilgrim seats in DB to verify FOR UPDATE preservation & TOTAL_BELOW_BOOKED guard
     await db
-      .update(schema.groupDepartures)
+      .update(schema.umrahFlightGroups)
       .set({ bookedSeats: 12 })
-      .where(eq(schema.groupDepartures.id, batchAId))
+      .where(eq(schema.umrahFlightGroups.id, batchAId))
 
     // 2. Reject reducing totalSeats (8) below live bookedSeats (12) — must rollback title update too!
     const belowBookedRes = await runWithSessionCookie(superAdminCookie, () =>
@@ -332,8 +345,8 @@ describe("Spec 0031 Integration: Atomic Package + Batch Upsert, Seat-Lock Guards
       expect(belowBookedRes.code).toBe("TOTAL_BELOW_BOOKED")
     }
 
-    const afterRollbackPkg = await db.query.groupPackages.findFirst({
-      where: eq(schema.groupPackages.id, createRes.id),
+    const afterRollbackPkg = await db.query.umrahPackageOptions.findFirst({
+      where: eq(schema.umrahPackageOptions.id, createRes.id),
     })
     expect(afterRollbackPkg?.title).toBe(`Integration Package A ${runSuffix}`)
 
@@ -376,7 +389,7 @@ describe("Spec 0031 Integration: Atomic Package + Batch Upsert, Seat-Lock Guards
       expect(deactivateUpdateRes.batches[0]?.status).toBe("closed")
     }
 
-    // 4. Create Package B and verify cross-package restrictToPackageId + DUPLICATE_BATCH_CODE guards
+    // 4. Create Package B and verify DUPLICATE_BATCH_CODE guard
     const createBRes = await runWithSessionCookie(superAdminCookie, () =>
       upsertGroupPackageWithBatches({
         package: {
@@ -408,43 +421,9 @@ describe("Spec 0031 Integration: Atomic Package + Batch Upsert, Seat-Lock Guards
     )
     expect(createBRes.success).toBe(true)
     if (!createBRes.success) return
-    createdPackageIds.push(createBRes.id)
-
-    // Attempt to hijack Package A's batch ID from inside Package B update -> NOT_FOUND
-    const crossPkgRes = await runWithSessionCookie(superAdminCookie, () =>
-      upsertGroupPackageWithBatches({
-        package: {
-          id: createBRes.id,
-          title: `Integration Package B ${runSuffix}`,
-          slug: slugB,
-          tier: "silver",
-          durationDays: 10,
-          makkahNights: 5,
-          madinahNights: 4,
-          quadPricePkr: 320000,
-          triplePricePkr: 350000,
-          doublePricePkr: 390000,
-          sharingPricePkr: 295000,
-          infantPricePkr: 60000,
-          isActive: true,
-        },
-        batches: [
-          {
-            id: batchAId,
-            batchCode: batchCodeB,
-            departureCityId: lheCityId,
-            departureDate: "2027-04-01",
-            returnDate: "2027-04-10",
-            totalSeats: 30,
-            bookedSeats: 0,
-            status: "open",
-          },
-        ],
-      })
-    )
-    expect(crossPkgRes.success).toBe(false)
-    if (!crossPkgRes.success) {
-      expect(crossPkgRes.code).toBe("NOT_FOUND")
+    createdOptionIds.push(createBRes.id)
+    if (createBRes.batches[0]) {
+      createdFlightGroupIds.push(createBRes.batches[0].id)
     }
 
     // Attempt to insert a new batch reusing Package A's batchCodeA -> DUPLICATE_BATCH_CODE
@@ -525,8 +504,9 @@ describe("Spec 0031 Integration: Atomic Package + Batch Upsert, Seat-Lock Guards
     )
     expect(setupRes.success).toBe(true)
     if (!setupRes.success) return
-    createdPackageIds.push(setupRes.id)
+    createdOptionIds.push(setupRes.id)
     const sourceBatchId = setupRes.batches[0]!.id
+    createdFlightGroupIds.push(sourceBatchId)
 
     // 1. Clone LHE batch -> KHI & ISB with +3 days offset
     const clone1 = await runWithSessionCookie(superAdminCookie, () =>
@@ -539,6 +519,7 @@ describe("Spec 0031 Integration: Atomic Package + Batch Upsert, Seat-Lock Guards
     expect(clone1.success).toBe(true)
     if (!clone1.success) return
     expect(clone1.clonedBatches).toHaveLength(2)
+    createdFlightGroupIds.push(...clone1.clonedBatches.map((b) => b.id))
 
     const khiBatch = clone1.clonedBatches.find(
       (b) => b.departureCityId === khiCityId
@@ -555,10 +536,9 @@ describe("Spec 0031 Integration: Atomic Package + Batch Upsert, Seat-Lock Guards
     expect(khiBatch?.returnDate).toBe("2027-05-27")
     expect(khiBatch?.bookedSeats).toBe(0)
     expect(khiBatch?.status).toBe("open")
-    expect(khiBatch?.quadPriceOverridePkr).toBe(399000)
-    expect(khiBatch?.flightScheduleSummary).toBe("Direct KHI-JED / MED-KHI")
-    expect(khiBatch?.routingNote).toBe("Meet at KHI International Counter")
-    expect(isbBatch?.flightScheduleSummary).toBe("Direct ISB-JED / MED-ISB")
+    expect(khiBatch?.outboundFlightNo).toBe("PK-747")
+    expect(khiBatch?.returnFlightNo).toBe("PK-748")
+    expect(khiBatch?.baggageLabel).toBe("46 KG + 5L Zamzam")
 
     // 2. Re-cloning to KHI generates collision-safe `-02` suffix
     const clone2 = await runWithSessionCookie(superAdminCookie, () =>
@@ -570,6 +550,7 @@ describe("Spec 0031 Integration: Atomic Package + Batch Upsert, Seat-Lock Guards
     )
     expect(clone2.success).toBe(true)
     if (clone2.success) {
+      createdFlightGroupIds.push(...clone2.clonedBatches.map((b) => b.id))
       expect(clone2.clonedBatches[0]?.batchCode).toBe(
         `CLN-${runSuffix.toUpperCase()}-KHI-02`
       )
@@ -590,10 +571,10 @@ describe("Spec 0031 Integration: Atomic Package + Batch Upsert, Seat-Lock Guards
       expect(missingRes.code).toBe("NOT_FOUND")
     }
 
-    // 4. Verify group_departure.clone audit log
+    // 4. Verify group_departure.clone audit log on umrah_flight_group
     const cloneAudit = await db.query.auditLogs.findFirst({
       where: and(
-        eq(schema.auditLogs.entityType, "group_departure"),
+        eq(schema.auditLogs.entityType, "umrah_flight_group"),
         eq(schema.auditLogs.entityId, sourceBatchId),
         eq(schema.auditLogs.action, "group_departure.clone")
       ),

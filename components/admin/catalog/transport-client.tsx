@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { useState, useTransition } from "react"
+import Link from "next/link"
 import { useRouter } from "next/navigation"
 import Image from "next/image"
 import { VehicleData, VehicleDialog } from "./vehicle-dialog"
@@ -68,6 +69,7 @@ import {
   Coins,
   Compass,
   Edit2,
+  ExternalLink,
   Loader2,
   Table as TableIcon,
   Train,
@@ -333,6 +335,10 @@ export function TransportClient({
   async function handleSaveRate(e: React.FormEvent) {
     e.preventDefault()
     if (!editingCell) return
+    if (!Number.isFinite(modalRateSar) || modalRateSar <= 0) {
+      setRateError("Transport rate must be greater than 0 SAR.")
+      return
+    }
     setRateSaving(true)
     setRateError(null)
 
@@ -394,7 +400,20 @@ export function TransportClient({
             Route × Vehicle SAR rate matrix.
           </p>
         </div>
-        <div>
+        <div className="flex flex-wrap items-center gap-2">
+          {canManageCatalog && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              nativeButton={false}
+              render={<Link href="/admin/inventory?tab=rates" />}
+              className="cursor-pointer gap-1.5 bg-background"
+            >
+              <span>D-10 Rate Cards</span>
+              <ExternalLink className="size-3.5" aria-hidden="true" />
+            </Button>
+          )}
           {canManageCatalog &&
             (activeTab === "vehicles" ? (
               <VehicleDialog />
@@ -833,8 +852,12 @@ export function TransportClient({
                   <span>Interactive Route × Vehicle SAR Rate Matrix</span>
                 </h3>
                 <p className="text-xs text-muted-foreground">
-                  Click any cell in the 2D grid to update or set the customized
-                  SAR rate for that specific sector and vehicle model.
+                  Click any cell to save a direct private-vehicle SAR tariff in{" "}
+                  <code className="font-mono text-foreground">
+                    transport_rate_cards
+                  </code>
+                  . Multi-vendor, seasonal, and shared-bus cards live under
+                  Inventory &rarr; D-10 Rate Cards.
                 </p>
               </div>
             </div>
@@ -984,7 +1007,7 @@ export function TransportClient({
                 <Input
                   id="m-rate-sar"
                   type="number"
-                  min={0}
+                  min={1}
                   value={modalRateSar}
                   onChange={(e) => setModalRateSar(Number(e.target.value))}
                   required

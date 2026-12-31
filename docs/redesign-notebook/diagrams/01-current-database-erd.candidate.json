@@ -1,0 +1,726 @@
+{
+  "schema_version": 1,
+  "diagram_type": "erd",
+  "meta": {
+    "title": "Al Ramlah Travels — Current Core Database Model (20 Operational Tables + 7 Structural Cracks)",
+    "locale": "en",
+    "output": "docs/redesign-notebook/diagrams/01-current-database-erd.html",
+    "quality_profile": "standard",
+    "repository": {
+      "url": "https://github.com/alramlahtravels/al-ramlah-travels",
+      "provider": "github",
+      "revision": "387f1434c6bc4fe445f9e4df058e2de4ad17d2b8"
+    },
+    "views": [
+      {
+        "id": "sync-tangle",
+        "label": "Crack #2: 3-Way Package/Sync Tangle",
+        "focus": [
+          "suppliers",
+          "vendor_sync_items",
+          "group_packages",
+          "group_departures",
+          "group_tickets"
+        ],
+        "note": "One flight with 15-512 hotel combos spans group_packages, group_departures, and vendor_sync_items.payload_json."
+      },
+      {
+        "id": "split-rates",
+        "label": "Crack #1: Split-Brain Component Rates",
+        "focus": [
+          "suppliers",
+          "vendor_catalog_rates",
+          "hotel_aliases",
+          "hotels",
+          "visa_rates",
+          "transport_sectors",
+          "vehicles",
+          "transport_rates"
+        ],
+        "note": "vendor_catalog_rates syncs vendor hotel/visa/transport rates, while Builder & Catalog still read flat manual tables."
+      },
+      {
+        "id": "booking-bottleneck",
+        "label": "Crack #3 & #5: Single-Supplier Booking Hub",
+        "focus": [
+          "suppliers",
+          "applications",
+          "application_hotel_stays",
+          "application_transport_segments",
+          "application_payments",
+          "application_travellers",
+          "application_documents"
+        ],
+        "note": "applications has 90 columns and only ONE supplier_id/supplier_pnr — cannot split multi-vendor custom bookings."
+      }
+    ]
+  },
+  "layout": {
+    "mode": "grid",
+    "gapX": 72,
+    "gapY": 56
+  },
+  "entities": [
+    {
+      "id": "suppliers",
+      "label": "suppliers",
+      "sublabel": "8 MCPs + manual · markups & commission rules",
+      "tag": "Suppliers & Sync",
+      "row": 0,
+      "col": 0,
+      "sources": [{ "path": "db/schema/suppliers.ts", "line": 75, "end_line": 157 }],
+      "detail": "Master B2B supplier registry storing adapter enum, direct/consolidator/reseller tier, priority rank, package/ticket/infant/CWB markups, Umrah & ticket commission deductions, and fulfillment mode.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "slug", "type": "varchar(64)", "key": "uk" },
+        { "name": "vendor_adapter", "type": "enum(9)", "key": "uk" },
+        { "name": "supplier_tier", "type": "enum(direct|consolidator|reseller)" },
+        { "name": "priority_rank", "type": "int" },
+        { "name": "default_price_basis", "type": "enum(b2b_net|commission_gross|public_retail)" },
+        { "name": "umrah_markup_value", "type": "int" },
+        { "name": "ticket_markup_value", "type": "int" },
+        { "name": "commission_deduction_pkr", "type": "int" },
+        { "name": "ticket_umrah_commission_pkr", "type": "int" },
+        { "name": "seat_fulfillment_mode", "type": "enum(3)" }
+      ]
+    },
+    {
+      "id": "vendor_sync_items",
+      "label": "vendor_sync_items",
+      "sublabel": "Staging mirror + hidden #1..#512 hotel matrix",
+      "tag": "Suppliers & Sync",
+      "row": 1,
+      "col": 0,
+      "sources": [{ "path": "db/schema/suppliers.ts", "line": 164, "end_line": 216 }],
+      "detail": "Stores raw/compacted JSONB payloads per (supplier_id, vendor_external_ref) and holds the authoritative #1..#512 hotel options matrix read by flight-matrix-engine.ts.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "vendor_external_ref", "type": "varchar(160)", "key": "uk" },
+        { "name": "item_kind", "type": "enum(umrah_package|group_ticket)" },
+        { "name": "flight_group_key", "type": "varchar(160)" },
+        { "name": "upstream_source", "type": "varchar(64)" },
+        { "name": "status", "type": "enum(staged|published|dismissed|removed|quarantined)" },
+        { "name": "payload_json", "type": "jsonb (compact hotel matrix)" },
+        { "name": "published_package_id", "type": "uuid", "key": "fk", "references": "group_packages.id" },
+        { "name": "published_departure_id", "type": "uuid", "key": "fk", "references": "group_departures.id" },
+        { "name": "published_ticket_id", "type": "uuid", "key": "fk", "references": "group_tickets.id" }
+      ]
+    },
+    {
+      "id": "vendor_catalog_rates",
+      "label": "vendor_catalog_rates",
+      "sublabel": "Synced hotel/visa/transport rates (UNUSED!)",
+      "tag": "Suppliers & Sync",
+      "row": 2,
+      "col": 0,
+      "sources": [{ "path": "db/schema/suppliers.ts", "line": 261, "end_line": 316 }],
+      "detail": "CRACK #1: Populated by vendor sync for hotel_nightly, umrah_visa, and transport_route rates, but completely disconnected from Custom Journey Builder and /admin/catalog.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "rate_kind", "type": "enum(hotel_nightly|umrah_visa|transport_route)" },
+        { "name": "vendor_ref", "type": "varchar(160)", "key": "uk" },
+        { "name": "hotel_id", "type": "uuid", "key": "fk", "references": "hotels.id" },
+        { "name": "primary_net_pkr", "type": "bigint" },
+        { "name": "currency", "type": "varchar(8) (PKR|SAR)" },
+        { "name": "roe_pkr_per_sar", "type": "numeric(8,4)" },
+        { "name": "valid_from", "type": "date" },
+        { "name": "valid_until", "type": "date" },
+        { "name": "rates_jsonb", "type": "jsonb" }
+      ]
+    },
+    {
+      "id": "hotel_aliases",
+      "label": "hotel_aliases",
+      "sublabel": "Vendor hotel name/GUID → canonical hotel",
+      "tag": "Suppliers & Sync",
+      "row": 3,
+      "col": 0,
+      "sources": [{ "path": "db/schema/suppliers.ts", "line": 227, "end_line": 259 }],
+      "detail": "3-tier canonical Haramain hotel resolution cache mapping vendor names and external GUIDs (e.g. Rahimia HotelOid) to canonical hotels.id.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "hotel_id", "type": "uuid", "key": "fk", "references": "hotels.id" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "city", "type": "enum(makkah|madinah)" },
+        { "name": "normalized_alias", "type": "varchar(160)", "key": "uk" },
+        { "name": "vendor_hotel_ref", "type": "varchar(160)" }
+      ]
+    },
+    {
+      "id": "vendor_sync_runs",
+      "label": "vendor_sync_runs",
+      "sublabel": "Per-phase sync telemetry & drop-breaker log",
+      "tag": "Suppliers & Sync",
+      "row": 4,
+      "col": 0,
+      "sources": [{ "path": "db/schema/suppliers.ts", "line": 322, "end_line": 362 }],
+      "detail": "Tracks every scheduled/manual/bootstrap sync phase with fetched/changed/published/staged/quarantined/closed counts, cooldown timers, and drop-ratio telemetry.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "run_id", "type": "varchar(64)" },
+        { "name": "phase", "type": "varchar(24)" },
+        { "name": "status", "type": "varchar(32)" },
+        { "name": "cooldown_until", "type": "timestamptz" },
+        { "name": "items_fetched", "type": "int" },
+        { "name": "items_quarantined", "type": "int" }
+      ]
+    },
+    {
+      "id": "group_packages",
+      "label": "group_packages",
+      "sublabel": "Umrah headers + lead hotel + 7 retail/net tiers",
+      "tag": "Sellable Inventory",
+      "row": 0,
+      "col": 1,
+      "sources": [{ "path": "db/schema/packages.ts", "line": 76, "end_line": 212 }],
+      "detail": "CRACK #2 & #6: Holds only the #1 lead Makkah/Madinah hotel pair + bolted-on stay_legs_json + legacy multi_hotel_options JSONB alongside retail and wholesale net PKR tiers.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "slug", "type": "text", "key": "uk" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "makkah_hotel_id", "type": "uuid", "key": "fk", "references": "hotels.id" },
+        { "name": "madinah_hotel_id", "type": "uuid", "key": "fk", "references": "hotels.id" },
+        { "name": "package_mode", "type": "enum(with_flight|land_only)" },
+        { "name": "visibility_mode", "type": "enum(live|backup_standby)" },
+        { "name": "stay_legs_json", "type": "jsonb (StayLeg[])" },
+        { "name": "multi_hotel_options", "type": "jsonb (legacy)" },
+        { "name": "sharing..double_price_pkr", "type": "bigint (7 retail tiers)" },
+        { "name": "net_sharing..infant_pkr", "type": "bigint (7 net tiers)" }
+      ]
+    },
+    {
+      "id": "group_departures",
+      "label": "group_departures",
+      "sublabel": "Flight dates, segments & FOR UPDATE seats",
+      "tag": "Sellable Inventory",
+      "row": 1,
+      "col": 1,
+      "sources": [{ "path": "db/schema/packages.ts", "line": 214, "end_line": 308 }],
+      "detail": "Stores flight departure dates, segmentsJson, canonicalFlightKey, and atomic total_seats/booked_seats locked via SELECT FOR UPDATE only on approved status.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "package_id", "type": "uuid", "key": "fk", "references": "group_packages.id" },
+        { "name": "batch_code", "type": "varchar(32)", "key": "uk" },
+        { "name": "canonical_flight_key", "type": "varchar(160)" },
+        { "name": "departure_date", "type": "date" },
+        { "name": "return_date", "type": "date" },
+        { "name": "total_seats", "type": "int" },
+        { "name": "booked_seats", "type": "int" },
+        { "name": "status", "type": "enum(open|filling_fast|sold_out|closed)" },
+        { "name": "segments_json", "type": "jsonb" }
+      ]
+    },
+    {
+      "id": "group_tickets",
+      "label": "group_tickets",
+      "sublabel": "Standalone Economy blocks (5 categories)",
+      "tag": "Sellable Inventory",
+      "row": 2,
+      "col": 1,
+      "sources": [{ "path": "db/schema/packages.ts", "line": 314, "end_line": 437 }],
+      "detail": "Standalone Economy group seat blocks across umrah, ksa_one_way, uae_one_way, gulf_other, uk_other with atomic FOR UPDATE seat holds. Zero live GDS/NDC flight support.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "ticket_code", "type": "varchar(48)", "key": "uk" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "category", "type": "enum(5)" },
+        { "name": "canonical_ticket_key", "type": "varchar(160)" },
+        { "name": "outbound_date", "type": "date" },
+        { "name": "return_date", "type": "date" },
+        { "name": "adult_price_pkr", "type": "bigint" },
+        { "name": "net_adult_pkr", "type": "bigint" },
+        { "name": "total_seats", "type": "int" },
+        { "name": "booked_seats", "type": "int" }
+      ]
+    },
+    {
+      "id": "hajj_packages",
+      "label": "hajj_packages",
+      "sublabel": "Indicative Hajj 2027 Maktab catalog",
+      "tag": "Sellable Inventory",
+      "row": 3,
+      "col": 1,
+      "sources": [{ "path": "db/schema/packages.ts", "line": 443, "end_line": 489 }],
+      "detail": "Non-binding indicative Hajj 2027 Maktab packages for pre-registration inquiries (OD-09e).",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "slug", "type": "varchar(96)", "key": "uk" },
+        { "name": "season_year", "type": "int" },
+        { "name": "maktab_tier", "type": "varchar(32)" },
+        { "name": "indicative_sharing_pkr", "type": "bigint" },
+        { "name": "is_indicative", "type": "boolean" }
+      ]
+    },
+    {
+      "id": "hotels",
+      "label": "hotels",
+      "sublabel": "Canonical hotel identity + FLAT manual SAR",
+      "tag": "Catalog & Tariffs",
+      "row": 0,
+      "col": 2,
+      "sources": [{ "path": "db/schema/catalog.ts", "line": 162, "end_line": 240 }],
+      "detail": "CRACK #1: Mixes master hotel profile (GPS, photos, distance, is_verified) with a single flat rate window (quad/triple/double_price_sar, valid_from/until) — cannot store seasonal slabs or Thu/Fri weekend pricing.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "city", "type": "enum(makkah|madinah)", "key": "uk" },
+        { "name": "canonical_key", "type": "varchar(160)", "key": "uk" },
+        { "name": "name", "type": "text" },
+        { "name": "star_rating", "type": "int" },
+        { "name": "distance_meters", "type": "int" },
+        { "name": "sharing..double_price_sar", "type": "int (flat manual!)" },
+        { "name": "valid_from", "type": "date" },
+        { "name": "valid_until", "type": "date" },
+        { "name": "is_verified", "type": "boolean" }
+      ]
+    },
+    {
+      "id": "visa_rates",
+      "label": "visa_rates",
+      "sublabel": "2 manual rows (short_term / long_term)",
+      "tag": "Catalog & Tariffs",
+      "row": 1,
+      "col": 2,
+      "sources": [{ "path": "db/schema/catalog.ts", "line": 68, "end_line": 103 }],
+      "detail": "Manual Umrah visa table with fixed PKR for Visa Only and 4 hardcoded Masar SAR bracket columns (10d/15d/21d/28d). No supplier FK or validity dates.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "tier", "type": "enum(short_term|long_term)", "key": "uk" },
+        { "name": "max_days", "type": "int" },
+        { "name": "price_pkr", "type": "int" },
+        { "name": "without_masar_price_sar", "type": "int" },
+        { "name": "with_masar_10..28_days_sar", "type": "int (4 cols)" }
+      ]
+    },
+    {
+      "id": "transport_sectors",
+      "label": "transport_sectors",
+      "sublabel": "Point-to-point KSA routes (JED_MAK, etc.)",
+      "tag": "Catalog & Tariffs",
+      "row": 2,
+      "col": 2,
+      "sources": [{ "path": "db/schema/catalog.ts", "line": 286, "end_line": 318 }],
+      "detail": "Point-to-point ground routes with train flag and shared bus per-pax SAR rate; does not model full 4-leg roundtrip vendor bundles.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "code", "type": "varchar(32)", "key": "uk" },
+        { "name": "origin_city", "type": "text" },
+        { "name": "destination_city", "type": "text" },
+        { "name": "supports_train", "type": "boolean" },
+        { "name": "shared_bus_rate_sar_per_pax", "type": "int" }
+      ]
+    },
+    {
+      "id": "vehicles",
+      "label": "vehicles",
+      "sublabel": "Fleet classes (sedan..bus, train)",
+      "tag": "Catalog & Tariffs",
+      "row": 3,
+      "col": 2,
+      "sources": [{ "path": "db/schema/catalog.ts", "line": 249, "end_line": 284 }],
+      "detail": "Road fleet + train definitions with seat/luggage capacity and fallback default/ziyarat SAR rates.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "name", "type": "text" },
+        { "name": "category", "type": "enum(sedan|suv|van|minibus|bus|train)" },
+        { "name": "seat_capacity", "type": "int" },
+        { "name": "luggage_capacity", "type": "int" },
+        { "name": "default_rate_sar", "type": "int" }
+      ]
+    },
+    {
+      "id": "transport_rates",
+      "label": "transport_rates",
+      "sublabel": "Manual 2D sector × vehicle matrix",
+      "tag": "Catalog & Tariffs",
+      "row": 4,
+      "col": 2,
+      "sources": [{ "path": "db/schema/catalog.ts", "line": 324, "end_line": 351 }],
+      "detail": "Single manual SAR rate per (sector_id, vehicle_id) — no supplier linkage, no Ramadan/peak season validity windows.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "sector_id", "type": "uuid", "key": "fk", "references": "transport_sectors.id" },
+        { "name": "vehicle_id", "type": "uuid", "key": "fk", "references": "vehicles.id" },
+        { "name": "rate_sar", "type": "int" },
+        { "name": "rate_pkr_override", "type": "int" }
+      ]
+    },
+    {
+      "id": "applications",
+      "label": "applications",
+      "sublabel": "90-col polymorphic booking & direct ledger",
+      "tag": "Bookings & Ledger",
+      "row": 0,
+      "col": 3,
+      "sources": [{ "path": "db/schema/applications.ts", "line": 156, "end_line": 333 }],
+      "detail": "CRACK #3 & #5: Polymorphic 90-column hub serving 4 inquiry sources with only ONE supplier_id / supplier_pnr / supplier_net_cost_pkr (cannot split multi-vendor Custom Umrah fulfillment) and zero GDS flight quote tables.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "reference_number", "type": "varchar(32)", "key": "uk" },
+        { "name": "source", "type": "enum(4)" },
+        { "name": "status", "type": "enum(6)" },
+        { "name": "group_package_id", "type": "uuid", "key": "fk", "references": "group_packages.id" },
+        { "name": "group_departure_id", "type": "uuid", "key": "fk", "references": "group_departures.id" },
+        { "name": "group_ticket_id", "type": "uuid", "key": "fk", "references": "group_tickets.id" },
+        { "name": "hajj_package_id", "type": "uuid", "key": "fk", "references": "hajj_packages.id" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "supplier_pnr", "type": "varchar(64)" },
+        { "name": "agreed_total_pkr", "type": "bigint" },
+        { "name": "payment_status", "type": "enum(6)" },
+        { "name": "inquiry_snapshot_json", "type": "jsonb" }
+      ]
+    },
+    {
+      "id": "application_hotel_stays",
+      "label": "application_hotel_stays",
+      "sublabel": "Custom builder hotel legs (no supplier/rate)",
+      "tag": "Bookings & Ledger",
+      "row": 1,
+      "col": 3,
+      "sources": [{ "path": "db/schema/applications.ts", "line": 339, "end_line": 378 }],
+      "detail": "Chronological Makkah/Madinah stays for Custom Builder inquiries. Missing quint in private_room_allocation and missing per-stay supplier & quoted SAR rate.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "application_id", "type": "uuid", "key": "fk", "references": "applications.id" },
+        { "name": "hotel_id", "type": "uuid", "key": "fk", "references": "hotels.id" },
+        { "name": "stay_order", "type": "int" },
+        { "name": "check_in_date", "type": "date" },
+        { "name": "check_out_date", "type": "date" },
+        { "name": "private_room_allocation", "type": "jsonb (no quint)" }
+      ]
+    },
+    {
+      "id": "application_transport_segments",
+      "label": "application_transport_segments",
+      "sublabel": "Custom builder transport legs (no rate)",
+      "tag": "Bookings & Ledger",
+      "row": 2,
+      "col": 3,
+      "sources": [{ "path": "db/schema/applications.ts", "line": 384, "end_line": 411 }],
+      "detail": "Point-to-point transport legs for Custom Builder inquiries. Missing per-segment supplier and quoted rate.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "application_id", "type": "uuid", "key": "fk", "references": "applications.id" },
+        { "name": "sector_id", "type": "uuid", "key": "fk", "references": "transport_sectors.id" },
+        { "name": "vehicle_id", "type": "uuid", "key": "fk", "references": "vehicles.id" },
+        { "name": "service_type", "type": "enum(private|shared)" },
+        { "name": "vehicle_quantity", "type": "int" }
+      ]
+    },
+    {
+      "id": "application_payments",
+      "label": "application_payments",
+      "sublabel": "Append-only pilgrim payments & refunds",
+      "tag": "Bookings & Ledger",
+      "row": 3,
+      "col": 3,
+      "sources": [{ "path": "db/schema/applications.ts", "line": 417, "end_line": 457 }],
+      "detail": "Production-grade append-only pilgrim payment/refund ledger with R2 bank receipts and void audit. No counterpart vendor-payable ledger exists.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "application_id", "type": "uuid", "key": "fk", "references": "applications.id" },
+        { "name": "entry_type", "type": "enum(payment|refund)" },
+        { "name": "amount_pkr", "type": "bigint (>0)" },
+        { "name": "payment_method", "type": "enum(5)" },
+        { "name": "verified_at", "type": "timestamptz" },
+        { "name": "voided_at", "type": "timestamptz" }
+      ]
+    },
+    {
+      "id": "application_travellers",
+      "label": "application_travellers",
+      "sublabel": "Per-pax passport roster (60d PII purge)",
+      "tag": "Bookings & Ledger",
+      "row": 4,
+      "col": 3,
+      "sources": [{ "path": "db/schema/applications.ts", "line": 467, "end_line": 513 }],
+      "detail": "Adult/Child/Infant roster with unique passport constraint per booking and automated 60-day post-return PII purge.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "application_id", "type": "uuid", "key": "fk", "references": "applications.id" },
+        { "name": "slot_index", "type": "int" },
+        { "name": "category", "type": "enum(adult|child|infant)" },
+        { "name": "passport_number", "type": "varchar(32)" },
+        { "name": "pii_purged_at", "type": "timestamptz" }
+      ]
+    },
+    {
+      "id": "application_documents",
+      "label": "application_documents",
+      "sublabel": "Private R2 passport/CNIC/photo verification",
+      "tag": "Bookings & Ledger",
+      "row": 5,
+      "col": 3,
+      "sources": [{ "path": "db/schema/applications.ts", "line": 519, "end_line": 565 }],
+      "detail": "Self-service pilgrim document checklist stored in private R2 with staff approval/reupload workflow.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "application_id", "type": "uuid", "key": "fk", "references": "applications.id" },
+        { "name": "traveller_id", "type": "uuid", "key": "fk", "references": "application_travellers.id" },
+        { "name": "doc_type", "type": "enum(passport|nid|photo)" },
+        { "name": "status", "type": "enum(5)" },
+        { "name": "storage_key", "type": "text" }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "id": "rel_sup_vsi",
+      "from": "suppliers",
+      "to": "vendor_sync_items",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "syncs raw items",
+      "variant": "emphasis"
+    },
+    {
+      "id": "rel_sup_vcr",
+      "from": "suppliers",
+      "to": "vendor_catalog_rates",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "syncs tariffs (unused)"
+    },
+    {
+      "id": "rel_sup_runs",
+      "from": "suppliers",
+      "to": "vendor_sync_runs",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "logs runs"
+    },
+    {
+      "id": "rel_sup_pkg",
+      "from": "suppliers",
+      "to": "group_packages",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "fromOptional": true,
+      "label": "supplies packages",
+      "variant": "emphasis"
+    },
+    {
+      "id": "rel_sup_tkt",
+      "from": "suppliers",
+      "to": "group_tickets",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "fromOptional": true,
+      "label": "supplies tickets"
+    },
+    {
+      "id": "rel_vsi_pkg",
+      "from": "vendor_sync_items",
+      "to": "group_packages",
+      "fromCardinality": "many",
+      "toCardinality": "one",
+      "toOptional": true,
+      "identifying": false,
+      "variant": "dashed",
+      "label": "publishes + matrix JSONB"
+    },
+    {
+      "id": "rel_vsi_dep",
+      "from": "vendor_sync_items",
+      "to": "group_departures",
+      "fromCardinality": "many",
+      "toCardinality": "one",
+      "toOptional": true,
+      "identifying": false,
+      "variant": "dashed",
+      "label": "links departure"
+    },
+    {
+      "id": "rel_vsi_tkt",
+      "from": "vendor_sync_items",
+      "to": "group_tickets",
+      "fromCardinality": "many",
+      "toCardinality": "one",
+      "toOptional": true,
+      "identifying": false,
+      "variant": "dashed",
+      "label": "publishes ticket"
+    },
+    {
+      "id": "rel_pkg_dep",
+      "from": "group_packages",
+      "to": "group_departures",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "has departures",
+      "variant": "emphasis"
+    },
+    {
+      "id": "rel_hotel_alias",
+      "from": "hotels",
+      "to": "hotel_aliases",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "matched via aliases"
+    },
+    {
+      "id": "rel_hotel_vcr",
+      "from": "hotels",
+      "to": "vendor_catalog_rates",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "fromOptional": true,
+      "identifying": false,
+      "variant": "dashed",
+      "label": "linked rate (not queried)"
+    },
+    {
+      "id": "rel_hotel_pkg",
+      "from": "hotels",
+      "to": "group_packages",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "fromOptional": true,
+      "label": "lead MAK/MAD hotel"
+    },
+    {
+      "id": "rel_sector_rate",
+      "from": "transport_sectors",
+      "to": "transport_rates",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "manual route rate"
+    },
+    {
+      "id": "rel_veh_rate",
+      "from": "vehicles",
+      "to": "transport_rates",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "vehicle tariff"
+    },
+    {
+      "id": "rel_pkg_app",
+      "from": "group_packages",
+      "to": "applications",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "fromOptional": true,
+      "label": "booked package"
+    },
+    {
+      "id": "rel_dep_app",
+      "from": "group_departures",
+      "to": "applications",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "fromOptional": true,
+      "label": "holds seats on approved",
+      "variant": "emphasis"
+    },
+    {
+      "id": "rel_tkt_app",
+      "from": "group_tickets",
+      "to": "applications",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "fromOptional": true,
+      "label": "books ticket"
+    },
+    {
+      "id": "rel_sup_app",
+      "from": "suppliers",
+      "to": "applications",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "fromOptional": true,
+      "identifying": false,
+      "variant": "dashed",
+      "label": "single supplier bottleneck"
+    },
+    {
+      "id": "rel_app_stays",
+      "from": "applications",
+      "to": "application_hotel_stays",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "hotel stays",
+      "labelDy": 18
+    },
+    {
+      "id": "rel_hotel_stays",
+      "from": "hotels",
+      "to": "application_hotel_stays",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "selected hotel"
+    },
+    {
+      "id": "rel_app_trans",
+      "from": "applications",
+      "to": "application_transport_segments",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "custom transport legs"
+    },
+    {
+      "id": "rel_sector_seg",
+      "from": "transport_sectors",
+      "to": "application_transport_segments",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "route sector"
+    },
+    {
+      "id": "rel_veh_seg",
+      "from": "vehicles",
+      "to": "application_transport_segments",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "assigned vehicle"
+    },
+    {
+      "id": "rel_app_pay",
+      "from": "applications",
+      "to": "application_payments",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "pilgrim payments",
+      "variant": "emphasis"
+    },
+    {
+      "id": "rel_app_trav",
+      "from": "applications",
+      "to": "application_travellers",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "passenger roster"
+    },
+    {
+      "id": "rel_trav_doc",
+      "from": "application_travellers",
+      "to": "application_documents",
+      "fromCardinality": "one",
+      "toCardinality": "many",
+      "label": "uploaded docs"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Top 4 Structural Cracks Visible Here",
+      "items": [
+        "1. Split-Brain Rates: vendor_catalog_rates collects vendor hotel/visa/transport tariffs, yet hotels, visa_rates & transport_rates stay flat manual tables.",
+        "2. 3-Way Matrix Tangle: 1 synced flight × 512 hotel combos spans group_packages + group_departures + vendor_sync_items.payload_json.",
+        "3. Single-Supplier Bottleneck: applications has only 1 supplier_id/supplier_pnr — cannot split multi-vendor Custom Umrah bookings or vendor payables.",
+        "4. Missing Live GDS/NDC: zero tables for live on-demand flight quotes, fare rules, or hold expiry timers (10m SITO / 45-360m holds)."
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "19 Supporting Tables Omitted for Legibility",
+      "items": [
+        "Reference (3): airlines, departure_cities, ziyarat_places · Control (2): agency_settings, vendor_sync_settings",
+        "CMS & Social (7): hero_slides, testimonials, faqs, contact_messages, social_integrations, scheduled_posts, scheduled_post_targets",
+        "Auth & Security (7): user, session, account, verification, rate_limit, audit_logs (immutable trigger), rate_limit_buckets"
+      ]
+    }
+  ]
+}

@@ -50,7 +50,6 @@ import { Button } from "@/components/ui/button"
 import { formatPkPhoneDisplay, toTelHref } from "@/lib/company-info"
 import { BRAND_ARABIC_NAME } from "@/lib/constants/brand"
 import { sanitizeGoogleMapsUrl } from "@/lib/domain/hotel-canonical"
-import { MIN_HOTEL_BEDS_BY_ROOM_TYPE } from "@/lib/domain/vendor-sync"
 import {
   formatAirlineShortName,
   formatHotelDisplayName,
@@ -64,6 +63,7 @@ import type {
   UmrahRoomOccupancyKey,
 } from "@/lib/umrah/flight-matrix-engine"
 import {
+  MIN_HOTEL_BEDS_BY_ROOM_TYPE,
   resolveWholeRoomMultipleValidation,
   type PublicFlightHotelStayLegDto,
 } from "@/lib/umrah/vendor-winner-comparator"

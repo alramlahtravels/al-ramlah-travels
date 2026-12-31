@@ -26,8 +26,6 @@ describe("F-PLAT: Fail-Closed Environment Validation (T-003)", () => {
   it("accepts a complete production environment and unifies GEMINI_API_KEY <-> GOOGLE_GENERATIVE_AI_API_KEY", () => {
     const parsed = parseEnv({
       ...VALID_PROD_ENV,
-      TIKTOK_DIRECT_POST_APPROVED: "true",
-      GBP_API_APPROVED: "false",
     })
 
     assert.equal(parsed.NEXT_PUBLIC_APP_URL, "https://alramlahtravels.com")
@@ -39,8 +37,6 @@ describe("F-PLAT: Fail-Closed Environment Validation (T-003)", () => {
       parsed.GEMINI_API_KEY,
       "AIzaSyExampleKeyForValidationTest12345"
     )
-    assert.equal(parsed.TIKTOK_DIRECT_POST_ENABLED, true)
-    assert.equal(parsed.GBP_API_ENABLED, false)
   })
 
   it("hard-blocks SKIP_ENV_VALIDATION in production", () => {

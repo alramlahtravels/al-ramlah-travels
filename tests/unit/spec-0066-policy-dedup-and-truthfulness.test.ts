@@ -120,6 +120,7 @@ interface MockPackageRow {
   multiHotelOptions: unknown[]
   lastSyncedAt: Date | null
   updatedAt: Date
+  flightGroupIdOverride?: string
 }
 
 interface MockDepartureRow {
@@ -148,6 +149,7 @@ interface MockDepartureRow {
   vendorExternalRef: string | null
   lastSyncedAt: Date | null
   updatedAt: Date
+  flightGroupIdOverride?: string
 }
 
 interface MockSyncItemRow {
@@ -564,13 +566,31 @@ vi.mock("@/db", async () => {
       }
       return limitCount !== null ? rows.slice(0, limitCount) : rows
     }
-    if (table === mockedSchema.groupPackages) {
+    if (table === schema.umrahPackageOptions) {
       let rows = [...mockState.packages]
-      if (sqlText.includes('"is_active" = true')) {
+      if (sqlText.includes('"is_published" = true')) {
         rows = rows.filter((p) => p.isActive)
       }
-      const singleId = getParamAfter(/"group_packages"\."id" = \$(\d+)/)
-      const singleSlug = getParamAfter(/"group_packages"\."slug" = \$(\d+)/)
+      const singleId = getParamAfter(/"umrah_package_options"\."id" = \$(\d+)/)
+      const singleSlug = getParamAfter(/"umrah_package_options"\."slug" = \$(\d+)/)
+      const singleFgId = getParamAfter(
+        /"umrah_package_options"\."flight_group_id" = \$(\d+)/
+      )
+      const fgInMatch =
+        /"umrah_package_options"\."flight_group_id" in \(([^)]+)\)/.exec(
+          sqlText
+        )
+      const wantedFgIds = fgInMatch
+        ? new Set(
+            Array.from(fgInMatch[1]!.matchAll(/\$(\d+)/g))
+              .map((m) => params[Number(m[1]) - 1])
+              .filter((v): v is string => typeof v === "string")
+              .map((s) => s.toLowerCase())
+          )
+        : null
+      const excludedId = getParamAfter(
+        /"umrah_package_options"\."id" <> \$(\d+)/
+      )
       if (typeof singleId === "string") {
         rows = rows.filter((p) => p.id === singleId)
       } else if (typeof singleSlug === "string") {
@@ -578,54 +598,47 @@ vi.mock("@/db", async () => {
           (p) => p.slug.toLowerCase() === singleSlug.toLowerCase()
         )
       } else if (
-        sqlText.includes('"group_packages"."id" in') &&
+        sqlText.includes('"umrah_package_options"."id" in') &&
         strings.length > 0
       ) {
         const wanted = new Set(strings.map((s) => s.toLowerCase()))
         rows = rows.filter((p) => wanted.has(p.id.toLowerCase()))
       }
-      return limitCount !== null ? rows.slice(0, limitCount) : rows
-    }
-    if (table === mockedSchema.groupDepartures) {
-      let rows = [...mockState.departures]
-      const singleId = getParamAfter(/"group_departures"\."id" = \$(\d+)/)
-      if (typeof singleId === "string") {
-        rows = rows.filter((d) => d.id === singleId)
+      if (typeof singleFgId === "string") {
+        rows = rows.filter((p) => {
+          const dep = mockState.departures.find((d) => d.packageId === p.id)
+          const fgId = p.flightGroupIdOverride ?? dep?.id ?? `fg-${p.id}`
+          return fgId === singleFgId
+        })
+      } else if (wantedFgIds && wantedFgIds.size > 0) {
+        rows = rows.filter((p) => {
+          const dep = mockState.departures.find((d) => d.packageId === p.id)
+          const fgId = (p.flightGroupIdOverride ?? dep?.id ?? `fg-${p.id}`).toLowerCase()
+          return wantedFgIds.has(fgId)
+        })
       }
-      const singlePkgId = getParamAfter(
-        /"group_departures"\."package_id" = \$(\d+)/
-      )
-      if (typeof singlePkgId === "string") {
-        rows = rows.filter((d) => d.packageId === singlePkgId)
-      } else {
-        const pkgIds = new Set(
-          mockState.packages
-            .map((p) => p.id)
-            .filter((id) => strings.includes(id))
-        )
-        if (pkgIds.size > 0 && sqlText.includes('"package_id"')) {
-          rows = rows.filter((d) => pkgIds.has(d.packageId))
-        }
+      if (typeof excludedId === "string") {
+        rows = rows.filter((p) => p.id !== excludedId)
       }
 
-      if (selectShape && "slug" in selectShape && "packageId" in selectShape) {
-        const excludedPkgId = getParamAfter(
-          /"group_packages"\."id" <> \$(\d+)/
-        )
+      // Joined redirect query (selectCanonicalIndexablePackages / sibling lookup)
+      if (
+        selectShape &&
+        "slug" in selectShape &&
+        "packageId" in selectShape
+      ) {
         const gteDepDate = getParamAfter(
-          /"group_departures"\."departure_date" >= \$(\d+)/
+          /"umrah_flight_groups"\."departure_date" >= \$(\d+)/
         )
-        const requireOpen = sqlText.includes(
-          '"group_departures"."status" in'
-        )
+        const requireOpen = sqlText.includes('"umrah_flight_groups"."status" in')
         const requirePositiveSeats = sqlText.includes(
-          '"group_departures"."total_seats" - "group_departures"."booked_seats" > 0'
+          '"umrah_flight_groups"."total_seats" - "umrah_flight_groups"."booked_seats"'
         )
         const likePattern = getParamAfter(
-          /"group_departures"\."canonical_flight_key" like \$(\d+)/
+          /"umrah_flight_groups"\."canonical_flight_key" like \$(\d+)/
         )
         const inKeysMatch =
-          /"group_departures"\."canonical_flight_key" in \(([^)]+)\)/.exec(
+          /"umrah_flight_groups"\."canonical_flight_key" in \(([^)]+)\)/.exec(
             sqlText
           )
         const exactKeySet = inKeysMatch
@@ -637,23 +650,16 @@ vi.mock("@/db", async () => {
           : null
 
         const joined = rows
-          .map((dep) => {
-            const pkg = mockState.packages.find((p) => p.id === dep.packageId)
-            return pkg ? { dep, pkg } : null
+          .map((pkg) => {
+            const dep = mockState.departures.find((d) => d.packageId === pkg.id)
+            return dep ? { pkg, dep } : null
           })
           .filter(
-            (
-              pair
-            ): pair is { dep: MockDepartureRow; pkg: MockPackageRow } =>
+            (pair): pair is { pkg: MockPackageRow; dep: MockDepartureRow } =>
               Boolean(pair)
           )
-          .filter(({ dep, pkg }) => {
-            if (sqlText.includes('"group_packages"."is_active" = true') && !pkg.isActive) {
-              return false
-            }
-            if (typeof excludedPkgId === "string" && pkg.id === excludedPkgId) {
-              return false
-            }
+          .filter(({ pkg, dep }) => {
+            if (!pkg.isActive) return false
             if (
               requireOpen &&
               dep.status !== "open" &&
@@ -683,7 +689,7 @@ vi.mock("@/db", async () => {
             }
             return true
           })
-          .map(({ dep, pkg }) => ({
+          .map(({ pkg, dep }) => ({
             packageId: pkg.id,
             slug: pkg.slug,
             canonicalFlightKey: dep.canonicalFlightKey,
@@ -695,24 +701,239 @@ vi.mock("@/db", async () => {
         return limitCount !== null ? joined.slice(0, limitCount) : joined
       }
 
-      if (selectShape && "airportCode" in selectShape) {
-        const joinedWithCity = rows.map((dep) => {
-          const city = mockState.cities.find((c) => c.id === dep.departureCityId)
+      // Joined single-package lookup in resolveInactiveUmrahPackageRedirectBySlug
+      if (
+        selectShape &&
+        "canonicalFlightKey" in selectShape &&
+        "slug" in selectShape
+      ) {
+        const mapped = rows.map((pkg) => {
+          const dep = mockState.departures.find((d) => d.packageId === pkg.id)
+          const city = dep
+            ? mockState.cities.find((c) => c.id === dep.departureCityId)
+            : null
           return {
+            id: pkg.id,
+            slug: pkg.slug,
+            supplierId: pkg.supplierId,
+            isPublished: pkg.isActive,
+            archivedAt: null,
+            expiredRedirectSlug: null,
+            flightGroupId: dep?.id ?? `fg-${pkg.id}`,
+            packageMode: pkg.packageMode,
+            durationDays: pkg.durationDays,
+            totalMakkahNights: pkg.makkahNights,
+            totalMadinahNights: pkg.madinahNights,
             airportCode: city?.airportCode ?? null,
-            canonicalFlightKey: dep.canonicalFlightKey,
-            status: dep.status,
-            departureDate: dep.departureDate,
-            totalSeats: dep.totalSeats,
-            bookedSeats: dep.bookedSeats,
+            canonicalFlightKey: dep?.canonicalFlightKey ?? null,
+            status: dep?.status ?? "closed",
+            departureDate: dep?.departureDate ?? null,
+            totalSeats: dep?.totalSeats ?? 0,
+            bookedSeats: dep?.bookedSeats ?? 0,
+            localUnconfirmedHolds: 0,
+            fgArchivedAt: null,
           }
         })
-        return limitCount !== null
-          ? joinedWithCity.slice(0, limitCount)
-          : joinedWithCity
+        return limitCount !== null ? mapped.slice(0, limitCount) : mapped
       }
 
-      return limitCount !== null ? rows.slice(0, limitCount) : rows
+      // Convert MockPackageRow -> V2 umrahPackageOptions shape
+      const v2Opts = rows.map((pkg) => {
+        const dep = mockState.departures.find((d) => d.packageId === pkg.id)
+        const positives = [
+          pkg.sharingPricePkr,
+          pkg.quintPricePkr,
+          pkg.quadPricePkr,
+          pkg.triplePricePkr,
+          pkg.doublePricePkr,
+        ].filter((v) => v >= 5000)
+        return {
+          id: pkg.id,
+          flightGroupId: pkg.flightGroupIdOverride ?? dep?.id ?? `fg-${pkg.id}`,
+          slug: pkg.slug,
+          optionCode: `OPT-${pkg.id.slice(-8).toUpperCase()}`,
+          title: pkg.title,
+          tier: pkg.tier,
+          supplierId: pkg.supplierId,
+          vendorExternalRef: pkg.vendorExternalRef,
+          rawOptionRef: pkg.vendorExternalRef,
+          upstreamSource: null,
+          priceBasis: "b2b_net",
+          visibilityMode: pkg.visibilityMode,
+          commissionDeductionPkr: 0,
+          totalMakkahNights: pkg.makkahNights,
+          totalMadinahNights: pkg.madinahNights,
+          hotelMealPlan: "room_only",
+          includesVisa: pkg.includesVisa,
+          includesTransport: pkg.includesTransport,
+          includesZiyarat: pkg.includesZiyarat,
+          giftedInclusions: pkg.giftedInclusions,
+          roomOccupancyRulesJson: pkg.roomOccupancyRulesJson,
+          isLeadOption: true,
+          isFeatured: pkg.isFeatured,
+          isPublished: pkg.isActive,
+          seoIndexable: pkg.isCuratedInStudio,
+          sharingPkr: pkg.sharingPricePkr > 0 ? pkg.sharingPricePkr : null,
+          quintPkr: pkg.quintPricePkr > 0 ? pkg.quintPricePkr : null,
+          quadPkr: pkg.quadPricePkr > 0 ? pkg.quadPricePkr : null,
+          triplePkr: pkg.triplePricePkr > 0 ? pkg.triplePricePkr : null,
+          doublePkr: pkg.doublePricePkr > 0 ? pkg.doublePricePkr : null,
+          cwbPkr:
+            pkg.childWithoutBedPricePkr > 0 ? pkg.childWithoutBedPricePkr : null,
+          infantPkr: pkg.infantPricePkr > 0 ? pkg.infantPricePkr : null,
+          leadPricePkr: positives.length > 0 ? Math.min(...positives) : null,
+          netSharingPkr: pkg.netSharingPkr,
+          netQuintPkr: pkg.netQuintPkr,
+          netQuadPkr: pkg.netQuadPkr,
+          netTriplePkr: pkg.netTriplePkr,
+          netDoublePkr: pkg.netDoublePkr,
+          netCwbPkr: pkg.netChildWithoutBedPkr,
+          netInfantPkr: pkg.netInfantPkr,
+          customMarkupMode: pkg.markupMode,
+          customMarkupValue: pkg.markupValue,
+          promoDiscountPkr: null,
+          promoEndsAt: null,
+          lockRetailPrices: false,
+          lockCuratedHotels: false,
+          archivedAt: null,
+          updatedAt: pkg.updatedAt,
+        }
+      })
+      return limitCount !== null ? v2Opts.slice(0, limitCount) : v2Opts
+    }
+    if (table === mockedSchema.umrahFlightGroups) {
+      let rows = [...mockState.departures]
+      const singleId = getParamAfter(/"umrah_flight_groups"\."id" = \$(\d+)/)
+      if (typeof singleId === "string") {
+        rows = rows.filter((d) => d.id === singleId)
+      } else if (
+        sqlText.includes('"umrah_flight_groups"."id" in') &&
+        strings.length > 0
+      ) {
+        const wanted = new Set(strings.map((s) => s.toLowerCase()))
+        rows = rows.filter((d) => wanted.has(d.id.toLowerCase()))
+      }
+      const v2Fgs = rows.map((dep) => {
+        const pkg = mockState.packages.find((p) => p.id === dep.packageId)
+        const airline = pkg?.airlineId
+          ? mockState.airlines.find((a) => a.id === pkg.airlineId)
+          : null
+        return {
+          id: dep.id,
+          batchCode: dep.batchCode,
+          supplierId: pkg?.supplierId ?? SUP_JINNAH_ID,
+          vendorExternalRef: dep.vendorExternalRef,
+          canonicalFlightKey: dep.canonicalFlightKey,
+          packageMode: pkg?.packageMode ?? "with_flight",
+          visibilityMode: pkg?.visibilityMode ?? "live",
+          departureCityId: dep.departureCityId,
+          arrivalAirportCode: "JED",
+          airlineId: pkg?.airlineId ?? null,
+          airlineNameSnapshot: airline?.name ?? "Saudia",
+          departureDate: dep.departureDate,
+          returnDate: dep.returnDate,
+          durationDays: pkg?.durationDays ?? 14,
+          outboundFlightNo: dep.outboundFlightNumber,
+          outboundDepTime: "02:30",
+          outboundArrTime: "06:15",
+          outboundArrivesNextDay: false,
+          returnFlightNo: dep.returnFlightNumber,
+          returnDepTime: "16:15",
+          returnArrTime: "23:45",
+          returnArrivesNextDay: false,
+          isDirect: true,
+          stopsCount: 0,
+          viaAirportCode: null,
+          outboundBaggageKg: dep.outboundBaggageKg,
+          returnBaggageKg: dep.returnBaggageKg,
+          handCarryKg: null,
+          baggageLabel: dep.baggageAllowance,
+          inFlightMealIncluded: pkg?.inFlightMealIncluded ?? null,
+          totalSeats: dep.totalSeats,
+          bookedSeats: dep.bookedSeats,
+          localUnconfirmedHolds: 0,
+          seatsPlus: false,
+          status: dep.status,
+          archivedAt: null,
+          updatedAt: dep.updatedAt,
+        }
+      })
+      return limitCount !== null ? v2Fgs.slice(0, limitCount) : v2Fgs
+    }
+    if (table === mockedSchema.umrahPackageStayLegs) {
+      const legs: Array<Record<string, unknown>> = []
+      for (const pkg of mockState.packages) {
+        if (pkg.stayLegsJson && pkg.stayLegsJson.length > 0) {
+          pkg.stayLegsJson.forEach((leg, idx) => {
+            legs.push({
+              id: `${pkg.id}-leg-${idx + 1}`,
+              packageOptionId: pkg.id,
+              legOrder: leg.leg ?? idx + 1,
+              city: leg.city,
+              hotelId:
+                leg.city === "makkah"
+                  ? pkg.makkahHotelId
+                  : pkg.madinahHotelId,
+              hotelNameSnapshot: leg.hotelName,
+              starsSnapshot: leg.stars ?? null,
+              distanceMetersSnapshot: leg.distanceMeters ?? null,
+              isShuttle: Boolean(leg.isShuttle),
+              propertyGuarantee: leg.orSimilar ? "or_similar_pool" : "exact",
+              nights: leg.nights,
+            })
+          })
+        } else {
+          if (pkg.makkahHotelNameSnapshot) {
+            legs.push({
+              id: `${pkg.id}-leg-1`,
+              packageOptionId: pkg.id,
+              legOrder: 1,
+              city: "makkah",
+              hotelId: pkg.makkahHotelId,
+              hotelNameSnapshot: pkg.makkahHotelNameSnapshot,
+              starsSnapshot: pkg.makkahStars,
+              distanceMetersSnapshot: pkg.makkahDistanceMeters,
+              isShuttle: pkg.makkahIsShuttle,
+              propertyGuarantee: pkg.makkahOrSimilar ? "or_similar_pool" : "exact",
+              nights: pkg.makkahNights,
+            })
+          }
+          if (pkg.madinahHotelNameSnapshot) {
+            legs.push({
+              id: `${pkg.id}-leg-2`,
+              packageOptionId: pkg.id,
+              legOrder: 2,
+              city: "madinah",
+              hotelId: pkg.madinahHotelId,
+              hotelNameSnapshot: pkg.madinahHotelNameSnapshot,
+              starsSnapshot: pkg.madinahStars,
+              distanceMetersSnapshot: pkg.madinahDistanceMeters,
+              isShuttle: pkg.madinahIsShuttle,
+              propertyGuarantee: pkg.madinahOrSimilar ? "or_similar_pool" : "exact",
+              nights: pkg.madinahNights,
+            })
+          }
+        }
+      }
+      const inMatch =
+        /"umrah_package_stay_legs"\."package_option_id" in \(([^)]+)\)/.exec(
+          sqlText
+        )
+      if (inMatch && inMatch[1]) {
+        const wanted = new Set(
+          Array.from(inMatch[1].matchAll(/\$(\d+)/g))
+            .map((m) => params[Number(m[1]) - 1])
+            .filter((v): v is string => typeof v === "string")
+        )
+        return legs.filter((l) => wanted.has(String(l.packageOptionId)))
+      }
+      const eqOpt = getParamAfter(
+        /"umrah_package_stay_legs"\."package_option_id" = \$(\d+)/
+      )
+      if (typeof eqOpt === "string") {
+        return legs.filter((l) => l.packageOptionId === eqOpt)
+      }
+      return legs
     }
     if (table === mockedSchema.vendorSyncItems) {
       let rows = [...mockState.syncRows]
@@ -1429,18 +1650,18 @@ describe("Spec 0066: Policy-Compliant Multi-Vendor Dedup, Per-Tier Winners & Pub
           madinahIsShuttle: false,
           makkahOrSimilar: false,
           madinahOrSimilar: false,
-          stayLegsJson: null,
+          stayLegsJson: SPLIT_STAYS_3_LEG,
           roomOccupancyRulesJson: null,
           inFlightMealIncluded: false,
           includesVisa: true,
           includesTransport: true,
           includesZiyarat: false,
-          sharingPricePkr: 325_000,
-          quintPricePkr: 335_000,
-          quadPricePkr: 345_000,
-          triplePricePkr: 365_000,
-          doublePricePkr: 405_000,
-          childWithoutBedPricePkr: 175_000,
+          sharingPricePkr: 320_000,
+          quintPricePkr: 330_000,
+          quadPricePkr: 340_000,
+          triplePricePkr: 360_000,
+          doublePricePkr: 400_000,
+          childWithoutBedPricePkr: 170_000,
           infantPricePkr: 0,
           isFeatured: false,
           isActive: true,
@@ -1455,6 +1676,65 @@ describe("Spec 0066: Policy-Compliant Multi-Vendor Dedup, Per-Tier Winners & Pub
           netQuadPkr: 340_000,
           netTriplePkr: 360_000,
           netDoublePkr: 400_000,
+          netChildWithoutBedPkr: 170_000,
+          netInfantPkr: null,
+          markupMode: "fixed_pkr",
+          markupValue: 0,
+          giftedInclusions: [],
+          highlights: [],
+          multiHotelOptions: [],
+          lastSyncedAt: new Date("2026-12-20T10:00:00.000Z"),
+          updatedAt: new Date("2026-12-20T10:00:00.000Z"),
+        },
+        {
+          id: "50000000-0000-4000-8000-000000000003",
+          flightGroupIdOverride: depUpskyId,
+          slug: "15-days-lahore-sv735-2027-02-10-pullman",
+          title: "Pullman Zamzam Makkah & Anwar Al Madinah Movenpick",
+          tier: "gold",
+          packageMode: "with_flight",
+          durationDays: 15,
+          makkahNights: 8,
+          madinahNights: 7,
+          airlineId: AIRLINE_SV_ID,
+          makkahHotelId: null,
+          madinahHotelId: HOTEL_ANWAR_ID,
+          makkahHotelNameSnapshot: "Pullman Zamzam Makkah",
+          makkahDistanceMeters: 200,
+          makkahStars: 5,
+          makkahIsShuttle: false,
+          madinahHotelNameSnapshot: "Anwar Al Madinah Movenpick",
+          madinahDistanceMeters: 120,
+          madinahStars: 5,
+          madinahIsShuttle: false,
+          makkahOrSimilar: false,
+          madinahOrSimilar: false,
+          stayLegsJson: null,
+          roomOccupancyRulesJson: null,
+          inFlightMealIncluded: false,
+          includesVisa: true,
+          includesTransport: true,
+          includesZiyarat: false,
+          sharingPricePkr: 318_000,
+          quintPricePkr: 328_000,
+          quadPricePkr: 338_000,
+          triplePricePkr: 358_000,
+          doublePricePkr: 398_000,
+          childWithoutBedPricePkr: 170_000,
+          infantPricePkr: 0,
+          isFeatured: false,
+          isActive: true,
+          isCuratedInStudio: false,
+          hasCustomMarkup: false,
+          visibilityMode: "live",
+          sortOrder: 3,
+          supplierId: SUP_UPSKY_ID,
+          vendorExternalRef: "upsky:fg:735:upk-pullman",
+          netSharingPkr: 318_000,
+          netQuintPkr: 328_000,
+          netQuadPkr: 338_000,
+          netTriplePkr: 358_000,
+          netDoublePkr: 398_000,
           netChildWithoutBedPkr: 170_000,
           netInfantPkr: null,
           markupMode: "fixed_pkr",
@@ -1795,7 +2075,10 @@ describe("Spec 0066: Policy-Compliant Multi-Vendor Dedup, Per-Tier Winners & Pub
       expect(swissOpt!.tierWinners?.triple?.sourcePackageId).toBe(pkgUpskyId)
 
       // UpSky-only Pullman option must NOT inherit Jinnah's 4 Ziyarats or mealIncluded=true
-      expect(pullmanOpt!.sourcePackageId).toBe(pkgUpskyId)
+      expect(pullmanOpt!.sourcePackageId).toBe(
+        "50000000-0000-4000-8000-000000000003"
+      )
+      expect(pullmanOpt!.sourceDepartureId).toBe(depUpskyId)
       expect(pullmanOpt!.seatsRemaining).toBe(35)
       expect(pullmanOpt!.mealIncluded).toBe(false)
       expect(pullmanOpt!.giftedInclusions).toEqual([])
@@ -1940,24 +2223,24 @@ describe("Spec 0066: Policy-Compliant Multi-Vendor Dedup, Per-Tier Winners & Pub
     it("resolves 307 active-sibling failover, 308 curated deactivation, and null (404) for unknown non-ephemeral slugs", async () => {
       // Case 1: Inactive package sharing canonicalFlightKey with an active open sibling -> 307
       mockState.redirectHandler = (table, selectShape) => {
-        if (table === schema.groupPackages) {
-          return [
-            {
-              id: "pkg-dead-1",
-              slug: "15-day-umrah-lahore-sv735-2027-02-10-dead01",
-              durationDays: 15,
-              supplierId: SUP_JINNAH_ID,
-              isActive: false,
-            },
-          ]
-        }
         if (
-          table === schema.groupDepartures &&
+          table === schema.umrahPackageOptions &&
           selectShape &&
           "canonicalFlightKey" in selectShape
         ) {
           return [
             {
+              id: "pkg-dead-1",
+              slug: "15-day-umrah-lahore-sv735-2027-02-10-dead01",
+              supplierId: SUP_JINNAH_ID,
+              isPublished: false,
+              archivedAt: new Date("2026-12-20T00:00:00Z"),
+              expiredRedirectSlug: null,
+              flightGroupId: "fg-dead-1",
+              packageMode: "with_flight",
+              durationDays: 15,
+              totalMakkahNights: 7,
+              totalMadinahNights: 7,
               airportCode: "LHE",
               canonicalFlightKey:
                 "LHE:JED:2027-02-10:2027-02-25:SV:SV735:SV736:with_flight",
@@ -1965,14 +2248,16 @@ describe("Spec 0066: Policy-Compliant Multi-Vendor Dedup, Per-Tier Winners & Pub
               departureDate: "2027-02-10",
               totalSeats: 20,
               bookedSeats: 20,
+              localUnconfirmedHolds: 0,
+              fgArchivedAt: null,
             },
           ]
         }
         if (
-          table === schema.groupDepartures &&
+          table === schema.umrahPackageOptions &&
           selectShape &&
-          "slug" in selectShape &&
-          "packageId" in selectShape
+          "packageId" in selectShape &&
+          "slug" in selectShape
         ) {
           return [
             {
@@ -1995,30 +2280,32 @@ describe("Spec 0066: Policy-Compliant Multi-Vendor Dedup, Per-Tier Winners & Pub
 
       // Case 2: Deactivated curated/manual package (supplierId: null, isActive: false) with no sibling -> 308
       mockState.redirectHandler = (table, selectShape) => {
-        if (table === schema.groupPackages) {
-          return [
-            {
-              id: "pkg-curated-dead",
-              slug: "ramadan-signature-lahore-luxury",
-              durationDays: 15,
-              supplierId: null,
-              isActive: false,
-            },
-          ]
-        }
         if (
-          table === schema.groupDepartures &&
+          table === schema.umrahPackageOptions &&
           selectShape &&
           "canonicalFlightKey" in selectShape
         ) {
           return [
             {
+              id: "pkg-curated-dead",
+              slug: "ramadan-signature-lahore-luxury",
+              supplierId: null,
+              isPublished: false,
+              archivedAt: new Date("2026-12-20T00:00:00Z"),
+              expiredRedirectSlug: null,
+              flightGroupId: "fg-curated-dead",
+              packageMode: "with_flight",
+              durationDays: 15,
+              totalMakkahNights: 7,
+              totalMadinahNights: 7,
               airportCode: "LHE",
               canonicalFlightKey: null,
               status: "closed",
               departureDate: "2027-03-01",
               totalSeats: 20,
               bookedSeats: 20,
+              localUnconfirmedHolds: 0,
+              fgArchivedAt: null,
             },
           ]
         }
@@ -2036,7 +2323,7 @@ describe("Spec 0066: Policy-Compliant Multi-Vendor Dedup, Per-Tier Winners & Pub
 
       // Case 3: Unknown non-ephemeral garbage slug -> null (404)
       mockState.redirectHandler = (table) => {
-        if (table === schema.groupPackages) {
+        if (table === schema.umrahPackageOptions) {
           return []
         }
         return undefined
@@ -2349,6 +2636,7 @@ describe("Spec 0066: Policy-Compliant Multi-Vendor Dedup, Per-Tier Winners & Pub
           hotelSlug: "swissotel-makkah",
           city: "makkah",
           distanceLabel: "150 m from Masjid al-Haram",
+          defaultOpen: true,
         })
       )
 
@@ -2947,8 +3235,8 @@ describe("Spec 0066: Policy-Compliant Multi-Vendor Dedup, Per-Tier Winners & Pub
       expect(validCrossVendor.success).toBe(true)
       expect(mockState.insertedApplications).toHaveLength(1)
       const inserted = mockState.insertedApplications[0]!
-      expect(inserted.groupPackageId).toBe(pkgBId)
-      expect(inserted.groupDepartureId).toBe(depBId)
+      expect(inserted.packageOptionId).toBe(pkgBId)
+      expect(inserted.flightGroupId).toBe(depBId)
       expect(inserted.supplierId).toBe(SUP_UPSKY_ID)
       expect(inserted.preferredAirlineId).toBe(AIRLINE_SV_ID)
       expect(inserted.includeTransport).toBe(true)
@@ -2983,25 +3271,24 @@ describe("Spec 0066: Policy-Compliant Multi-Vendor Dedup, Per-Tier Winners & Pub
     it("fails over active sold-out packages via 307 (including ANY return-flight compatibility) inside both redirect helper and detail page RSC", async () => {
       // Active sold-out Vendor A has ANY return flight; open sibling Vendor B has concrete SV-736
       mockState.redirectHandler = (table, selectShape) => {
-        if (table === schema.groupPackages && selectShape && "isActive" in selectShape && !("title" in selectShape)) {
+        if (
+          table === schema.umrahPackageOptions &&
+          selectShape &&
+          "canonicalFlightKey" in selectShape
+        ) {
           return [
             {
               id: "pkg-active-soldout",
               slug: "15-days-lahore-sv735-2027-02-10-dead9999",
-              durationDays: 15,
               supplierId: SUP_JINNAH_ID,
-              isActive: true,
-            },
-          ]
-        }
-        if (
-          table === schema.groupDepartures &&
-          selectShape &&
-          "canonicalFlightKey" in selectShape &&
-          !("slug" in selectShape)
-        ) {
-          return [
-            {
+              isPublished: true,
+              archivedAt: null,
+              expiredRedirectSlug: null,
+              flightGroupId: "fg-active-soldout",
+              packageMode: "with_flight",
+              durationDays: 15,
+              totalMakkahNights: 7,
+              totalMadinahNights: 7,
               airportCode: "LHE",
               canonicalFlightKey:
                 "LHE:JED:2027-02-10:2027-02-25:SV:SV735:ANY:with_flight",
@@ -3009,14 +3296,16 @@ describe("Spec 0066: Policy-Compliant Multi-Vendor Dedup, Per-Tier Winners & Pub
               departureDate: "2027-02-10",
               totalSeats: 20,
               bookedSeats: 20,
+              localUnconfirmedHolds: 0,
+              fgArchivedAt: null,
             },
           ]
         }
         if (
-          table === schema.groupDepartures &&
+          table === schema.umrahPackageOptions &&
           selectShape &&
-          "slug" in selectShape &&
-          "packageId" in selectShape
+          "packageId" in selectShape &&
+          "slug" in selectShape
         ) {
           return [
             {

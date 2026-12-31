@@ -60,7 +60,6 @@ export interface TaskProgressMetadata {
   totalTargets?: number
   pdfUrl?: string
   pngUrl?: string
-  socialJpegUrl?: string
   error?: string
 }
 
@@ -79,7 +78,6 @@ export interface UpdateTaskProgressInput extends TaskProgressScope {
   totalTargets?: number
   pdfUrl?: string
   pngUrl?: string
-  socialJpegUrl?: string
   error?: string
 }
 
@@ -371,9 +369,6 @@ export function updateTaskProgress(
       : {}),
     ...(input.pdfUrl !== undefined ? { pdfUrl: input.pdfUrl } : {}),
     ...(input.pngUrl !== undefined ? { pngUrl: input.pngUrl } : {}),
-    ...(input.socialJpegUrl !== undefined
-      ? { socialJpegUrl: input.socialJpegUrl }
-      : {}),
     ...(input.error !== undefined ? { error: input.error } : {}),
   }
 
@@ -435,9 +430,6 @@ export function updateTaskProgress(
     }
     if (snapshot.pngUrl !== undefined) {
       metadata.set("pngUrl", snapshot.pngUrl)
-    }
-    if (snapshot.socialJpegUrl !== undefined) {
-      metadata.set("socialJpegUrl", snapshot.socialJpegUrl)
     }
     if (snapshot.error !== undefined) {
       metadata.set("error", snapshot.error)

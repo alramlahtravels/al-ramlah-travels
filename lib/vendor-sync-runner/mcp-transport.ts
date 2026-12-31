@@ -31,10 +31,8 @@ const DEFAULT_RPC_TIMEOUT_MS = 300_000
 export const MAX_SAER_DEEP_FLIGHTS_PER_RPC = 10
 export const MAX_SKYPASS_PROBE_DETAILS_PER_RPC = 8
 
-const CDP_BACKED_RUNNER_VENDORS = new Set<RunnerVendorKey>([
-  "upsky",
-  "tfc",
-])
+// Spec 0081 (D-12): All vendor MCP coordinators run 100% Zero-Chrome Pure-HTTP.
+const CDP_BACKED_RUNNER_VENDORS = new Set<RunnerVendorKey>()
 
 export interface VendorMcpEndpointConfig {
   vendor: RunnerVendorKey
@@ -129,6 +127,42 @@ const VENDOR_ENV_KEYS: Record<
     cooldown: ["JINNAH_MCP_COOLDOWN_FILE"],
     loginHint: (dir) =>
       `Public API (no login needed); check ${dir} && npm run cli -- status`,
+  },
+  alhaider: {
+    dir: ["ALHAIDER_MCP_DIR"],
+    home: ["ALHAIDER_MCP_HOME"],
+    host: ["ALHAIDER_MCP_HOST", "ALRAMLAH_MCP_HOST"],
+    port: ["ALHAIDER_MCP_PORT"],
+    cooldown: ["ALHAIDER_MCP_COOLDOWN_FILE"],
+    loginHint: (_dir, home) =>
+      `Configure ${path.join(home, ".env")} (ALHAIDER_API_TOKEN / credentials)`,
+  },
+  alsaboor: {
+    dir: ["ALSABOOR_MCP_DIR"],
+    home: ["ALSABOOR_MCP_HOME"],
+    host: ["ALSABOOR_MCP_HOST", "ALRAMLAH_MCP_HOST"],
+    port: ["ALSABOOR_MCP_PORT"],
+    cooldown: ["ALSABOOR_MCP_COOLDOWN_FILE"],
+    loginHint: (_dir, home) =>
+      `Configure ${path.join(home, ".env")} (ALSABOOR_EMAIL / ALSABOOR_PASSWORD)`,
+  },
+  mct: {
+    dir: ["MCT_MCP_DIR"],
+    home: ["MCT_MCP_HOME"],
+    host: ["MCT_MCP_HOST", "ALRAMLAH_MCP_HOST"],
+    port: ["MCT_MCP_PORT"],
+    cooldown: ["MCT_MCP_COOLDOWN_FILE"],
+    loginHint: (_dir, home) =>
+      `Configure ${path.join(home, ".env")} (MCT_EMAIL / MCT_PASSWORD)`,
+  },
+  amaarshoaib: {
+    dir: ["AMAARSHOAIB_MCP_DIR"],
+    home: ["AMAARSHOAIB_MCP_HOME"],
+    host: ["AMAARSHOAIB_MCP_HOST", "ALRAMLAH_MCP_HOST"],
+    port: ["AMAARSHOAIB_MCP_PORT"],
+    cooldown: ["AMAARSHOAIB_MCP_COOLDOWN_FILE"],
+    loginHint: (_dir, home) =>
+      `Configure ${path.join(home, ".env")} (AMAARSHOAIB_EMAIL / AMAARSHOAIB_PASSWORD)`,
   },
   saer: {
     dir: ["SAER_MCP_DIR"],
@@ -1273,6 +1307,22 @@ export interface VendorMcpTransport {
     todayPkt?: string,
     callOpts?: McpCallOptions
   ) => Promise<AlRamlahVendorSyncPayloadV2>
+  fetchAlhaiderSummary?: (
+    todayPkt?: string,
+    callOpts?: McpCallOptions
+  ) => Promise<AlRamlahVendorSyncPayloadV2>
+  fetchAlsaboorSummary?: (
+    todayPkt?: string,
+    callOpts?: McpCallOptions
+  ) => Promise<AlRamlahVendorSyncPayloadV2>
+  fetchMctSummary?: (
+    todayPkt?: string,
+    callOpts?: McpCallOptions
+  ) => Promise<AlRamlahVendorSyncPayloadV2>
+  fetchAmaarshoaibSummary?: (
+    todayPkt?: string,
+    callOpts?: McpCallOptions
+  ) => Promise<AlRamlahVendorSyncPayloadV2>
 }
 
 export function createMcpTransport(
@@ -1820,6 +1870,61 @@ export function createMcpTransport(
         mergeCallOpts(callOpts)
       )
       return unwrapExportPayload(raw)
+    },
+
+    async fetchAlhaiderSummary(todayPkt = "", callOpts) {
+      const raw = await invokeMcpEndpoint(
+        configs.alhaider,
+        configs.alhaider.exportMethod,
+        {
+          ...(todayPkt ? { departureDateFrom: todayPkt } : {}),
+        },
+        mergeCallOpts(callOpts)
+      )
+      return filterPayloadDepartureDates(unwrapExportPayload(raw), todayPkt)
+    },
+
+    async fetchAlsaboorSummary(todayPkt = "", callOpts) {
+      const raw = await invokeMcpEndpoint(
+        configs.alsaboor,
+        configs.alsaboor.exportMethod,
+        {
+          ...(todayPkt ? { departureDateFrom: todayPkt } : {}),
+        },
+        mergeCallOpts(callOpts)
+      )
+      return filterPayloadDepartureDates(unwrapExportPayload(raw), todayPkt)
+    },
+
+    async fetchMctSummary(todayPkt = "", callOpts) {
+      const raw = await invokeMcpEndpoint(
+        configs.mct,
+        configs.mct.exportMethod,
+        {
+          includePackages: true,
+          includeTickets: true,
+          groupByFlightMatrix: true,
+          ...(todayPkt ? { departureDateFrom: todayPkt } : {}),
+          limit: 0,
+          refresh: true,
+        },
+        mergeCallOpts(callOpts)
+      )
+      return filterPayloadDepartureDates(unwrapExportPayload(raw), todayPkt)
+    },
+
+    async fetchAmaarshoaibSummary(todayPkt = "", callOpts) {
+      const raw = await invokeMcpEndpoint(
+        configs.amaarshoaib,
+        configs.amaarshoaib.exportMethod,
+        {
+          includeTickets: true,
+          includeRates: true,
+          ...(todayPkt ? { departureDateFrom: todayPkt } : {}),
+        },
+        mergeCallOpts(callOpts)
+      )
+      return filterPayloadDepartureDates(unwrapExportPayload(raw), todayPkt)
     },
   }
 }

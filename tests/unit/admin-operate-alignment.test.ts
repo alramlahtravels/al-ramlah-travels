@@ -22,8 +22,6 @@ vi.mock("next/navigation", () => ({
 import AdminDashboardLoading from "@/app/admin/(dashboard)/loading"
 import { ApplicationsKpiStrip } from "@/components/admin/applications/applications-kpi-strip"
 import { BookingPricingAndPaymentCard } from "@/components/admin/applications/booking-pricing-and-payment-card"
-import { SocialCalendarView } from "@/components/admin/campaigns/social-calendar-view"
-import type { ScheduledPostItem } from "@/components/admin/hubs/campaigns-hub-client"
 import { resolveStudioTab } from "@/components/admin/hubs/studio-hub-client"
 import {
   COMMAND_PALETTE_OPEN_EVENTS,
@@ -45,7 +43,6 @@ const LEGACY_ADMIN_REDIRECT_STUBS = [
   "app/admin/(dashboard)/groups/page.tsx",
   "app/admin/(dashboard)/hotels/page.tsx",
   "app/admin/(dashboard)/messages/page.tsx",
-  "app/admin/(dashboard)/social/page.tsx",
   "app/admin/(dashboard)/transport/page.tsx",
   "app/admin/(dashboard)/users/page.tsx",
   "app/admin/(dashboard)/visa/page.tsx",
@@ -62,7 +59,6 @@ const IN_SCOPE_ADMIN_TARGETS = [
   "app/admin/(dashboard)/applications/page.tsx",
   "app/admin/(dashboard)/applications/[id]/page.tsx",
   "app/admin/(dashboard)/desk",
-  "app/admin/(dashboard)/campaigns",
   "app/admin/(dashboard)/studio",
   "app/admin/(dashboard)/catalog",
   "app/admin/(dashboard)/settings",
@@ -72,7 +68,6 @@ const IN_SCOPE_ADMIN_TARGETS = [
   "components/admin/applications/applications-table.tsx",
   "components/admin/applications/booking-pricing-and-payment-card.tsx",
   "components/admin/auth",
-  "components/admin/campaigns",
   "components/admin/catalog",
   "components/admin/dashboard",
   "components/admin/hubs",
@@ -121,8 +116,8 @@ function collectAdminSourceFiles(dirRel: string): string[] {
 
 describe("Spec 0028: Admin 4-Hub Operate Surface & Shell Alignment", () => {
   // covers: AC-1
-  it("AC-1: preserves printable voucher gate files and all 10 legacy /admin/* server redirect stubs", () => {
-    expect(LEGACY_ADMIN_REDIRECT_STUBS).toHaveLength(10)
+  it("AC-1: preserves printable voucher gate files and all 9 legacy /admin/* server redirect stubs", () => {
+    expect(LEGACY_ADMIN_REDIRECT_STUBS).toHaveLength(9)
     for (const stubRel of LEGACY_ADMIN_REDIRECT_STUBS) {
       const stubSource = readWebFile(stubRel)
       expect(stubSource).toContain("redirect(")
@@ -276,27 +271,6 @@ describe("Spec 0028: Admin 4-Hub Operate Surface & Shell Alignment", () => {
     expect(deskSource).toContain("ApplicationsKanbanBoard")
     expect(deskSource).toContain("MessagesClient")
     expect(deskSource).not.toContain("whatsapp-linked-device")
-
-    const campaignsSource = readWebFile(
-      "components/admin/hubs/campaigns-hub-client.tsx"
-    )
-    expect(campaignsSource).toContain("retryFailedPostTargetAction")
-    expect(campaignsSource).toContain('"partially_failed"')
-    expect(campaignsSource).toContain('userRole === "super_admin"')
-    expect(campaignsSource).not.toContain("whatsapp-linked-device")
-
-    const calendarSource = readWebFile(
-      "components/admin/campaigns/social-calendar-view.tsx"
-    )
-    expect(calendarSource).toContain("md:hidden")
-    expect(calendarSource).toContain("overflow-x-auto")
-    expect(calendarSource).toContain("min-w-[680px]")
-
-    const previewSource = readWebFile(
-      "components/admin/campaigns/social-platform-preview.tsx"
-    )
-    expect(previewSource).toContain("bg-gold-gradient")
-    expect(previewSource).not.toContain("via-pink-500")
 
     const studioSource = readWebFile(
       "components/admin/hubs/studio-hub-client.tsx"
@@ -557,60 +531,6 @@ describe("Spec 0028: Admin 4-Hub Operate Surface & Shell Alignment", () => {
     expect(unlockedHtml).toContain("Open &amp; Print Voucher")
     expect(unlockedHtml).toContain(`/admin/applications/${sampleApp.id}/voucher`)
     expect(unlockedHtml).toContain("Wholesale Supplier &amp; Margin")
-
-    // 2026-11-30T19:30:00Z is 2026-12-01 00:30 PKT (UTC+5 midnight boundary)
-    const pktMidnightBoundaryMs = Date.UTC(2026, 10, 30, 19, 30, 0)
-    const sampleScheduledPost: ScheduledPostItem = {
-      id: "post-dec-1",
-      postAssetId: "asset-dec-1",
-      caption: "Ramadan Early Bird Spotlight from Lahore",
-      postType: "single_image",
-      mediaUrls: ["https://cdn.example.com/posters/ramadan-4k.png"],
-      socialJpegUrls: ["https://cdn.example.com/posters/ramadan-1080.jpg"],
-      campaignStage: "standalone",
-      pairedFollowUpPostId: null,
-      twoStepDelayMinutes: 0,
-      status: "scheduled",
-      scheduledFor: new Date("2026-12-01T06:00:00.000Z"),
-      triggerRunId: null,
-      createdAt: new Date("2026-11-30T18:00:00.000Z"),
-      targets: [
-        {
-          id: "target-ig-1",
-          scheduledPostId: "post-dec-1",
-          integrationId: "int-ig-1",
-          status: "pending",
-          publishedUrl: null,
-          externalPostId: null,
-          idempotencyKey: "idem-dec-1",
-          errorMessage: null,
-          publishedAt: null,
-          attemptCount: 0,
-          integration: {
-            id: "int-ig-1",
-            name: "Al Ramlah Instagram",
-            provider: "instagram",
-            handle: "@alramlahtravels",
-            avatarUrl: null,
-          },
-        },
-      ],
-      postAsset: {
-        id: "asset-dec-1",
-        postCode: "ART-DEC-001",
-        title: "Ramadan Early Bird Spotlight",
-        imageUrl: "https://cdn.example.com/posters/ramadan-4k.png",
-        kind: "single_package_spotlight",
-      },
-    }
-    const calendarHtml = renderToStaticMarkup(
-      React.createElement(SocialCalendarView, {
-        initialNowMs: pktMidnightBoundaryMs,
-        scheduledPosts: [sampleScheduledPost],
-      })
-    )
-    expect(calendarHtml).toContain("Today")
-    expect(calendarHtml).toContain("Ramadan Early Bird Spotlight")
 
     const airlineDialogSource = readWebFile(
       "components/admin/catalog/airline-dialog.tsx"

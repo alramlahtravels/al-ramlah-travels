@@ -8,11 +8,12 @@ Public pilgrim-facing Hub-and-Spoke pages (`20` indexable route patterns covered
 
 | File | Owns |
 |---|---|
-| [layout.tsx](./layout.tsx) | Public shell, `<PublicMotionProvider>`, `<UtmTracker />` (`<Suspense>`), header/footer, WhatsApp FAB |
+| [layout.tsx](./layout.tsx) | Public shell, `<PublicMotionProvider>`, `<CompareProvider>`, `<CompareFloatingTray />`, `<UtmTracker />` (`<Suspense>`), header/footer, WhatsApp FAB |
 | [page.tsx](./page.tsx) | `/` hub (`revalidate = 300`), builder showcase, status tracker |
 | [public-page-header.tsx](../../components/public/public-page-header.tsx) & [public-page-hero.tsx](../../components/public/public-page-hero.tsx) | Unified Warm Canvas `PublicPageHeader` (invisible `BreadcrumbList` JSON-LD, zero UI breadcrumb clutter) & legacy `PublicPageHero` |
 | [umrah-category-shell.tsx](../../components/public/umrah/umrah-category-shell.tsx) | Unified Category 2 Royal Petrol header, route switcher & explorer loading skeleton for `/umrah-packages`, `/umrah-packages/from-*` (via [umrah-packages/slug](./umrah-packages/%5Bslug%5D/page.tsx)), and `/ramadan-umrah-2027` + [slug/facet](./umrah-packages/%5Bslug%5D/%5Bfacet%5D/page.tsx) |
-| [umrah-packages/slug](./umrah-packages/%5Bslug%5D/page.tsx) | Package detail (active ephemeral `noindex, follow` + self-canonical + 5-level hub breadcrumbs; expired `308`) + [opengraph-image.tsx](./umrah-packages/%5Bslug%5D/opengraph-image.tsx) (`next/og` `1200x630` generator; pages emit `DEFAULT_PUBLIC_OG_IMAGE_URL`) |
+| [umrah-packages/slug](./umrah-packages/%5Bslug%5D/page.tsx) | Package detail (active ephemeral `noindex, follow` + self-canonical + 5-level hub breadcrumbs; expired V1 `308`; expired V2 `RT-08` soft-404 recovery w/ live replacements) + [opengraph-image.tsx](./umrah-packages/%5Bslug%5D/opengraph-image.tsx) (`next/og` `1200x630` generator; pages emit `DEFAULT_PUBLIC_OG_IMAGE_URL`) |
+| [land-only, compare & quote](./umrah-packages/land-only/page.tsx) | Evergreen Land-Only Umrah Hub (`/umrah-packages/land-only`), Umrah-Native 2–3 Finalist Family Compare (`/compare`, `D-16`, `SAER-WIN-03`) & token-gated Shared Family Quote Portal (`/quote/[token]`, `RT-17`, `noindex`, `no-referrer`) |
 | [hotels/city](./hotels/%5Bcity%5D/page.tsx) | Makkah & Madinah hotel guides (`dynamicParams = false`, Google Maps pill) + [hotels/city/hotelSlug](./hotels/%5Bcity%5D/%5BhotelSlug%5D/page.tsx) verified hotel spokes (`isVerified`-only + [hotel-gallery-lightbox.tsx](../../components/public/hotel-gallery-lightbox.tsx)) |
 | [flight-matrix-engine.ts](../../lib/umrah/flight-matrix-engine.ts) | Cross-vendor canonical flight dedup (`E-016`), `Math.max` seats, cheapest active supplier failover, `maxPricePkr`/`unknown` band filters, #2..#512 photo/map hydration & `getPublicUmrahMatrixSnapshot()` |
 | [guides](./guides/page.tsx) | Pilgrim Authority Guides hub + [guides/slug](./guides/%5Bslug%5D/page.tsx) (`15` seeded articles, `Article` + `FAQPage` JSON-LD, live DB PKR sidebar) |
@@ -68,5 +69,6 @@ Public pilgrim-facing Hub-and-Spoke pages (`20` indexable route patterns covered
 - [Spec 0050 · Ephemeral Flight Canonical Consolidation & Al Ramlah Local Authority Playbook](../../docs/specs/0050-ephemeral-flight-canonical-consolidation-and-local-authority-playbook.md) ([RB-13](../../docs/audit/runbooks/RB-13-gbp-citations-and-backlinks-playbook.md))
 - [Spec 0051 · GSC Indexing Recovery, 17-Hotel Canonical Expansion & Sentry/Trigger.dev Repair](../../docs/specs/0051-gsc-indexing-recovery-hotel-aliases-and-sentry-trigger-repair.md)
 - [Spec 0052 · Core Web Vitals (FCP/LCP/INP), Singapore (sin1) Co-Location, Edge ISR Restoration & Payload/Rage-Click Optimization](../../docs/specs/0052-core-web-vitals-sin1-colocation-edge-isr-and-inp-hardening.md)
+- [Spec 0085 · V2 Slice 8 — Public Storefront Alignment (Land-Only Hub, Family Compare, `/quote/[token]` Portal & `RT-08` Expired Recovery)](../../docs/specs/0085-v2-slice-8-public-storefront-compare-land-only-quote-portal.md)
 
 _Drafted by /audit from the repo, worth a quick human pass. Edit freely: once a line stops matching this draft, later runs treat it as curated and will flag rather than overwrite it._

@@ -1,6 +1,5 @@
 import { relations, sql } from "drizzle-orm"
 import {
-  bigint,
   boolean,
   check,
   date,
@@ -20,51 +19,53 @@ import { applications } from "./applications"
 import { user } from "./auth"
 import { cityNameEnum, hotels } from "./catalog"
 import type {
-  VendorCatalogRatesJson,
+  D17RatePolicyJson,
+  SupplyRoleByVerticalJson,
   VendorSyncRunWarningsJson,
 } from "./jsonb-parsers"
-import { groupDepartures, groupPackages, groupTickets } from "./packages"
+import { groupTickets } from "./packages"
+import { umrahFlightGroups, umrahPackageOptions } from "./packages-v2"
 import {
   inventoryVisibilityModeEnum,
   markupModeEnum,
+  rateLimitCooldownStatusEnum,
+  rateLimitOwnerEnum,
   seatFulfillmentModeEnum,
   supplierTierEnum,
+  vendorAdapterEnum,
   vendorPriceBasisEnum,
   type InventoryVisibilityMode,
   type MarkupMode,
+  type RateLimitCooldownStatus,
+  type RateLimitOwner,
   type SeatFulfillmentMode,
   type SupplierTier,
+  type VendorAdapter,
   type VendorPriceBasis,
 } from "./shared-enums"
 
 export {
   inventoryVisibilityModeEnum,
   markupModeEnum,
+  rateLimitCooldownStatusEnum,
+  rateLimitOwnerEnum,
   seatFulfillmentModeEnum,
   supplierTierEnum,
+  vendorAdapterEnum,
   vendorPriceBasisEnum,
   type InventoryVisibilityMode,
   type MarkupMode,
+  type RateLimitCooldownStatus,
+  type RateLimitOwner,
   type SeatFulfillmentMode,
   type SupplierTier,
+  type VendorAdapter,
   type VendorPriceBasis,
 }
 
 // ==========================================
 // 1. SUPPLIER & VENDOR SYNC ENUMS (`OD-12`)
 // ==========================================
-
-export const vendorAdapterEnum = pgEnum("vendor_adapter", [
-  "manual",
-  "upsky_mcp",
-  "saer_mcp",
-  "tfc_mcp",
-  "jinnah_mcp",
-  "rahimia_mcp",
-  "skypass_mcp",
-  "kpt_mcp",
-  "travelnetwork_mcp",
-])
 
 export const vendorSyncKindEnum = pgEnum("vendor_sync_kind", [
   "umrah_package",
@@ -79,17 +80,8 @@ export const vendorSyncStatusEnum = pgEnum("vendor_sync_status", [
   "quarantined",
 ])
 
-export const vendorCatalogRateKindEnum = pgEnum("vendor_catalog_rate_kind", [
-  "hotel_nightly",
-  "umrah_visa",
-  "transport_route",
-])
-
-export type VendorAdapter = (typeof vendorAdapterEnum.enumValues)[number]
 export type VendorSyncKind = (typeof vendorSyncKindEnum.enumValues)[number]
 export type VendorSyncStatus = (typeof vendorSyncStatusEnum.enumValues)[number]
-export type VendorCatalogRateKind =
-  (typeof vendorCatalogRateKindEnum.enumValues)[number]
 
 // ==========================================
 // 2. B2B SUPPLIERS & VENDOR MARKUP RULES
@@ -121,6 +113,12 @@ export const suppliers = pgTable(
       .default(true),
     holdPolicySummary: text("hold_policy_summary"),
     requiresPortal2fa: boolean("requires_portal_2fa").notNull().default(false),
+    supplyRoleByVerticalJson: jsonb(
+      "supply_role_by_vertical_json"
+    ).$type<SupplyRoleByVerticalJson | null>(),
+    d17RatePolicyJson: jsonb(
+      "d17_rate_policy_json"
+    ).$type<D17RatePolicyJson | null>(),
     autoPublishPackages: boolean("auto_publish_packages")
       .notNull()
       .default(true),
@@ -209,16 +207,16 @@ export const vendorSyncItems = pgTable(
     upstreamSource: varchar("upstream_source", { length: 64 }),
     payloadJson: jsonb("payload_json").$type<Record<string, unknown> | null>(),
     status: vendorSyncStatusEnum("status").notNull().default("staged"),
-    publishedPackageId: uuid("published_package_id").references(
-      () => groupPackages.id,
-      { onDelete: "set null" }
-    ),
-    publishedDepartureId: uuid("published_departure_id").references(
-      () => groupDepartures.id,
-      { onDelete: "set null" }
-    ),
     publishedTicketId: uuid("published_ticket_id").references(
       () => groupTickets.id,
+      { onDelete: "set null" }
+    ),
+    publishedFlightGroupId: uuid("published_flight_group_id").references(
+      () => umrahFlightGroups.id,
+      { onDelete: "set null" }
+    ),
+    publishedOptionId: uuid("published_option_id").references(
+      () => umrahPackageOptions.id,
       { onDelete: "set null" }
     ),
     lastSyncedAt: timestamp("last_synced_at", { withTimezone: true })
@@ -242,7 +240,6 @@ export const vendorSyncItems = pgTable(
       table.itemKind,
       table.flightGroupKey
     ),
-    index("idx_vsi_published_pkg").on(table.publishedPackageId),
     index("idx_vsi_published_tkt").on(table.publishedTicketId),
     index("idx_vsi_supplier_status_kind_upstream").on(
       table.supplierId,
@@ -250,20 +247,23 @@ export const vendorSyncItems = pgTable(
       table.itemKind,
       table.upstreamSource
     ),
-    index("idx_vsi_published_departure")
-      .on(table.publishedDepartureId)
-      .where(sql`${table.publishedDepartureId} IS NOT NULL`),
+    index("idx_vsi_published_flight_group")
+      .on(table.publishedFlightGroupId)
+      .where(sql`${table.publishedFlightGroupId} IS NOT NULL`),
+    index("idx_vsi_published_option")
+      .on(table.publishedOptionId)
+      .where(sql`${table.publishedOptionId} IS NOT NULL`),
   ]
 )
 
 // ==========================================
-// 4. CANONICAL HOTEL ALIASES & VENDOR CATALOG RATES (`Spec 0046`)
+// 4. CANONICAL HOTEL ALIASES (`Spec 0046`)
 // ==========================================
-// Note: `hotelAliases` lives alongside `vendorCatalogRates` here (and is
-// re-exported from `@/db/schema`) because `catalog.ts` owns enums like
-// `cityNameEnum` that `applications.ts`, `packages.ts`, and `suppliers.ts`
-// invoke synchronously at module load time; keeping `catalog.ts` free of
-// runtime imports from `./suppliers` avoids ESM circular TDZ crashes.
+// Note: `hotelAliases` lives in `suppliers.ts` (and is re-exported from
+// `@/db/schema`) because `catalog.ts` owns enums like `cityNameEnum` that
+// `applications.ts`, `packages.ts`, and `suppliers.ts` invoke synchronously
+// at module load time; keeping `catalog.ts` free of runtime imports from
+// `./suppliers` avoids ESM circular TDZ crashes.
 
 export const hotelAliases = pgTable(
   "hotel_aliases",
@@ -300,74 +300,6 @@ export const hotelAliases = pgTable(
       .where(
         sql`${table.supplierId} IS NOT NULL AND ${table.vendorHotelRef} IS NOT NULL`
       ),
-  ]
-)
-
-export const vendorCatalogRates = pgTable(
-  "vendor_catalog_rates",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    supplierId: uuid("supplier_id")
-      .notNull()
-      .references(() => suppliers.id, { onDelete: "restrict" }),
-    rateKind: vendorCatalogRateKindEnum("rate_kind").notNull(),
-    vendorRef: varchar("vendor_ref", { length: 160 }).notNull(),
-    hotelId: uuid("hotel_id").references(() => hotels.id, {
-      onDelete: "set null",
-    }),
-    city: cityNameEnum("city"),
-    title: text("title").notNull(),
-    routeOrVehicle: text("route_or_vehicle"),
-    primaryNetPkr: bigint("primary_net_pkr", { mode: "number" }).notNull(),
-    secondaryNetPkr: bigint("secondary_net_pkr", { mode: "number" }),
-    tertiaryNetPkr: bigint("tertiary_net_pkr", { mode: "number" }),
-    currency: varchar("currency", { length: 8 }).notNull().default("PKR"),
-    roePkrPerSar: numeric("roe_pkr_per_sar", {
-      precision: 8,
-      scale: 4,
-      mode: "number",
-    }),
-    validFrom: date("valid_from"),
-    validUntil: date("valid_until"),
-    mealPlan: varchar("meal_plan", { length: 32 }),
-    ratesJsonb: jsonb("rates_jsonb").$type<VendorCatalogRatesJson | null>(),
-    isActive: boolean("is_active").notNull().default(true),
-    includesTransport: boolean("includes_transport"),
-    metadataJson: jsonb("metadata_json")
-      .$type<Record<string, unknown>>()
-      .notNull()
-      .default({}),
-    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-  },
-  (table) => [
-    uniqueIndex("uq_vendor_catalog_rates_supplier_kind_ref").on(
-      table.supplierId,
-      table.rateKind,
-      table.vendorRef
-    ),
-    index("idx_vendor_catalog_rates_hotel").on(table.hotelId),
-    index("idx_vendor_catalog_rates_kind_city").on(table.rateKind, table.city),
-    check(
-      "chk_vendor_catalog_rates_non_negative",
-      sql`${table.primaryNetPkr} >= 0 AND (${table.secondaryNetPkr} IS NULL OR ${table.secondaryNetPkr} >= 0) AND (${table.tertiaryNetPkr} IS NULL OR ${table.tertiaryNetPkr} >= 0)`
-    ),
-    check(
-      "chk_vendor_catalog_rates_currency",
-      sql`${table.currency} IN ('PKR', 'SAR')`
-    ),
-    check(
-      "chk_vendor_catalog_rates_roe_positive",
-      sql`${table.roePkrPerSar} IS NULL OR ${table.roePkrPerSar} > 0`
-    ),
   ]
 )
 
@@ -469,12 +401,51 @@ export const vendorSyncSettings = pgTable(
 )
 
 // ==========================================
+// 5b. D-17 SHARED RATE-LIMIT & CRASH-SAFE LEASE STATE (`Spec 0078`, `RT-10`)
+// ==========================================
+
+export const vendorRateLimitState = pgTable(
+  "vendor_rate_limit_state",
+  {
+    supplierId: uuid("supplier_id")
+      .primaryKey()
+      .references(() => suppliers.id, { onDelete: "cascade" }),
+    rollingHourTimestampsJson: jsonb("rolling_hour_timestamps_json")
+      .$type<number[]>()
+      .notNull()
+      .default([]),
+    dailyCallCount: integer("daily_call_count").notNull().default(0),
+    dailyBucketPktDate: date("daily_bucket_pkt_date"),
+    lastCallAt: timestamp("last_call_at", { withTimezone: true }),
+    cooldownUntil: timestamp("cooldown_until", { withTimezone: true }),
+    cooldownStatus: rateLimitCooldownStatusEnum("cooldown_status"),
+    cooldownReason: text("cooldown_reason"),
+    inFlightOwner: rateLimitOwnerEnum("in_flight_owner"),
+    inFlightLeaseUntil: timestamp("in_flight_lease_until", {
+      withTimezone: true,
+    }),
+    activeGdsLockUntil: timestamp("active_gds_lock_until", {
+      withTimezone: true,
+    }),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [
+    check(
+      "chk_vrls_daily_call_count_non_neg",
+      sql`${table.dailyCallCount} >= 0`
+    ),
+  ]
+)
+
+// ==========================================
 // 6. DRIZZLE RELATIONS & INFERENCES
 // ==========================================
 
 export const hotelsRelations = relations(hotels, ({ many }) => ({
   aliases: many(hotelAliases),
-  catalogRates: many(vendorCatalogRates),
 }))
 
 export const hotelAliasesRelations = relations(hotelAliases, ({ one }) => ({
@@ -488,29 +459,27 @@ export const hotelAliasesRelations = relations(hotelAliases, ({ one }) => ({
   }),
 }))
 
-export const vendorCatalogRatesRelations = relations(
-  vendorCatalogRates,
-  ({ one }) => ({
-    supplier: one(suppliers, {
-      fields: [vendorCatalogRates.supplierId],
-      references: [suppliers.id],
-    }),
-    hotel: one(hotels, {
-      fields: [vendorCatalogRates.hotelId],
-      references: [hotels.id],
-    }),
-  })
-)
-
-export const suppliersRelations = relations(suppliers, ({ many }) => ({
+export const suppliersRelations = relations(suppliers, ({ one, many }) => ({
+  rateLimitState: one(vendorRateLimitState, {
+    fields: [suppliers.id],
+    references: [vendorRateLimitState.supplierId],
+  }),
   syncItems: many(vendorSyncItems),
   syncRuns: many(vendorSyncRuns),
-  catalogRates: many(vendorCatalogRates),
   hotelAliases: many(hotelAliases),
-  packages: many(groupPackages),
   tickets: many(groupTickets),
   applications: many(applications),
 }))
+
+export const vendorRateLimitStateRelations = relations(
+  vendorRateLimitState,
+  ({ one }) => ({
+    supplier: one(suppliers, {
+      fields: [vendorRateLimitState.supplierId],
+      references: [suppliers.id],
+    }),
+  })
+)
 
 export const vendorSyncRunsRelations = relations(vendorSyncRuns, ({ one }) => ({
   supplier: one(suppliers, {
@@ -536,17 +505,17 @@ export const vendorSyncItemsRelations = relations(
       fields: [vendorSyncItems.supplierId],
       references: [suppliers.id],
     }),
-    publishedPackage: one(groupPackages, {
-      fields: [vendorSyncItems.publishedPackageId],
-      references: [groupPackages.id],
-    }),
-    publishedDeparture: one(groupDepartures, {
-      fields: [vendorSyncItems.publishedDepartureId],
-      references: [groupDepartures.id],
-    }),
     publishedTicket: one(groupTickets, {
       fields: [vendorSyncItems.publishedTicketId],
       references: [groupTickets.id],
+    }),
+    publishedFlightGroup: one(umrahFlightGroups, {
+      fields: [vendorSyncItems.publishedFlightGroupId],
+      references: [umrahFlightGroups.id],
+    }),
+    publishedOption: one(umrahPackageOptions, {
+      fields: [vendorSyncItems.publishedOptionId],
+      references: [umrahPackageOptions.id],
     }),
   })
 )
@@ -560,11 +529,11 @@ export type NewVendorSyncItem = typeof vendorSyncItems.$inferInsert
 export type HotelAlias = typeof hotelAliases.$inferSelect
 export type NewHotelAlias = typeof hotelAliases.$inferInsert
 
-export type VendorCatalogRate = typeof vendorCatalogRates.$inferSelect
-export type NewVendorCatalogRate = typeof vendorCatalogRates.$inferInsert
-
 export type VendorSyncRun = typeof vendorSyncRuns.$inferSelect
 export type NewVendorSyncRun = typeof vendorSyncRuns.$inferInsert
 
 export type VendorSyncSettings = typeof vendorSyncSettings.$inferSelect
 export type NewVendorSyncSettings = typeof vendorSyncSettings.$inferInsert
+
+export type VendorRateLimitState = typeof vendorRateLimitState.$inferSelect
+export type NewVendorRateLimitState = typeof vendorRateLimitState.$inferInsert

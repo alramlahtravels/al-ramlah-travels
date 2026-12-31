@@ -142,9 +142,10 @@ vi.mock("@/db", () => {
     if (table === schema.airlines) return mockPublicDb.airlines
     if (table === schema.departureCities) return mockPublicDb.cities
     if (table === schema.hotels) return mockPublicDb.hotels
-    if (table === schema.groupPackages) return mockPublicDb.packages
-    if (table === schema.groupDepartures) return mockPublicDb.departures
-    if (table === schema.vendorSyncItems) return mockPublicDb.syncItems
+    if (table === schema.umrahPackageOptions) return mockPublicDb.packages
+    if (table === schema.umrahFlightGroups) return mockPublicDb.departures
+    if (table === schema.umrahPackageStayLegs) return mockPublicDb.syncItems
+    if (table === schema.vendorSyncItems) return []
     return []
   }
 
@@ -719,12 +720,16 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
       isActive: true,
     })
     const allSuppliers = [saerSupplier, upskySupplier, skypassSupplier]
-    const insertedPackages: Array<Record<string, unknown>> = []
+    const insertedFlightGroups: Array<Record<string, unknown>> = []
+    const insertedOptions: Array<Record<string, unknown>> = []
+    const updatedFlightGroups: Array<Record<string, unknown>> = []
+    const updatedOptions: Array<Record<string, unknown>> = []
     const insertedTickets: Array<Record<string, unknown>> = []
-    const insertedDepartures: Array<Record<string, unknown>> = []
+    let seq = 1
 
     const fakeTx = {
       execute: async () => ({ rows: [] }),
+      delete: () => ({ where: async () => [] }),
       select: () => ({
         from: (table: unknown) => {
           if (table === schema.suppliers) {
@@ -775,24 +780,29 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
           const arr = (
             Array.isArray(vals) ? vals : [vals]
           ) as Array<Record<string, unknown>>
-          if (table === schema.groupPackages) insertedPackages.push(...arr)
-          if (table === schema.groupTickets) insertedTickets.push(...arr)
-          if (table === schema.groupDepartures) insertedDepartures.push(...arr)
+          const withIds = arr.map((r) => ({ id: `ins-${seq++}`, ...r }))
+          if (table === schema.umrahPackageOptions) insertedOptions.push(...withIds)
+          if (table === schema.groupTickets) insertedTickets.push(...withIds)
+          if (table === schema.umrahFlightGroups) insertedFlightGroups.push(...withIds)
           return {
             onConflictDoNothing: async () => [],
             onConflictDoUpdate: async () => [],
             returning: async () =>
-              table === schema.suppliers ? [saerSupplier] : arr,
+              table === schema.suppliers ? [saerSupplier] : withIds,
             then: (resolve: (v: unknown[]) => void) => resolve([]),
           }
         },
       }),
-      update: () => ({
-        set: () => ({
-          where: () => ({
-            returning: async () => [{ inventoryRevision: 9 }],
-            then: (resolve: (v: unknown[]) => void) => resolve([]),
-          }),
+      update: (table: unknown) => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: () => {
+            if (table === schema.umrahFlightGroups) updatedFlightGroups.push(patch)
+            if (table === schema.umrahPackageOptions) updatedOptions.push(patch)
+            return {
+              returning: async () => [{ inventoryRevision: 9 }],
+              then: (resolve: (v: unknown[]) => void) => resolve([]),
+            }
+          },
         }),
       }),
     }
@@ -899,14 +909,15 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
     expect(summary.autoPublishedPackages).toBe(1)
     expect(summary.autoPublishedTickets).toBe(1)
     // SAER packages STAY live (40-hotel combinations compete in matrix!)
-    expect(insertedPackages[0]?.visibilityMode).toBe("live")
+    expect(updatedFlightGroups.at(-1)?.visibilityMode).toBe("live")
+    expect(updatedOptions.at(-1)?.visibilityMode).toBe("live")
     // SAER resold group_ticket (SkyPass portal hash) publishes as backup_standby!
     expect(insertedTickets[0]?.visibilityMode).toBe("backup_standby")
     // BUG-1: canonicalFlightKey & canonicalTicketKey & arrivalAirportCode persisted
-    expect(insertedDepartures[0]?.canonicalFlightKey).toBe(
+    expect(insertedFlightGroups[0]?.canonicalFlightKey).toBe(
       "LHE:JED:2027-04-10:2027-04-23:SV:SV739:SV738:with_flight:0S"
     )
-    expect(insertedDepartures[0]?.arrivalAirportCode).toBe("JED")
+    expect(insertedFlightGroups[0]?.arrivalAirportCode).toBe("JED")
     expect(insertedTickets[0]?.canonicalTicketKey).toBe(
       "LHE:JED:2027-04-10:2027-04-23:SV:SV739:SV738:0S"
     )
@@ -931,17 +942,19 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
                 itemKind: "umrah_package" as const,
                 upstreamSource: "ecrm",
                 status: "published" as const,
-                publishedPackageId: "pkg-tfc-ecrm-1",
+                publishedOptionId: "pkg-tfc-ecrm-1",
+                publishedFlightGroupId: "fg-tfc-ecrm-1",
                 publishedTicketId: "tkt-saer-resold-1",
               },
             ])
           }
-          if (table === schema.groupPackages) {
+          if (table === schema.umrahPackageOptions) {
             return makeChainableResult([
               {
                 id: "pkg-tfc-ecrm-1",
-                isCuratedInStudio: false,
-                multiHotelOptions: [],
+                flightGroupId: "fg-tfc-ecrm-1",
+                lockRetailPrices: false,
+                lockCuratedHotels: false,
                 visibilityMode: "live" as const,
               },
             ])
@@ -982,7 +995,7 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
     expect(
       tfcUpdates.some(
         (u) =>
-          u.table === schema.groupPackages &&
+          u.table === schema.umrahPackageOptions &&
           u.patch.visibilityMode === "backup_standby"
       )
     ).toBe(true)
@@ -1173,22 +1186,61 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
       codePrefix: "RHM",
       vendorAdapter: "rahimia_mcp",
     })
-    const packageUpdates: Array<Record<string, unknown>> = []
+    const optionUpdates: Array<Record<string, unknown>> = []
     const bug9Tx = {
       execute: async () => ({ rows: [] }),
+      delete: () => ({ where: async () => [] }),
       select: () => ({
         from: (table: unknown) => {
           if (table === schema.suppliers) return makeChainableResult([sup])
-          if (table === schema.groupPackages) {
+          if (table === schema.umrahFlightGroups) {
             return makeChainableResult([
               {
-                id: "pkg-existing-gifts",
+                id: "fg-existing-gifts",
                 supplierId: sup.id,
                 vendorExternalRef: "rhm:pkg:gifts-1",
-                markupMode: "fixed_pkr",
-                markupValue: 20_000,
+                packageMode: "with_flight",
+                bookedSeats: 0,
+                localUnconfirmedHolds: 0,
+                departureDate: "2027-04-10",
+                returnDate: "2027-04-23",
+                outboundFlightNo: "SV739",
+                outboundDepTime: "04:00",
+                outboundArrTime: "08:00",
+                outboundArrivesNextDay: false,
+                returnFlightNo: "SV738",
+                returnDepTime: "14:00",
+                returnArrTime: "21:00",
+                returnArrivesNextDay: false,
+                viaAirportCode: null,
+                status: "open",
+                closedReason: null,
+              },
+            ])
+          }
+          if (table === schema.umrahPackageOptions) {
+            return makeChainableResult([
+              {
+                id: "opt-existing-gifts",
+                flightGroupId: "fg-existing-gifts",
+                supplierId: sup.id,
+                vendorExternalRef: "rhm:pkg:gifts-1",
+                lockRetailPrices: false,
+                lockCuratedHotels: false,
+                isFeatured: false,
+                seoIndexable: true,
+                customMarkupMode: null,
+                customMarkupValue: null,
+                promoDiscountPkr: null,
+                promoEndsAt: null,
+                sharingPkr: 250_000,
+                quintPkr: null,
+                quadPkr: 270_000,
+                triplePkr: 290_000,
+                doublePkr: 320_000,
+                cwbPkr: 140_000,
+                infantPkr: 60_000,
                 giftedInclusions: ["Stale SIM Card", "Stale Ziyarat"],
-                multiHotelOptions: [],
               },
             ])
           }
@@ -1232,8 +1284,8 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
       update: (table: unknown) => ({
         set: (values: Record<string, unknown>) => ({
           where: async () => {
-            if (table === schema.groupPackages) {
-              packageUpdates.push(values)
+            if (table === schema.umrahPackageOptions && "giftedInclusions" in values) {
+              optionUpdates.push(values)
             }
             return []
           },
@@ -1313,8 +1365,8 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
       },
       { autoPublish: true, todayPktIso: "2026-12-23" }
     )
-    expect(packageUpdates).toHaveLength(1)
-    expect(packageUpdates[0]?.giftedInclusions).toEqual([])
+    expect(optionUpdates).toHaveLength(1)
+    expect(optionUpdates[0]?.giftedInclusions).toEqual([])
   })
 
   it("BUG-11 & buildCanonicalOptionPairKey: strips uncurated 65,000 infant default and keeps makkah>madinah vs madinah>makkah distinct on the same flight", async () => {
@@ -1360,125 +1412,207 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
       },
     ]
 
-    const basePkg = {
-      id: "pkg-mak-first",
-      slug: "14d-makkah-first",
-      title: "14D Makkah First",
-      tier: "gold",
-      packageMode: "with_flight",
-      durationDays: 14,
-      makkahNights: 7,
-      madinahNights: 6,
-      airlineId: airId,
-      makkahHotelId: null,
-      madinahHotelId: null,
-      makkahHotelNameSnapshot: "Al Kiswah Towers",
-      makkahDistanceMeters: 750,
-      makkahStars: 4,
-      makkahIsShuttle: true,
-      makkahOrSimilar: false,
-      madinahHotelNameSnapshot: "Saja Al Madinah",
-      madinahDistanceMeters: 280,
-      madinahStars: 4,
-      madinahIsShuttle: false,
-      madinahOrSimilar: false,
-      stayLegsJson: [
-        { leg: 1, city: "makkah", name: "Al Kiswah Towers", nights: 7 },
-        { leg: 2, city: "madinah", name: "Saja Al Madinah", nights: 6 },
-      ],
-      roomOccupancyRulesJson: null,
-      inFlightMealIncluded: true,
-      includesVisa: true,
-      includesTransport: true,
-      includesZiyarat: true,
-      quadPricePkr: 260_000,
-      triplePricePkr: 280_000,
-      doublePricePkr: 310_000,
-      sharingPricePkr: 240_000,
-      quintPricePkr: 0,
-      childWithoutBedPricePkr: 130_000,
-      infantPricePkr: 65_000, // BUG-11 legacy default with netInfantPkr: null -> must resolve to 0!
-      isFeatured: false,
-      isActive: true,
-      isCuratedInStudio: false,
-      hasCustomMarkup: false,
-      visibilityMode: "live",
-      sortOrder: 1,
-      supplierId: supId,
-      vendorExternalRef: "kpt:pkg:mak-first",
-      netSharingPkr: 220_000,
-      netQuintPkr: null,
-      netQuadPkr: 240_000,
-      netTriplePkr: 260_000,
-      netDoublePkr: 290_000,
-      netChildWithoutBedPkr: 110_000,
-      netInfantPkr: null,
-      markupMode: "fixed_pkr",
-      markupValue: 20_000,
-      giftedInclusions: [],
-      highlights: [],
-      multiHotelOptions: [],
-      lastSyncedAt: new Date("2026-12-23T08:00:00Z"),
-      updatedAt: new Date("2026-12-23T08:00:00Z"),
-    }
-
-    mockPublicDb.packages = [
-      basePkg,
-      {
-        ...basePkg,
-        id: "pkg-med-first",
-        slug: "14d-madinah-first",
-        title: "14D Madinah First",
-        vendorExternalRef: "kpt:pkg:med-first",
-        stayLegsJson: [
-          { leg: 1, city: "madinah", name: "Saja Al Madinah", nights: 6 },
-          { leg: 2, city: "makkah", name: "Al Kiswah Towers", nights: 7 },
-        ],
-      },
-    ]
-
     mockPublicDb.departures = [
       {
-        id: "dep-mak-first",
-        packageId: "pkg-mak-first",
+        id: "fg-bug11",
         batchCode: "KPT-101",
-        departureCityId: cityId,
-        departureDate: "2027-06-10",
-        returnDate: "2027-06-23",
-        totalSeats: 20,
-        bookedSeats: 2,
-        status: "open",
-        arrivalAirportCode: "JED",
-        outboundFlightNumber: "SV739",
-        returnFlightNumber: "SV738",
+        supplierId: supId,
+        vendorExternalRef: "kpt:fg:bug11",
         canonicalFlightKey:
           "LHE:JED:2027-06-10:2027-06-23:SV:SV739:SV738:with_flight:0S",
-        stopsCount: 0,
-        viaAirportCode: null,
-        isDirect: true,
-        updatedAt: new Date("2026-12-23T08:00:00Z"),
-      },
-      {
-        id: "dep-med-first",
-        packageId: "pkg-med-first",
-        batchCode: "KPT-102",
+        packageMode: "with_flight",
+        visibilityMode: "live",
         departureCityId: cityId,
+        arrivalAirportCode: "JED",
+        airlineId: airId,
+        airlineNameSnapshot: "Saudia",
         departureDate: "2027-06-10",
         returnDate: "2027-06-23",
-        totalSeats: 20,
-        bookedSeats: 2,
-        status: "open",
-        arrivalAirportCode: "JED",
-        outboundFlightNumber: "SV739",
-        returnFlightNumber: "SV738",
-        canonicalFlightKey:
-          "LHE:JED:2027-06-10:2027-06-23:SV:SV739:SV738:with_flight:0S",
+        durationDays: 14,
+        outboundFlightNo: "SV739",
+        outboundDepTime: "04:00",
+        outboundArrTime: "08:00",
+        outboundArrivesNextDay: false,
+        returnFlightNo: "SV738",
+        returnDepTime: "14:00",
+        returnArrTime: "21:00",
+        returnArrivesNextDay: false,
+        isDirect: true,
         stopsCount: 0,
         viaAirportCode: null,
-        isDirect: true,
+        outboundBaggageKg: 30,
+        returnBaggageKg: 30,
+        handCarryKg: 7,
+        baggageLabel: "30 kg",
+        inFlightMealIncluded: true,
+        totalSeats: 20,
+        bookedSeats: 2,
+        localUnconfirmedHolds: 0,
+        seatsPlus: false,
+        status: "open",
+        archivedAt: null,
         updatedAt: new Date("2026-12-23T08:00:00Z"),
       },
     ]
+    mockPublicDb.packages = [
+      {
+        id: "opt-mak-first",
+        flightGroupId: "fg-bug11",
+        slug: "14d-makkah-first",
+        optionCode: "OPT-MAK1",
+        title: "14D Makkah First",
+        tier: "gold",
+        supplierId: supId,
+        vendorExternalRef: "kpt:pkg:mak-first",
+        rawOptionRef: "kpt:pkg:mak-first",
+        upstreamSource: null,
+        priceBasis: "b2b_net",
+        visibilityMode: "live",
+        commissionDeductionPkr: 0,
+        totalMakkahNights: 7,
+        totalMadinahNights: 6,
+        hotelMealPlan: "room_only",
+        includesVisa: true,
+        includesTransport: true,
+        includesZiyarat: true,
+        giftedInclusions: [],
+        roomOccupancyRulesJson: null,
+        isLeadOption: true,
+        isFeatured: false,
+        isPublished: true,
+        seoIndexable: true,
+        sharingPkr: 240_000,
+        quintPkr: null,
+        quadPkr: 260_000,
+        triplePkr: 280_000,
+        doublePkr: 310_000,
+        cwbPkr: 130_000,
+        infantPkr: 65_000, // BUG-11 legacy default with netInfantPkr: null -> must resolve to 0!
+        leadPricePkr: 240_000,
+        netSharingPkr: 220_000,
+        netQuintPkr: null,
+        netQuadPkr: 240_000,
+        netTriplePkr: 260_000,
+        netDoublePkr: 290_000,
+        netCwbPkr: 110_000,
+        netInfantPkr: null,
+        customMarkupMode: null,
+        customMarkupValue: null,
+        promoDiscountPkr: null,
+        promoEndsAt: null,
+        lockRetailPrices: false,
+        lockCuratedHotels: false,
+        archivedAt: null,
+        updatedAt: new Date("2026-12-23T08:00:00Z"),
+      },
+      {
+        id: "opt-med-first",
+        flightGroupId: "fg-bug11",
+        slug: "14d-madinah-first",
+        optionCode: "OPT-MED1",
+        title: "14D Madinah First",
+        tier: "gold",
+        supplierId: supId,
+        vendorExternalRef: "kpt:pkg:med-first",
+        rawOptionRef: "kpt:pkg:med-first",
+        upstreamSource: null,
+        priceBasis: "b2b_net",
+        visibilityMode: "live",
+        commissionDeductionPkr: 0,
+        totalMakkahNights: 7,
+        totalMadinahNights: 6,
+        hotelMealPlan: "room_only",
+        includesVisa: true,
+        includesTransport: true,
+        includesZiyarat: true,
+        giftedInclusions: [],
+        roomOccupancyRulesJson: null,
+        isLeadOption: false,
+        isFeatured: false,
+        isPublished: true,
+        seoIndexable: true,
+        sharingPkr: 240_000,
+        quintPkr: null,
+        quadPkr: 260_000,
+        triplePkr: 280_000,
+        doublePkr: 310_000,
+        cwbPkr: 130_000,
+        infantPkr: 65_000,
+        leadPricePkr: 240_000,
+        netSharingPkr: 220_000,
+        netQuintPkr: null,
+        netQuadPkr: 240_000,
+        netTriplePkr: 260_000,
+        netDoublePkr: 290_000,
+        netCwbPkr: 110_000,
+        netInfantPkr: null,
+        customMarkupMode: null,
+        customMarkupValue: null,
+        promoDiscountPkr: null,
+        promoEndsAt: null,
+        lockRetailPrices: false,
+        lockCuratedHotels: false,
+        archivedAt: null,
+        updatedAt: new Date("2026-12-23T08:00:00Z"),
+      },
+    ]
+
+    const stayLegsForBug11 = [
+      {
+        id: "sl-mak-1",
+        packageOptionId: "opt-mak-first",
+        legOrder: 1,
+        city: "makkah",
+        hotelId: null,
+        hotelNameSnapshot: "Al Kiswah Towers",
+        starsSnapshot: 4,
+        distanceMetersSnapshot: 750,
+        isShuttle: true,
+        propertyGuarantee: "exact",
+        nights: 7,
+      },
+      {
+        id: "sl-mak-2",
+        packageOptionId: "opt-mak-first",
+        legOrder: 2,
+        city: "madinah",
+        hotelId: null,
+        hotelNameSnapshot: "Saja Al Madinah",
+        starsSnapshot: 4,
+        distanceMetersSnapshot: 280,
+        isShuttle: false,
+        propertyGuarantee: "exact",
+        nights: 6,
+      },
+      {
+        id: "sl-med-1",
+        packageOptionId: "opt-med-first",
+        legOrder: 1,
+        city: "madinah",
+        hotelId: null,
+        hotelNameSnapshot: "Saja Al Madinah",
+        starsSnapshot: 4,
+        distanceMetersSnapshot: 280,
+        isShuttle: false,
+        propertyGuarantee: "exact",
+        nights: 6,
+      },
+      {
+        id: "sl-med-2",
+        packageOptionId: "opt-med-first",
+        legOrder: 2,
+        city: "makkah",
+        hotelId: null,
+        hotelNameSnapshot: "Al Kiswah Towers",
+        starsSnapshot: 4,
+        distanceMetersSnapshot: 750,
+        isShuttle: true,
+        propertyGuarantee: "exact",
+        nights: 7,
+      },
+    ]
+    // Attach stay legs via temporary override in resolveTable
+    mockPublicDb.syncItems = stayLegsForBug11
 
     const board = await queryPublicUmrahFlightBoard({
       departureCities: [],
@@ -1556,8 +1690,8 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
         childrenWithoutBed: 0,
         infants: 0,
         bedAndSeatCount: 2,
-        groupPackageId: "pkg-primary-1",
-        groupDepartureId: "dep-primary-1",
+        packageOptionId: "pkg-primary-1",
+        flightGroupId: "dep-primary-1",
         groupTicketId: null,
         selectedRoomType: "quad" as const,
         selectedHotelOptionCode: null,
@@ -1575,8 +1709,8 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
         childrenWithoutBed: 0,
         infants: 0,
         bedAndSeatCount: 2,
-        groupPackageId: null,
-        groupDepartureId: null,
+        packageOptionId: null,
+        flightGroupId: null,
         groupTicketId: "tkt-primary-1",
         selectedRoomType: null,
         selectedHotelOptionCode: null,
@@ -1591,59 +1725,68 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
     const driftPackages = [
       {
         id: "pkg-primary-1",
+        flightGroupId: "dep-primary-1",
         supplierId: supPrimaryId,
         vendorExternalRef: "upk:pkg:1",
-        isActive: true,
-        multiHotelOptions: [],
-        sharingPricePkr: 240_000,
-        quintPricePkr: 245_000,
-        quadPricePkr: 260_000,
-        triplePricePkr: 280_000,
-        doublePricePkr: 310_000,
+        rawOptionRef: null,
+        optionCode: "OPT-P1",
+        isPublished: true,
+        archivedAt: null,
+        sharingPkr: 240_000,
+        quintPkr: 245_000,
+        quadPkr: 260_000,
+        triplePkr: 280_000,
+        doublePkr: 310_000,
         netSharingPkr: 220_000,
         netQuintPkr: 225_000,
         netQuadPkr: 240_000,
         netTriplePkr: 260_000,
         netDoublePkr: 290_000,
-        netChildWithoutBedPkr: 110_000,
+        netCwbPkr: 110_000,
         netInfantPkr: 45_000,
       },
       {
         id: "pkg-inactive-sup",
+        flightGroupId: "dep-inactive-sup",
         supplierId: supInactiveId,
         vendorExternalRef: "kpt:pkg:inactive",
-        isActive: true,
-        multiHotelOptions: [],
-        sharingPricePkr: 220_000,
-        quintPricePkr: 225_000,
-        quadPricePkr: 230_000,
-        triplePricePkr: 250_000,
-        doublePricePkr: 280_000,
+        rawOptionRef: null,
+        optionCode: "OPT-I2",
+        isPublished: true,
+        archivedAt: null,
+        sharingPkr: 220_000,
+        quintPkr: 225_000,
+        quadPkr: 230_000,
+        triplePkr: 250_000,
+        doublePkr: 280_000,
         netSharingPkr: 200_000,
         netQuintPkr: 205_000,
         netQuadPkr: 210_000,
         netTriplePkr: 230_000,
         netDoublePkr: 260_000,
-        netChildWithoutBedPkr: 100_000,
+        netCwbPkr: 100_000,
         netInfantPkr: 40_000,
       },
       {
         id: "pkg-active-sup",
+        flightGroupId: "dep-active-sup",
         supplierId: supActiveId,
         vendorExternalRef: "rhm:pkg:active",
-        isActive: true,
-        multiHotelOptions: [],
-        sharingPricePkr: 235_000,
-        quintPricePkr: 240_000,
-        quadPricePkr: 255_000,
-        triplePricePkr: 275_000,
-        doublePricePkr: 305_000,
+        rawOptionRef: null,
+        optionCode: "OPT-A3",
+        isPublished: true,
+        archivedAt: null,
+        sharingPkr: 235_000,
+        quintPkr: 240_000,
+        quadPkr: 255_000,
+        triplePkr: 275_000,
+        doublePkr: 305_000,
         netSharingPkr: 215_000,
         netQuintPkr: 220_000,
         netQuadPkr: 235_000,
         netTriplePkr: 255_000,
         netDoublePkr: 285_000,
-        netChildWithoutBedPkr: 105_000,
+        netCwbPkr: 105_000,
         netInfantPkr: 42_000,
       },
     ]
@@ -1651,48 +1794,33 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
     const driftDepartures = [
       {
         id: "dep-primary-1",
-        packageId: "pkg-primary-1",
         canonicalFlightKey,
         status: "open" as const,
         departureDate: "2027-07-10",
         totalSeats: 20,
         bookedSeats: 2,
         vendorExternalRef: "upk:pkg:1",
-        sharingPriceOverridePkr: null,
-        quintPriceOverridePkr: null,
-        quadPriceOverridePkr: null,
-        triplePriceOverridePkr: null,
-        doublePriceOverridePkr: null,
+        archivedAt: null,
       },
       {
         id: "dep-inactive-sup",
-        packageId: "pkg-inactive-sup",
         canonicalFlightKey,
         status: "open" as const,
         departureDate: "2027-07-10",
         totalSeats: 20,
         bookedSeats: 0,
         vendorExternalRef: "kpt:pkg:inactive",
-        sharingPriceOverridePkr: null,
-        quintPriceOverridePkr: null,
-        quadPriceOverridePkr: null,
-        triplePriceOverridePkr: null,
-        doublePriceOverridePkr: null,
+        archivedAt: null,
       },
       {
         id: "dep-active-sup",
-        packageId: "pkg-active-sup",
         canonicalFlightKey,
         status: "open" as const,
         departureDate: "2027-07-10",
         totalSeats: 20,
         bookedSeats: 1,
         vendorExternalRef: "rhm:pkg:active",
-        sharingPriceOverridePkr: null,
-        quintPriceOverridePkr: null,
-        quadPriceOverridePkr: null,
-        triplePriceOverridePkr: null,
-        doublePriceOverridePkr: null,
+        archivedAt: null,
       },
     ]
 
@@ -1754,9 +1882,9 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
           const baseRows =
             table === schema.applications
               ? [activeApp]
-              : table === schema.groupDepartures
+              : table === schema.umrahFlightGroups
                 ? driftDepartures
-                : table === schema.groupPackages
+                : table === schema.umrahPackageOptions
                   ? driftPackages
                   : table === schema.groupTickets
                     ? driftTickets

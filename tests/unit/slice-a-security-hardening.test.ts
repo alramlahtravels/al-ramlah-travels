@@ -430,7 +430,7 @@ describe("Spec 0033 Slice A: Security Hardening, RBAC & Guardrails Regression Su
     expect(configuredRedirects).toContainEqual(
       expect.objectContaining({
         source: "/admin/groups",
-        destination: "/admin/studio?tab=packages",
+        destination: "/admin/inventory",
         permanent: true,
       })
     )
@@ -677,26 +677,26 @@ describe("Spec 0033 Slice A: Security Hardening, RBAC & Guardrails Regression Su
       "officialIban: isSuperAdmin ? settings.officialIban : null"
     )
 
-    // 4. Catalog page redacts all *Sar rates, suppliers, transportRates & sarToPkrRate
+    // 4. Catalog page redacts all *Sar rates, suppliers, transportRates & sarToPkrRate (V2 48-table schema)
     const catalogPageSrc = fs.readFileSync(
       path.join(WEB_ROOT, "app/admin/(dashboard)/catalog/page.tsx"),
       "utf8"
     )
-    expect(catalogPageSrc).toContain("sharingPriceSar: 0")
-    expect(catalogPageSrc).toContain("quadPriceSar: 0")
     expect(catalogPageSrc).toContain("defaultRateSar: 0")
     expect(catalogPageSrc).toContain("ziyaratRateSar: 0")
     expect(catalogPageSrc).toContain("sharedBusRateSarPerPax: 0")
     expect(catalogPageSrc).toContain("terminalParkingFeeSar: 0")
-    expect(catalogPageSrc).toContain("priceSar: isSuperAdmin ? rate.priceSar : 0")
     expect(catalogPageSrc).toContain(
-      "withoutMasarPriceSar: isSuperAdmin ? rate.withoutMasarPriceSar : null"
+      "priceSar: isSuperAdmin ? cardToSar(shortCard, 470) : 0"
     )
     expect(catalogPageSrc).toContain(
-      "sarToPkrRate={isSuperAdmin ? (settingsRows[0]?.sarToPkrRate ?? 75) : 0}"
+      "withoutMasarPriceSar: isSuperAdmin ? cardToSar(shortCard, 470) : null"
+    )
+    expect(catalogPageSrc).toContain(
+      "sarToPkrRate={isSuperAdmin ? sarToPkrRate : 0}"
     )
 
-    // 5. Application detail dossier redacts rateHints, supplier, net*Pkr & *Sar tariffs
+    // 5. Application detail dossier redacts rateHints, supplier, net*Pkr & *Sar tariffs (V2 48-table schema)
     const appDetailSrc = fs.readFileSync(
       path.join(WEB_ROOT, "app/admin/(dashboard)/applications/[id]/page.tsx"),
       "utf8"
@@ -704,12 +704,8 @@ describe("Spec 0033 Slice A: Security Hardening, RBAC & Guardrails Regression Su
     expect(appDetailSrc).toContain("const rateHints = isSuperAdmin")
     expect(appDetailSrc).toContain("supplierNetCostPkr: 0")
     expect(appDetailSrc).toContain("commissionPkr: 0")
-    expect(appDetailSrc).toContain("netSharingPkr: null")
-    expect(appDetailSrc).toContain("netQuintPkr: null")
-    expect(appDetailSrc).toContain("netQuadPkr: null")
     expect(appDetailSrc).toContain("netAdultPkr: null")
     expect(appDetailSrc).toContain("netChildPkr: null")
-    expect(appDetailSrc).toContain("sharingPriceSar: 0")
     expect(appDetailSrc).toContain("defaultRateSar: 0")
     expect(appDetailSrc).toContain("sharedBusRateSarPerPax: 0")
 

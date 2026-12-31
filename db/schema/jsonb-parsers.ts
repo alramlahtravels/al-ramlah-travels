@@ -12,6 +12,7 @@ export const privateRoomAllocationSchema = z.object({
   double: z.number().int().min(0).default(0),
   triple: z.number().int().min(0).default(0),
   quad: z.number().int().min(0).default(0),
+  quint: z.number().int().min(0).optional(),
 })
 
 export type PrivateRoomAllocation = z.infer<typeof privateRoomAllocationSchema>
@@ -77,20 +78,6 @@ export function parsePrivateRoomAllocationJsonb(
 ): PrivateRoomAllocation {
   const parsed = privateRoomAllocationSchema.safeParse(raw)
   return parsed.success ? parsed.data : { double: 0, triple: 0, quad: 0 }
-}
-
-export function parseMultiHotelOptionsJsonb(raw: unknown): MultiHotelOption[] {
-  if (!Array.isArray(raw)) {
-    return []
-  }
-  const valid: MultiHotelOption[] = []
-  for (const item of raw) {
-    const parsed = multiHotelOptionSchema.safeParse(item)
-    if (parsed.success) {
-      valid.push(parsed.data)
-    }
-  }
-  return valid
 }
 
 export function parseRecordJsonb(raw: unknown): Record<string, unknown> {
@@ -498,48 +485,6 @@ export function parseFlightSegmentsJsonb(
   return parsed.success ? parsed.data : null
 }
 
-const nullableNonNegativeRateNumberSchema = z
-  .number()
-  .finite()
-  .min(0)
-  .max(500_000_000)
-  .nullable()
-  .optional()
-
-export const vendorCatalogRatesJsonSchema = z.object({
-  sharing: nullableNonNegativeRateNumberSchema,
-  quint: nullableNonNegativeRateNumberSchema,
-  quad: nullableNonNegativeRateNumberSchema,
-  triple: nullableNonNegativeRateNumberSchema,
-  double: nullableNonNegativeRateNumberSchema,
-  room: nullableNonNegativeRateNumberSchema,
-  hexa: nullableNonNegativeRateNumberSchema,
-  adult: nullableNonNegativeRateNumberSchema,
-  child: nullableNonNegativeRateNumberSchema,
-  infant: nullableNonNegativeRateNumberSchema,
-  net: nullableNonNegativeRateNumberSchema,
-  adultNetSar: nullableNonNegativeRateNumberSchema,
-  childNetSar: nullableNonNegativeRateNumberSchema,
-  infantNetSar: nullableNonNegativeRateNumberSchema,
-  netSar: nullableNonNegativeRateNumberSchema,
-  currency: z.enum(["PKR", "SAR"]).optional(),
-  roePkrPerSar: z.number().finite().positive().nullable().optional(),
-})
-
-export type VendorCatalogRatesJson = z.infer<
-  typeof vendorCatalogRatesJsonSchema
->
-
-export function parseVendorCatalogRatesJsonb(
-  raw: unknown
-): VendorCatalogRatesJson | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return null
-  }
-  const parsed = vendorCatalogRatesJsonSchema.safeParse(raw)
-  return parsed.success ? parsed.data : null
-}
-
 export const vendorSyncRunWarningsJsonSchema = z.union([
   z.array(z.string().trim().min(1).max(500)).max(100),
   z.record(z.string(), z.unknown()),
@@ -567,4 +512,302 @@ export function parseInquirySnapshotJsonb(
 ): InquirySnapshot | null {
   const parsed = inquirySnapshotSchema.safeParse(raw)
   return parsed.success ? parsed.data : null
+}
+
+// ==========================================
+// SPEC 0078 — V2 JSONB SCHEMAS & SAFE PARSERS
+// ==========================================
+
+export const supplyRoleLevelSchema = z.enum([
+  "direct",
+  "consolidator",
+  "reseller",
+  "none",
+])
+
+export type SupplyRoleLevel = z.infer<typeof supplyRoleLevelSchema>
+
+export const supplyRoleByVerticalJsonSchema = z.object({
+  packages_with_flight: supplyRoleLevelSchema.default("none"),
+  packages_land_only: supplyRoleLevelSchema.default("none"),
+  group_tickets: supplyRoleLevelSchema.default("none"),
+  hotel_rates: supplyRoleLevelSchema.default("none"),
+  visa_rates: supplyRoleLevelSchema.default("none"),
+  transport_rates: supplyRoleLevelSchema.default("none"),
+  live_gds: supplyRoleLevelSchema.default("none"),
+})
+
+export type SupplyRoleByVerticalJson = z.infer<
+  typeof supplyRoleByVerticalJsonSchema
+>
+
+export function parseSupplyRoleByVerticalJsonb(
+  raw: unknown
+): SupplyRoleByVerticalJson | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null
+  }
+  const parsed = supplyRoleByVerticalJsonSchema.safeParse(raw)
+  return parsed.success ? parsed.data : null
+}
+
+export const d17RatePolicyJsonSchema = z.object({
+  enabledVerticals: z.array(z.string().trim().min(1).max(64)).default([]),
+  minDelayMs: z.number().int().min(0).max(300_000).default(8_000),
+  maxDelayMs: z.number().int().min(0).max(600_000).default(15_000),
+  maxCallsPerHour: z.number().int().min(1).max(1_000).default(15),
+  cadenceMinutes: z.number().int().min(1).max(1_440).default(45),
+  dailyOnly: z.boolean().default(false),
+  skipMinutesOfHour: z.array(z.number().int().min(0).max(59)).optional(),
+})
+
+export type D17RatePolicyJson = z.infer<typeof d17RatePolicyJsonSchema>
+
+export function parseD17RatePolicyJsonb(
+  raw: unknown
+): D17RatePolicyJson | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null
+  }
+  const parsed = d17RatePolicyJsonSchema.safeParse(raw)
+  return parsed.success ? parsed.data : null
+}
+
+export const airlineValidationFlagsJsonSchema = z.object({
+  passportRequired: z.boolean().optional(),
+  nationalityRestricted: z.boolean().optional(),
+  childAllowed: z.boolean().optional(),
+  infantAllowed: z.boolean().optional(),
+  manualReviewRequired: z.boolean().optional(),
+  notes: z.string().max(500).nullable().optional(),
+  rawFlags: z.record(z.string(), z.unknown()).optional(),
+})
+
+export type AirlineValidationFlagsJson = z.infer<
+  typeof airlineValidationFlagsJsonSchema
+>
+
+export function parseAirlineValidationFlagsJsonb(
+  raw: unknown
+): AirlineValidationFlagsJson | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null
+  }
+  const parsed = airlineValidationFlagsJsonSchema.safeParse(raw)
+  return parsed.success ? parsed.data : null
+}
+
+export const roomMixItemSchema = z.object({
+  roomTier: z.enum(["sharing", "quint", "quad", "triple", "double"]),
+  paxCount: z.number().int().min(1),
+  roomCount: z.number().int().min(1).optional(),
+  unitRetailPkr: z.number().finite().nonnegative(),
+  unitNetPkr: z.number().finite().nonnegative().nullable().optional(),
+})
+
+export type RoomMixItem = z.infer<typeof roomMixItemSchema>
+
+export const roomMixJsonSchema = z.array(roomMixItemSchema)
+
+export type RoomMixJson = z.infer<typeof roomMixJsonSchema>
+
+export function parseRoomMixJsonb(raw: unknown): RoomMixJson {
+  if (!Array.isArray(raw)) {
+    return []
+  }
+  const valid: RoomMixItem[] = []
+  for (const item of raw) {
+    const parsed = roomMixItemSchema.safeParse(item)
+    if (parsed.success) {
+      valid.push(parsed.data)
+    }
+  }
+  return valid
+}
+
+export const paymentScheduleMilestoneSchema = z.object({
+  label: z.string().trim().min(1).max(120),
+  amountPkr: z.number().int().min(0),
+  dueDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
+  paid: z.boolean().optional(),
+})
+
+export type PaymentScheduleMilestone = z.infer<
+  typeof paymentScheduleMilestoneSchema
+>
+
+export const paymentScheduleJsonSchema = z.array(paymentScheduleMilestoneSchema)
+
+export type PaymentScheduleJson = z.infer<typeof paymentScheduleJsonSchema>
+
+export function parsePaymentScheduleJsonb(raw: unknown): PaymentScheduleJson {
+  if (!Array.isArray(raw)) {
+    return []
+  }
+  const valid: PaymentScheduleMilestone[] = []
+  for (const item of raw) {
+    const parsed = paymentScheduleMilestoneSchema.safeParse(item)
+    if (parsed.success) {
+      valid.push(parsed.data)
+    }
+  }
+  return valid
+}
+
+export const ownFlightJsonSchema = z.object({
+  airline: z.string().trim().min(1).max(120),
+  flightNumber: z.string().trim().max(32).nullable().optional(),
+  pnr: z.string().trim().max(64).nullable().optional(),
+  arrivalAirport: z.string().trim().toUpperCase().max(8).nullable().optional(),
+  arrivalDatetime: z.string().trim().max(64).nullable().optional(),
+  departureAirport: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .max(8)
+    .nullable()
+    .optional(),
+  departureDatetime: z.string().trim().max(64).nullable().optional(),
+  notes: z.string().max(500).nullable().optional(),
+})
+
+export type OwnFlightJson = z.infer<typeof ownFlightJsonSchema>
+
+export function parseOwnFlightJsonb(raw: unknown): OwnFlightJson | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null
+  }
+  const parsed = ownFlightJsonSchema.safeParse(raw)
+  return parsed.success ? parsed.data : null
+}
+
+export const gdsBaggageJsonSchema = z.object({
+  outbound: z.string().max(120).nullable().optional(),
+  return: z.string().max(120).nullable().optional(),
+  handCarryKg: z.number().int().nonnegative().nullable().optional(),
+  label: z.string().max(240).nullable().optional(),
+  legs: z
+    .array(
+      z.object({
+        segmentIndex: z.number().int().min(0),
+        unit: z.enum(["kg", "piece"]).optional(),
+        weightKg: z.number().nonnegative().nullable().optional(),
+        pieces: z.number().int().nonnegative().nullable().optional(),
+      })
+    )
+    .optional(),
+})
+
+export type GdsBaggageJson = z.infer<typeof gdsBaggageJsonSchema>
+
+export function parseGdsBaggageJsonb(raw: unknown): GdsBaggageJson | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null
+  }
+  const parsed = gdsBaggageJsonSchema.safeParse(raw)
+  return parsed.success ? parsed.data : null
+}
+
+export const gdsFareRulesJsonSchema = z.object({
+  refundable: z.boolean().nullable().optional(),
+  changeable: z.boolean().nullable().optional(),
+  noShowAllowed: z.boolean().nullable().optional(),
+  changePenaltyPkr: z.number().nonnegative().nullable().optional(),
+  refundPenaltyPkr: z.number().nonnegative().nullable().optional(),
+  rulesText: z.string().max(8_000).nullable().optional(),
+  rawRules: z.record(z.string(), z.unknown()).optional(),
+})
+
+export type GdsFareRulesJson = z.infer<typeof gdsFareRulesJsonSchema>
+
+export function parseGdsFareRulesJsonb(raw: unknown): GdsFareRulesJson | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null
+  }
+  const parsed = gdsFareRulesJsonSchema.safeParse(raw)
+  return parsed.success ? parsed.data : null
+}
+
+export const quoteOptionImmutableSnapshotSchema = z.object({
+  schemaVersion: z.literal(1),
+  capturedAtIso: z.string().min(1),
+  sourceKind: z.enum([
+    "umrah_package",
+    "group_ticket",
+    "live_gds",
+    "custom_mix",
+    "hotels_only",
+  ]),
+  title: z.string().min(1).max(300).optional(),
+  packageMode: z.enum(["with_flight", "land_only"]).nullable().optional(),
+  supplierId: z.string().nullable().optional(),
+  vendorExternalRef: z.string().nullable().optional(),
+  optionCode: z.string().nullable().optional(),
+  flight: z.record(z.string(), z.unknown()).nullable().optional(),
+  stays: z.array(stayLegSchema).default([]),
+  inclusions: z
+    .object({
+      visa: z.boolean().default(false),
+      transport: z.boolean().default(false),
+      ziyarat: z.boolean().default(false),
+      giftedInclusions: z.array(z.string()).default([]),
+      hotelMealPlan: z
+        .enum(["room_only", "breakfast", "half_board", "full_board"])
+        .default("room_only"),
+    })
+    .optional(),
+  pricing: z.record(z.string(), z.unknown()).optional(),
+  earlyCheckInIncluded: z.boolean().optional(),
+  lateCheckOutIncluded: z.boolean().optional(),
+  checkInNotes: z.string().max(500).nullable().optional(),
+  roePkrPerSar: z.number().finite().positive().nullable().optional(),
+  validUntilIso: z.string().nullable().optional(),
+})
+
+export type QuoteOptionImmutableSnapshot = z.infer<
+  typeof quoteOptionImmutableSnapshotSchema
+>
+
+export function parseQuoteOptionImmutableSnapshotJsonb(
+  raw: unknown
+): QuoteOptionImmutableSnapshot | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null
+  }
+  const parsed = quoteOptionImmutableSnapshotSchema.safeParse(raw)
+  return parsed.success ? parsed.data : null
+}
+
+export const scheduleSnapshotJsonSchema = z.object({
+  departureDate: z.string().nullable().optional(),
+  returnDate: z.string().nullable().optional(),
+  outboundFlightNumber: z.string().nullable().optional(),
+  outboundTime: z.string().nullable().optional(),
+  outboundArrivalTime: z.string().nullable().optional(),
+  outboundArrivesNextDay: z.boolean().optional(),
+  returnFlightNumber: z.string().nullable().optional(),
+  returnTime: z.string().nullable().optional(),
+  returnArrivalTime: z.string().nullable().optional(),
+  returnArrivesNextDay: z.boolean().optional(),
+  viaAirportCode: z.string().nullable().optional(),
+  segments: flightSegmentsJsonSchema.nullable().optional(),
+})
+
+export type ScheduleSnapshotJson = z.infer<typeof scheduleSnapshotJsonSchema>
+
+export function parseScheduleSnapshotJsonb(
+  raw: unknown
+): ScheduleSnapshotJson | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null
+  }
+  const parsed = scheduleSnapshotJsonSchema.safeParse(raw)
+  return parsed.success ? parsed.data : null
+}
+
+export const numberArrayJsonbSchema = z.array(z.number().finite())
+
+export function parseNumberArrayJsonb(raw: unknown): number[] {
+  const parsed = numberArrayJsonbSchema.safeParse(raw)
+  return parsed.success ? parsed.data : []
 }

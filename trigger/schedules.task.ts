@@ -28,17 +28,18 @@ import {
   user as userTable,
   verification as verificationTable,
 } from "@/db/schema/auth"
+import { groupTickets } from "@/db/schema/packages"
 import {
-  groupDepartures,
-  groupPackages,
-  groupTickets,
-} from "@/db/schema/packages"
+  umrahFlightGroups,
+  umrahPackageOptions,
+} from "@/db/schema/packages-v2"
+import {
+  hotelRateCards,
+  transportRateCards,
+  visaRateCards,
+} from "@/db/schema/rates"
 import { agencySettings } from "@/db/schema/settings"
-import {
-  vendorCatalogRates,
-  vendorSyncItems,
-  vendorSyncRuns,
-} from "@/db/schema/suppliers"
+import { vendorSyncItems, vendorSyncRuns } from "@/db/schema/suppliers"
 import { getCompanyInfo } from "@/lib/company-info"
 import { BRAND_GOOGLE_REVIEW_URL } from "@/lib/constants/brand"
 import { addDays, getPktTodayIso } from "@/lib/domain/date-chaining"
@@ -53,214 +54,9 @@ import {
   evaluatePostTripReviewEligibility,
   GOOGLE_REVIEW_AUDIT_ACTION,
 } from "@/lib/seo/google-review-qr"
-import { syncAllPublishedPostsAnalytics } from "@/lib/social/analytics"
-import { refreshExpiringSocialTokens } from "@/lib/social/token-refresh"
-import type { SocialProviderId } from "@/lib/social/types"
 import { deleteR2Objects, type DeleteR2ObjectsResult } from "@/lib/storage/r2"
 import { rethrowAsTaskError } from "@/trigger/errors"
-import { updateTaskProgress } from "@/trigger/metadata"
 import { scheduledMaintenanceQueue } from "@/trigger/queues"
-import {
-  runSweepDueSocialPosts,
-  sweepDueSocialPostsSchedule,
-} from "./publish-social-post.task"
-
-export { runSweepDueSocialPosts, sweepDueSocialPostsSchedule }
-
-export interface ProactiveTokenRefreshItemResult {
-  integrationId: string
-  provider: SocialProviderId
-  status:
-    "refreshed" | "deactivated_permanent_error" | "transient_error" | "skipped"
-  newExpiresAt?: string | null
-  error?: string
-}
-
-export interface ProactiveTokenRefreshSummary {
-  checkedAt: string
-  withinHours: number
-  scannedCount: number
-  checked: number
-  refreshedCount: number
-  refreshed: number
-  deactivatedCount: number
-  expiredCount: number
-  transientErrorCount: number
-  transientFailureCount: number
-  failed: number
-  skippedCount: number
-  results: ProactiveTokenRefreshItemResult[]
-  details: Array<{
-    integrationId: string
-    provider: string
-    status: "refreshed" | "skipped" | "failed"
-    error?: string
-  }>
-}
-
-/**
- * Delegates proactive OAuth token renewal across Core 5 Social Integrations (`instagram`,
- * `facebook`, `tiktok`, `youtube`, `gmb`) to the single canonical `lib/social/token-refresh.ts`
- * engine (`T-074`, `A18-010`).
- */
-export async function runProactiveSocialTokenRefresh(options?: {
-  withinHours?: number
-}): Promise<ProactiveTokenRefreshSummary> {
-  const withinHours = options?.withinHours ?? 24
-  const checkedAt = new Date().toISOString()
-
-  updateTaskProgress({
-    taskType: "proactive-social-token-refresh",
-    entityId: "system",
-    stage: "initializing",
-    progress: 15,
-    detail: `Scanning social integrations expiring within ${withinHours}h`,
-  })
-
-  const batch = await refreshExpiringSocialTokens({ withinHours })
-
-  const skippedCount = batch.results.filter(
-    (r) => r.status === "skipped"
-  ).length
-
-  const mappedResults: ProactiveTokenRefreshItemResult[] = batch.results.map(
-    (item) => ({
-      integrationId: item.integrationId,
-      provider: item.provider,
-      status:
-        item.status === "refreshed"
-          ? "refreshed"
-          : item.status === "expired"
-            ? "deactivated_permanent_error"
-            : item.status === "transient_failure"
-              ? "transient_error"
-              : "skipped",
-      newExpiresAt: item.tokenExpiresAt ?? null,
-      ...(item.error ? { error: item.error } : {}),
-    })
-  )
-
-  updateTaskProgress({
-    taskType: "proactive-social-token-refresh",
-    entityId: "system",
-    stage: "completed",
-    progress: 100,
-    detail: `Refreshed ${batch.refreshedCount}/${batch.scannedCount} expiring social tokens`,
-    counters: {
-      sent: batch.refreshedCount,
-      failed: batch.expiredCount + batch.transientFailureCount,
-      total: batch.scannedCount,
-    },
-  })
-
-  return {
-    checkedAt,
-    withinHours,
-    scannedCount: batch.scannedCount,
-    checked: batch.scannedCount,
-    refreshedCount: batch.refreshedCount,
-    refreshed: batch.refreshedCount,
-    deactivatedCount: batch.expiredCount,
-    expiredCount: batch.expiredCount,
-    transientErrorCount: batch.transientFailureCount,
-    transientFailureCount: batch.transientFailureCount,
-    failed: batch.expiredCount + batch.transientFailureCount,
-    skippedCount,
-    results: mappedResults,
-    details: batch.results.map((item) => ({
-      integrationId: item.integrationId,
-      provider: item.provider,
-      status:
-        item.status === "refreshed"
-          ? "refreshed"
-          : item.status === "skipped"
-            ? "skipped"
-            : "failed",
-      ...(item.error ? { error: item.error } : {}),
-    })),
-  }
-}
-
-export const runProactiveSocialTokenRefreshInline =
-  runProactiveSocialTokenRefresh
-
-/**
- * Scheduled Cron #1: Proactive Social OAuth Token Refresh (`T-074`, `OD-07`).
- * Runs once daily at 10:00 PKT in `Asia/Karachi` (`PRODUCTION` only, `concurrencyLimit: 1`).
- */
-export const proactiveSocialTokenRefreshSchedule = schedules.task({
-  id: "proactive-social-token-refresh",
-  cron: {
-    pattern: "0 10 * * *",
-    timezone: "Asia/Karachi",
-    environments: ["PRODUCTION"],
-  },
-  queue: scheduledMaintenanceQueue,
-  maxDuration: 180,
-  run: async (payload) => {
-    logger.info("Running proactive social OAuth token refresh sweep", {
-      timestamp: payload.timestamp.toISOString(),
-    })
-
-    try {
-      const summary = await runProactiveSocialTokenRefresh({ withinHours: 24 })
-
-      if (summary.transientFailureCount > 0 && summary.refreshed === 0) {
-        throw new Error(
-          `Transient OAuth token refresh failure across ${summary.transientFailureCount} integration(s)`
-        )
-      }
-
-      logger.info("Completed proactive social OAuth token refresh", {
-        scannedCount: summary.scannedCount,
-        refreshedCount: summary.refreshedCount,
-        expiredCount: summary.expiredCount,
-        transientFailureCount: summary.transientFailureCount,
-      })
-      return summary
-    } catch (error) {
-      return rethrowAsTaskError(
-        error,
-        "Proactive social OAuth token refresh failed"
-      )
-    }
-  },
-})
-
-/**
- * Scheduled Cron #2: Cross-Channel Social Analytics Sync (`T-074`, `OD-07`).
- * Runs twice daily during PKT business windows (`10:00` & `18:00` PKT, `PRODUCTION` only).
- */
-export const syncRecentSocialAnalyticsSchedule = schedules.task({
-  id: "sync-recent-social-analytics",
-  cron: {
-    pattern: "0 10,18 * * *",
-    timezone: "Asia/Karachi",
-    environments: ["PRODUCTION"],
-  },
-  queue: scheduledMaintenanceQueue,
-  maxDuration: 240,
-  run: async () => {
-    try {
-      const result = await syncAllPublishedPostsAnalytics(25)
-      logger.info("Synced cross-channel social post analytics", {
-        syncedPostsCount: result.syncedPostsCount,
-        syncedTargetsCount: result.syncedTargetsCount,
-      })
-      return {
-        syncedPostsCount: result.syncedPostsCount,
-        syncedTargetsCount: result.syncedTargetsCount,
-        totalImpressions: result.overview.totalImpressions,
-        totalEngagements: result.overview.totalEngagements,
-      }
-    } catch (error) {
-      return rethrowAsTaskError(
-        error,
-        "Cross-channel social analytics sync failed"
-      )
-    }
-  },
-})
 
 export interface SlaMonitorOptions {
   now?: Date
@@ -594,14 +390,14 @@ export async function runPostReturnGoogleReviewOutreach(options?: {
       ksaArrivalDate: applications.ksaArrivalDate,
       ksaDepartureDate: applications.ksaDepartureDate,
       totalKsaDays: applications.totalKsaDays,
-      groupReturnDate: groupDepartures.returnDate,
+      groupReturnDate: umrahFlightGroups.returnDate,
       ticketReturnDate: groupTickets.returnDate,
       ticketOutboundDate: groupTickets.outboundDate,
     })
     .from(applications)
     .leftJoin(
-      groupDepartures,
-      eq(applications.groupDepartureId, groupDepartures.id)
+      umrahFlightGroups,
+      eq(applications.flightGroupId, umrahFlightGroups.id)
     )
     .leftJoin(groupTickets, eq(applications.groupTicketId, groupTickets.id))
     .where(and(...conditions))
@@ -1147,7 +943,7 @@ async function purgePortalDocsAndTravellersForApps(params: {
 /**
  * Enforces Owner Decision **`OD-06` Option A** (updated per `OD-12`) PII & Media Retention Schedule:
  *
- * 1. **`60 days` post-return** (`ksaDepartureDate`, `group_departures.returnDate`, or `group_tickets.returnDate`/`outboundDate`):
+ * 1. **`60 days` post-return** (`ksaDepartureDate`, `umrah_flight_groups.returnDate`, or `group_tickets.returnDate`/`outboundDate`):
  *    Deletes `passports/` R2 objects via `deleteR2Objects()` and scrubs `application_travellers` & `application_documents`.
  * 2. **`24 months` (`730 days`) unbooked leads**:
  *    Anonymizes PII on unbooked applications (`status != 'approved'`, `payment_status = 'unpaid'`, `amount_paid_pkr <= 0`, zero `application_payments`),
@@ -1368,18 +1164,18 @@ export async function runPiiAndMediaRetentionPurge(
         ),
         and(
           isNull(applications.ksaDepartureDate),
-          isNotNull(groupDepartures.returnDate),
-          lte(groupDepartures.returnDate, passportReturnCutoffIso)
+          isNotNull(umrahFlightGroups.returnDate),
+          lte(umrahFlightGroups.returnDate, passportReturnCutoffIso)
         ),
         and(
           isNull(applications.ksaDepartureDate),
-          isNull(groupDepartures.returnDate),
+          isNull(umrahFlightGroups.returnDate),
           isNotNull(groupTickets.returnDate),
           lte(groupTickets.returnDate, passportReturnCutoffIso)
         ),
         and(
           isNull(applications.ksaDepartureDate),
-          isNull(groupDepartures.returnDate),
+          isNull(umrahFlightGroups.returnDate),
           isNull(groupTickets.returnDate),
           isNotNull(groupTickets.outboundDate),
           or(
@@ -1395,7 +1191,7 @@ export async function runPiiAndMediaRetentionPurge(
         ),
         and(
           isNull(applications.ksaDepartureDate),
-          isNull(groupDepartures.returnDate),
+          isNull(umrahFlightGroups.returnDate),
           isNull(groupTickets.returnDate),
           isNull(groupTickets.outboundDate),
           isNotNull(applications.ksaArrivalDate),
@@ -1412,7 +1208,7 @@ export async function runPiiAndMediaRetentionPurge(
         ),
         and(
           isNull(applications.ksaDepartureDate),
-          isNull(groupDepartures.returnDate),
+          isNull(umrahFlightGroups.returnDate),
           isNull(groupTickets.returnDate),
           isNull(groupTickets.outboundDate),
           isNull(applications.ksaArrivalDate),
@@ -1436,14 +1232,14 @@ export async function runPiiAndMediaRetentionPurge(
         ksaArrivalDate: applications.ksaArrivalDate,
         ksaDepartureDate: applications.ksaDepartureDate,
         totalKsaDays: applications.totalKsaDays,
-        groupReturnDate: groupDepartures.returnDate,
+        groupReturnDate: umrahFlightGroups.returnDate,
         ticketReturnDate: groupTickets.returnDate,
         ticketOutboundDate: groupTickets.outboundDate,
       })
       .from(applications)
       .leftJoin(
-        groupDepartures,
-        eq(applications.groupDepartureId, groupDepartures.id)
+        umrahFlightGroups,
+        eq(applications.flightGroupId, umrahFlightGroups.id)
       )
       .leftJoin(groupTickets, eq(applications.groupTicketId, groupTickets.id))
       .where(and(...portalPurgeConditions))
@@ -1682,8 +1478,8 @@ export async function runPiiAndMediaRetentionPurge(
         and(
           eq(vendorSyncItems.status, "quarantined"),
           lt(vendorSyncItems.lastSyncedAt, vendorSync30dCutoff),
-          isNull(vendorSyncItems.publishedPackageId),
-          isNull(vendorSyncItems.publishedDepartureId),
+          isNull(vendorSyncItems.publishedFlightGroupId),
+          isNull(vendorSyncItems.publishedOptionId),
           isNull(vendorSyncItems.publishedTicketId)
         )
       )
@@ -1726,12 +1522,13 @@ export interface NightlyExpiredInventorySweepSummary {
 }
 
 /**
- * Nightly PKT expired-inventory closure sweep (`Spec 0063` AC-5 + `Spec 0068` AC-4).
- * 1. Marks past-dated `group_departures` (`open`/`filling_fast`/`sold_out`) as `closed` (`expired`).
+ * Nightly PKT expired-inventory closure sweep (`Spec 0063` AC-5 + `Spec 0068` AC-4 + `Spec 0087` Stage 9C).
+ * 1. Marks past-dated `umrah_flight_groups` (`with_flight`, `open`/`filling_fast`/`sold_out`) as `closed` (`expired`).
  * 2. Marks past-dated active `group_tickets` as `closed` + `isActive = false` (`expired`).
- * 3. Deactivates childless active `group_packages` STRICTLY where `package_mode = 'with_flight'`
- *    (preserving `land_only` packages) and zero future non-closed departures remain.
- * 4. Soft-expires `vendor_catalog_rates` (`is_active = false` where `valid_until < todayPkt`).
+ * 3. Unpublishes `umrah_package_options` linked to expired `with_flight` `umrah_flight_groups`
+ *    (strictly preserving `land_only` flight groups & options).
+ * 4. Soft-expires `dated_slab` rows in `hotel_rate_cards`, `visa_rate_cards`, and `transport_rate_cards`
+ *    (`hygiene_status = 'ignored'` where `valid_until < todayPkt`).
  * 5. Atomically bumps `agency_settings.inventory_revision` whenever any row mutates.
  */
 export async function runNightlyExpiredInventorySweep(
@@ -1742,7 +1539,7 @@ export async function runNightlyExpiredInventorySweep(
 
   return database.transaction(async (tx) => {
     const closedDepartureRows = await tx
-      .update(groupDepartures)
+      .update(umrahFlightGroups)
       .set({
         status: "closed",
         closedReason: "expired",
@@ -1750,11 +1547,17 @@ export async function runNightlyExpiredInventorySweep(
       })
       .where(
         and(
-          lt(groupDepartures.departureDate, todayPkt),
-          inArray(groupDepartures.status, ["open", "filling_fast", "sold_out"])
+          eq(umrahFlightGroups.packageMode, "with_flight"),
+          isNotNull(umrahFlightGroups.departureDate),
+          lt(umrahFlightGroups.departureDate, todayPkt),
+          inArray(umrahFlightGroups.status, [
+            "open",
+            "filling_fast",
+            "sold_out",
+          ])
         )
       )
-      .returning({ id: groupDepartures.id })
+      .returning({ id: umrahFlightGroups.id })
 
     const closedTicketRows = await tx
       .update(groupTickets)
@@ -1773,45 +1576,81 @@ export async function runNightlyExpiredInventorySweep(
       .returning({ id: groupTickets.id })
 
     const deactivatedPackageRows = await tx
-      .update(groupPackages)
+      .update(umrahPackageOptions)
       .set({
-        isActive: false,
+        isPublished: false,
         updatedAt: now,
       })
       .where(
         and(
-          eq(groupPackages.isActive, true),
-          eq(groupPackages.packageMode, "with_flight"),
-          sql`NOT EXISTS (
+          eq(umrahPackageOptions.isPublished, true),
+          sql`EXISTS (
             SELECT 1
-            FROM group_departures gd
-            WHERE gd.package_id = ${groupPackages.id}
-              AND gd.departure_date >= ${todayPkt}
-              AND gd.status <> 'closed'
+            FROM umrah_flight_groups fg
+            WHERE fg.id = ${umrahPackageOptions.flightGroupId}
+              AND fg.package_mode = 'with_flight'
+              AND fg.status = 'closed'
+              AND fg.closed_reason = 'expired'
           )`
         )
       )
-      .returning({ id: groupPackages.id })
+      .returning({ id: umrahPackageOptions.id })
 
-    const expiredCatalogRateRows = await tx
-      .update(vendorCatalogRates)
+    const expiredHotelRateRows = await tx
+      .update(hotelRateCards)
       .set({
-        isActive: false,
+        hygieneStatus: "ignored",
         updatedAt: now,
       })
       .where(
         and(
-          eq(vendorCatalogRates.isActive, true),
-          isNotNull(vendorCatalogRates.validUntil),
-          lt(vendorCatalogRates.validUntil, todayPkt)
+          eq(hotelRateCards.hygieneStatus, "active"),
+          eq(hotelRateCards.dateScope, "dated_slab"),
+          isNotNull(hotelRateCards.validUntil),
+          lt(hotelRateCards.validUntil, todayPkt)
         )
       )
-      .returning({ id: vendorCatalogRates.id })
+      .returning({ id: hotelRateCards.id })
+
+    const expiredVisaRateRows = await tx
+      .update(visaRateCards)
+      .set({
+        hygieneStatus: "ignored",
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(visaRateCards.hygieneStatus, "active"),
+          eq(visaRateCards.dateScope, "dated_slab"),
+          isNotNull(visaRateCards.validUntil),
+          lt(visaRateCards.validUntil, todayPkt)
+        )
+      )
+      .returning({ id: visaRateCards.id })
+
+    const expiredTransportRateRows = await tx
+      .update(transportRateCards)
+      .set({
+        hygieneStatus: "ignored",
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(transportRateCards.hygieneStatus, "active"),
+          eq(transportRateCards.dateScope, "dated_slab"),
+          isNotNull(transportRateCards.validUntil),
+          lt(transportRateCards.validUntil, todayPkt)
+        )
+      )
+      .returning({ id: transportRateCards.id })
 
     const closedDepartures = closedDepartureRows.length
     const closedTickets = closedTicketRows.length
     const deactivatedPackages = deactivatedPackageRows.length
-    const expiredCatalogRates = expiredCatalogRateRows.length
+    const expiredCatalogRates =
+      expiredHotelRateRows.length +
+      expiredVisaRateRows.length +
+      expiredTransportRateRows.length
     let bumpedRevision: number | null = null
 
     if (

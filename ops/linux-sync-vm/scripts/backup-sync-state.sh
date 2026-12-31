@@ -8,7 +8,7 @@ umask 077
 #
 # Backs up persistent runner state (/var/lib/alramlah/vendor-sync, EXCLUDING
 # sync.lock and logs) and persistent MCP session/cooldown metadata (EXCLUDING
-# ephemeral per-boot token files), plus compact UpSky/TFC Chromium cookie state.
+# ephemeral per-boot token files) across all 12 Pure-HTTP coordinators.
 # Enforces 0600 permissions, optional age/gpg encryption, and 14-day retention.
 # =============================================================================
 
@@ -60,26 +60,13 @@ do_backup() {
   if [[ -d "${DATA_ROOT}/mcp" ]]; then
     include_paths+=("mcp")
   fi
-  # Include compact UpSky & TFC Chromium cookie/storage files while omitting large caches
-  for cdp_vendor in upsky tfctours; do
-    for rel_item in \
-      "chromium/${cdp_vendor}/Local State" \
-      "chromium/${cdp_vendor}/Default/Cookies" \
-      "chromium/${cdp_vendor}/Default/Preferences" \
-      "chromium/${cdp_vendor}/Default/Network" \
-      "chromium/${cdp_vendor}/Default/Local Storage"; do
-      if [[ -e "${DATA_ROOT}/${rel_item}" ]]; then
-        include_paths+=("${rel_item}")
-      fi
-    done
-  done
 
   if [[ "${#include_paths[@]}" -eq 0 ]]; then
     echo "[backup] ERROR: Nothing to back up under ${DATA_ROOT}." >&2
     exit 1
   fi
 
-  # Explicitly exclude sync.lock, ephemeral per-boot coordinator token files, temp files, logs, and browser caches
+  # Explicitly exclude sync.lock, ephemeral per-boot coordinator token files, temp files, and logs
   tar -C "${DATA_ROOT}" -czf "${raw_archive}" \
     --exclude='*sync.lock*' \
     --exclude='*.tmp' \
@@ -87,10 +74,6 @@ do_backup() {
     --exclude='vendor-sync/logs' \
     --exclude='vendor-sync/logs/*' \
     --exclude='mcp/*/token' \
-    --exclude='mcp/*/chrome-profile' \
-    --exclude='chromium/*/Default/Cache*' \
-    --exclude='chromium/*/Default/Code Cache*' \
-    --exclude='chromium/*/Default/GPUCache*' \
     "${include_paths[@]}"
 
   chmod 600 "${raw_archive}"

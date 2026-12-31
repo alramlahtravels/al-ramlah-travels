@@ -12,6 +12,9 @@ import { allocateUniqueReferenceNumber } from "@/lib/domain/application-referenc
 import {
   captureGroupPackageSnapshotTx,
   captureGroupTicketSnapshotTx,
+  pickV2OptionNetPrice,
+  pickV2OptionRetailPrice,
+  resolveV2PackageOptionTx,
 } from "@/lib/domain/inquiry-snapshot"
 import { computeDefaultDepositRequiredPkr } from "@/lib/domain/payment-ledger"
 import { PILGRIM_DOCUMENT_TYPES } from "@/lib/domain/pilgrim-documents"
@@ -128,6 +131,8 @@ function resolveGroupDepartureFlightRouting(input: {
   packageMode: "with_flight" | "land_only"
   makkahNights: number
   madinahNights: number
+  arrivalAirportCode?: string | null
+  firstStayCity?: "makkah" | "madinah" | null
   routingNote: string | null | undefined
   flightScheduleSummary: string | null | undefined
   depCityCode: string | null | undefined
@@ -149,8 +154,11 @@ function resolveGroupDepartureFlightRouting(input: {
   }
 
   const combinedRouting = `${input.routingNote ?? ""} ${input.flightScheduleSummary ?? ""}`
+  const explicitArrival = input.arrivalAirportCode?.trim().toUpperCase()
   const firstAirportToken = /\b(JED|MED)\b/i.exec(combinedRouting)?.[1]?.toUpperCase()
   const isMadinahFirst =
+    explicitArrival === "MED" ||
+    (explicitArrival !== "JED" && input.firstStayCity === "madinah") ||
     firstAirportToken === "MED" ||
     /madinah[-_\s]*(?:first|makkah)/i.test(combinedRouting) ||
     (input.makkahNights === 0 && input.madinahNights > 0)
@@ -266,7 +274,7 @@ async function insertInitialTravellerSlotsTx(
 
 /**
  * Global Command+K (`Cmd+K`) Inventory Reverse-Lookup Action (`T-024`, `T-061`, `Spec 0032`).
- * Queries active upcoming `group_departures` + `group_packages` and standalone `group_tickets`.
+ * Queries active upcoming `umrah_flight_groups` + `umrah_package_options` and standalone `group_tickets`.
  * Enforces strict `T-061` wholesale redaction (`netSharingPkr: 0`, `commissionPkr: 0`) for `staff`.
  */
 export async function searchPostPackagesCommandAction(
@@ -285,23 +293,25 @@ export async function searchPostPackagesCommandAction(
   const hasPriceSearch = Number.isFinite(numericPrice) && numericPrice > 0
   const todayPkt = getTodayPktIsoDate()
 
-  // 1. Search upcoming active Group Departures + Packages
+  // 1. Search upcoming active V2 Umrah Flight Groups + Package Options
   const groupSearchConditions = [
-    eq(schema.groupPackages.isActive, true),
-    inArray(schema.groupDepartures.status, ["open", "filling_fast"]),
-    gte(schema.groupDepartures.departureDate, todayPkt),
+    eq(schema.umrahPackageOptions.isPublished, true),
+    sql`${schema.umrahPackageOptions.archivedAt} IS NULL`,
+    sql`${schema.umrahFlightGroups.archivedAt} IS NULL`,
+    inArray(schema.umrahFlightGroups.status, ["open", "filling_fast"]),
+    gte(schema.umrahFlightGroups.departureDate, todayPkt),
   ]
 
   if (q.length > 0) {
     const groupPredicates = [
       isSuperAdmin
-        ? sql`${schema.groupDepartures.batchCode} ILIKE ${ilikeTerm} ESCAPE '\\'`
-        : sql`REGEXP_REPLACE(${schema.groupDepartures.batchCode}, '${sql.raw(VENDOR_SQL_PREFIX_PATTERN)}', 'ART-', 'i') ILIKE ${ilikeTerm} ESCAPE '\\'`,
-      sql`${schema.groupPackages.title} ILIKE ${ilikeTerm} ESCAPE '\\'`,
-      sql`${schema.groupPackages.slug} ILIKE ${ilikeTerm} ESCAPE '\\'`,
-      sql`COALESCE(${schema.groupPackages.makkahHotelNameSnapshot}, '') ILIKE ${ilikeTerm} ESCAPE '\\'`,
-      sql`COALESCE(${schema.groupPackages.madinahHotelNameSnapshot}, '') ILIKE ${ilikeTerm} ESCAPE '\\'`,
+        ? sql`${schema.umrahFlightGroups.batchCode} ILIKE ${ilikeTerm} ESCAPE '\\'`
+        : sql`REGEXP_REPLACE(${schema.umrahFlightGroups.batchCode}, '${sql.raw(VENDOR_SQL_PREFIX_PATTERN)}', 'ART-', 'i') ILIKE ${ilikeTerm} ESCAPE '\\'`,
+      sql`${schema.umrahPackageOptions.title} ILIKE ${ilikeTerm} ESCAPE '\\'`,
+      sql`${schema.umrahPackageOptions.slug} ILIKE ${ilikeTerm} ESCAPE '\\'`,
+      sql`${schema.umrahPackageOptions.optionCode} ILIKE ${ilikeTerm} ESCAPE '\\'`,
       sql`COALESCE(${schema.airlines.name}, '') ILIKE ${ilikeTerm} ESCAPE '\\'`,
+      sql`COALESCE(${schema.umrahFlightGroups.airlineNameSnapshot}, '') ILIKE ${ilikeTerm} ESCAPE '\\'`,
       ...(isSuperAdmin
         ? [
             sql`COALESCE(${schema.suppliers.name}, '') ILIKE ${ilikeTerm} ESCAPE '\\'`,
@@ -311,16 +321,11 @@ export async function searchPostPackagesCommandAction(
     ]
     if (hasPriceSearch) {
       groupPredicates.push(
-        eq(schema.groupPackages.sharingPricePkr, numericPrice),
-        eq(schema.groupPackages.quintPricePkr, numericPrice),
-        eq(schema.groupPackages.quadPricePkr, numericPrice),
-        eq(schema.groupPackages.triplePricePkr, numericPrice),
-        eq(schema.groupPackages.doublePricePkr, numericPrice),
-        eq(schema.groupDepartures.sharingPriceOverridePkr, numericPrice),
-        eq(schema.groupDepartures.quintPriceOverridePkr, numericPrice),
-        eq(schema.groupDepartures.quadPriceOverridePkr, numericPrice),
-        eq(schema.groupDepartures.triplePriceOverridePkr, numericPrice),
-        eq(schema.groupDepartures.doublePriceOverridePkr, numericPrice)
+        eq(schema.umrahPackageOptions.sharingPkr, numericPrice),
+        eq(schema.umrahPackageOptions.quintPkr, numericPrice),
+        eq(schema.umrahPackageOptions.quadPkr, numericPrice),
+        eq(schema.umrahPackageOptions.triplePkr, numericPrice),
+        eq(schema.umrahPackageOptions.doublePkr, numericPrice)
       )
     }
     groupSearchConditions.push(or(...groupPredicates)!)
@@ -328,74 +333,71 @@ export async function searchPostPackagesCommandAction(
 
   const groupRows = await db
     .select({
-      dep: schema.groupDepartures,
-      pkg: schema.groupPackages,
+      fg: schema.umrahFlightGroups,
+      opt: schema.umrahPackageOptions,
       airlineName: schema.airlines.name,
       depCityCode: schema.departureCities.airportCode,
       supplierName: schema.suppliers.name,
       supplierCodePrefix: schema.suppliers.codePrefix,
     })
-    .from(schema.groupDepartures)
+    .from(schema.umrahPackageOptions)
     .innerJoin(
-      schema.groupPackages,
-      eq(schema.groupDepartures.packageId, schema.groupPackages.id)
+      schema.umrahFlightGroups,
+      eq(schema.umrahPackageOptions.flightGroupId, schema.umrahFlightGroups.id)
     )
     .leftJoin(
       schema.airlines,
-      eq(schema.groupPackages.airlineId, schema.airlines.id)
+      eq(schema.umrahFlightGroups.airlineId, schema.airlines.id)
     )
     .leftJoin(
       schema.departureCities,
-      eq(schema.groupDepartures.departureCityId, schema.departureCities.id)
+      eq(schema.umrahFlightGroups.departureCityId, schema.departureCities.id)
     )
     .leftJoin(
       schema.suppliers,
-      eq(schema.groupPackages.supplierId, schema.suppliers.id)
+      eq(schema.umrahPackageOptions.supplierId, schema.suppliers.id)
     )
     .where(and(...groupSearchConditions))
     .orderBy(
       q.length > 0
         ? isSuperAdmin
-          ? sql`CASE WHEN UPPER(${schema.groupDepartures.batchCode}) = UPPER(${q}) THEN 0 WHEN ${schema.groupDepartures.batchCode} ILIKE ${`${escaped}%`} ESCAPE '\\' THEN 1 ELSE 2 END`
-          : sql`CASE WHEN UPPER(REGEXP_REPLACE(${schema.groupDepartures.batchCode}, '${sql.raw(VENDOR_SQL_PREFIX_PATTERN)}', 'ART-', 'i')) = UPPER(${q}) THEN 0 WHEN REGEXP_REPLACE(${schema.groupDepartures.batchCode}, '${sql.raw(VENDOR_SQL_PREFIX_PATTERN)}', 'ART-', 'i') ILIKE ${`${escaped}%`} ESCAPE '\\' THEN 1 ELSE 2 END`
-        : desc(schema.groupDepartures.departureDate),
-      desc(schema.groupDepartures.createdAt)
+          ? sql`CASE WHEN UPPER(${schema.umrahFlightGroups.batchCode}) = UPPER(${q}) THEN 0 WHEN ${schema.umrahFlightGroups.batchCode} ILIKE ${`${escaped}%`} ESCAPE '\\' THEN 1 ELSE 2 END`
+          : sql`CASE WHEN UPPER(REGEXP_REPLACE(${schema.umrahFlightGroups.batchCode}, '${sql.raw(VENDOR_SQL_PREFIX_PATTERN)}', 'ART-', 'i')) = UPPER(${q}) THEN 0 WHEN REGEXP_REPLACE(${schema.umrahFlightGroups.batchCode}, '${sql.raw(VENDOR_SQL_PREFIX_PATTERN)}', 'ART-', 'i') ILIKE ${`${escaped}%`} ESCAPE '\\' THEN 1 ELSE 2 END`
+        : desc(schema.umrahFlightGroups.departureDate),
+      desc(schema.umrahPackageOptions.createdAt)
     )
     .limit(15)
 
-  const hotelIds = Array.from(
-    new Set(
-      groupRows
-        .flatMap((r) => [r.pkg.makkahHotelId, r.pkg.madinahHotelId])
-        .filter((id): id is string => Boolean(id))
-    )
-  )
-  const hotelRows =
-    hotelIds.length > 0
+  const optionIds = groupRows.map((r) => r.opt.id)
+  const stayLegRows =
+    optionIds.length > 0
       ? await db
-          .select({
-            id: schema.hotels.id,
-            name: schema.hotels.name,
-            distanceLabel: schema.hotels.distanceLabel,
-            distanceMeters: schema.hotels.distanceMeters,
-          })
-          .from(schema.hotels)
-          .where(inArray(schema.hotels.id, hotelIds))
+          .select()
+          .from(schema.umrahPackageStayLegs)
+          .where(inArray(schema.umrahPackageStayLegs.packageOptionId, optionIds))
       : []
-  const hotelById = new Map(hotelRows.map((h) => [h.id, h]))
+
+  const legsByOptId = new Map<
+    string,
+    Array<typeof schema.umrahPackageStayLegs.$inferSelect>
+  >()
+  for (const leg of stayLegRows) {
+    const list = legsByOptId.get(leg.packageOptionId) ?? []
+    list.push(leg)
+    legsByOptId.set(leg.packageOptionId, list)
+  }
 
   const results: CommandLookupItem[] = []
 
   for (const row of groupRows) {
-    const availableSeats = Math.max(0, row.dep.totalSeats - row.dep.bookedSeats)
+    const availableSeats = Math.max(0, row.fg.totalSeats - row.fg.bookedSeats)
     if (availableSeats <= 0) continue
 
-    const sharingPkr =
-      row.dep.sharingPriceOverridePkr ?? row.pkg.sharingPricePkr
-    const quintPkr = row.dep.quintPriceOverridePkr ?? row.pkg.quintPricePkr
-    const quadPkr = row.dep.quadPriceOverridePkr ?? row.pkg.quadPricePkr
-    const triplePkr = row.dep.triplePriceOverridePkr ?? row.pkg.triplePricePkr
-    const doublePkr = row.dep.doublePriceOverridePkr ?? row.pkg.doublePricePkr
+    const sharingPkr = row.opt.sharingPkr ?? 0
+    const quintPkr = row.opt.quintPkr ?? 0
+    const quadPkr = row.opt.quadPkr ?? 0
+    const triplePkr = row.opt.triplePkr ?? 0
+    const doublePkr = row.opt.doublePkr ?? 0
 
     const hasPositivePrice =
       sharingPkr > 0 ||
@@ -405,79 +407,85 @@ export async function searchPostPackagesCommandAction(
       doublePkr > 0
     if (!hasPositivePrice) continue
 
-    const makkahHotel = row.pkg.makkahHotelId
-      ? hotelById.get(row.pkg.makkahHotelId)
-      : undefined
-    const madinahHotel = row.pkg.madinahHotelId
-      ? hotelById.get(row.pkg.madinahHotelId)
-      : undefined
+    const legs = (legsByOptId.get(row.opt.id) ?? []).sort(
+      (a, b) => a.legOrder - b.legOrder
+    )
+    const makkahLeg = legs.find((l) => l.city === "makkah")
+    const madinahLeg = legs.find((l) => l.city === "madinah")
 
-    const netSharing = row.pkg.netSharingPkr ?? 0
+    const netSharing = row.opt.netSharingPkr ?? 0
     const commission =
       netSharing > 0 && sharingPkr > 0
         ? Math.max(0, sharingPkr - netSharing)
         : 0
 
     const routing = resolveGroupDepartureFlightRouting({
-      packageMode: row.pkg.packageMode,
-      makkahNights: row.pkg.makkahNights,
-      madinahNights: row.pkg.madinahNights,
-      routingNote: row.dep.routingNote,
-      flightScheduleSummary: row.dep.flightScheduleSummary,
+      packageMode: row.fg.packageMode,
+      makkahNights: row.opt.totalMakkahNights,
+      madinahNights: row.opt.totalMadinahNights,
+      routingNote:
+        !row.fg.isDirect && row.fg.viaAirportCode
+          ? `1-Stop via ${row.fg.viaAirportCode}`
+          : null,
+      flightScheduleSummary: null,
       depCityCode: row.depCityCode,
     })
 
+    const durationDays =
+      row.fg.durationDays ??
+      row.opt.totalMakkahNights + row.opt.totalMadinahNights + 1
+
     results.push({
-      id: row.dep.id,
+      id: row.opt.id,
       sourceKind: "group_departure",
       postCode: isSuperAdmin
-        ? row.dep.batchCode
-        : maskPublicVendorCode(row.dep.batchCode),
+        ? row.fg.batchCode
+        : maskPublicVendorCode(row.fg.batchCode),
       cardNumber: "GRP",
-      flyerTitle: row.pkg.title,
+      flyerTitle: row.opt.title,
       supplierName: isSuperAdmin
         ? row.supplierName || "Al Ramlah Group Inventory"
         : "Al Ramlah Group Inventory",
       supplierPrefix: isSuperAdmin ? row.supplierCodePrefix || "GRP" : "GRP",
       airlineName: routing.isLandOnly
         ? "Land-Only Package (No Flight)"
-        : row.airlineName || "Confirmed Carrier",
-      durationDays: row.pkg.durationDays,
+        : row.airlineName ||
+          row.fg.airlineNameSnapshot ||
+          "Confirmed Carrier",
+      durationDays,
       outboundFlightNo: routing.isLandOnly
         ? "Land Only"
-        : row.dep.outboundFlightNumber || "TBD",
-      outboundDateLabel: row.dep.departureDate,
+        : row.fg.outboundFlightNo || "TBD",
+      outboundDateLabel: row.fg.departureDate ?? "Flexible",
       outboundRoute: routing.outboundRoute,
       returnFlightNo: routing.isLandOnly
         ? "Land Only"
-        : row.dep.returnFlightNumber || "TBD",
-      returnDateLabel: row.dep.returnDate,
+        : row.fg.returnFlightNo || "TBD",
+      returnDateLabel: row.fg.returnDate ?? "Flexible",
       makkahHotelName:
-        makkahHotel?.name ??
-        row.pkg.makkahHotelNameSnapshot ??
-        `${row.pkg.makkahNights}N Makkah Package Hotel`,
-      makkahNights: `${row.pkg.makkahNights}N`,
+        makkahLeg?.hotelNameSnapshot ??
+        `${row.opt.totalMakkahNights}N Makkah Package Hotel`,
+      makkahNights: `${row.opt.totalMakkahNights}N`,
       makkahDistanceLabel: formatHotelZoneLabel(
-        makkahHotel?.distanceLabel,
-        row.pkg.makkahDistanceMeters,
-        row.pkg.makkahIsShuttle
+        null,
+        makkahLeg?.distanceMetersSnapshot,
+        Boolean(makkahLeg?.isShuttle)
       ),
       madinahHotelName:
-        madinahHotel?.name ??
-        row.pkg.madinahHotelNameSnapshot ??
-        `${row.pkg.madinahNights}N Madinah Package Hotel`,
-      madinahNights: `${row.pkg.madinahNights}N`,
+        madinahLeg?.hotelNameSnapshot ??
+        `${row.opt.totalMadinahNights}N Madinah Package Hotel`,
+      madinahNights: `${row.opt.totalMadinahNights}N`,
       madinahDistanceLabel: formatHotelZoneLabel(
-        madinahHotel?.distanceLabel,
-        row.pkg.madinahDistanceMeters,
-        row.pkg.madinahIsShuttle
+        null,
+        madinahLeg?.distanceMetersSnapshot,
+        Boolean(madinahLeg?.isShuttle)
       ),
       retailSharingPkr: sharingPkr,
       retailQuadPkr: quadPkr,
       retailTriplePkr: triplePkr,
       retailDoublePkr: doublePkr,
       quintPricePkr: quintPkr,
-      infantPricePkr: row.pkg.infantPricePkr,
+      infantPricePkr: row.opt.infantPkr ?? 0,
       netSharingPkr: isSuperAdmin ? netSharing : 0,
       commissionPkr: isSuperAdmin ? commission : 0,
       spotlightPosterUrl: null,
@@ -809,43 +817,34 @@ export async function convertCommandLookupToApplicationAction(
         }
       }
 
-      // Group Departure conversion
-      const [depRow] = await tx
-        .select({
-          dep: schema.groupDepartures,
-          pkg: schema.groupPackages,
-          depCityCode: schema.departureCities.airportCode,
-        })
-        .from(schema.groupDepartures)
-        .innerJoin(
-          schema.groupPackages,
-          eq(schema.groupDepartures.packageId, schema.groupPackages.id)
-        )
-        .leftJoin(
-          schema.departureCities,
-          eq(schema.groupDepartures.departureCityId, schema.departureCities.id)
-        )
-        .where(eq(schema.groupDepartures.id, input.packageItemId))
-        .limit(1)
+      // V2 Umrah Package Option / Flight Group conversion
+      const resolved = await resolveV2PackageOptionTx(tx, {
+        packageOptionId: input.packageItemId,
+        requirePublished: true,
+        excludeArchived: true,
+      })
 
-      if (!depRow) {
+      if (!resolved.ok) {
         return {
           success: false as const,
-          code: "NOT_FOUND" as const,
-          error: "Group departure batch not found.",
+          code: resolved.code,
+          error: resolved.error,
         }
       }
-      if (!depRow.pkg.isActive) {
-        return {
-          success: false as const,
-          code: "PACKAGE_INACTIVE" as const,
-          error: "Cannot convert an inactive or unpublished group package.",
-        }
-      }
+
+      const {
+        option: optRow,
+        flightGroup: fgRow,
+        stayLegs,
+        departureCity: depCityRow,
+      } = resolved.data
+      const isLandOnly = fgRow.packageMode === "land_only"
+
       if (
-        depRow.dep.status === "closed" ||
-        depRow.dep.status === "sold_out" ||
-        depRow.dep.departureDate < todayPkt
+        !isLandOnly &&
+        (fgRow.status === "closed" ||
+          fgRow.status === "sold_out" ||
+          (fgRow.departureDate && fgRow.departureDate < todayPkt))
       ) {
         return {
           success: false as const,
@@ -854,11 +853,11 @@ export async function convertCommandLookupToApplicationAction(
             "Cannot convert an expired, closed, or sold-out departure batch.",
         }
       }
-      if (depRow.dep.bookedSeats + bedAndSeatCount > depRow.dep.totalSeats) {
-        const rem = Math.max(0, depRow.dep.totalSeats - depRow.dep.bookedSeats)
+      if (!isLandOnly && fgRow.bookedSeats + bedAndSeatCount > fgRow.totalSeats) {
+        const rem = Math.max(0, fgRow.totalSeats - fgRow.bookedSeats)
         const errBatchCode = isSuperAdmin
-          ? depRow.dep.batchCode
-          : maskPublicVendorCode(depRow.dep.batchCode)
+          ? fgRow.batchCode
+          : maskPublicVendorCode(fgRow.batchCode)
         return {
           success: false as const,
           code: "INSUFFICIENT_SEATS" as const,
@@ -866,19 +865,7 @@ export async function convertCommandLookupToApplicationAction(
         }
       }
 
-      const tierRate =
-        input.selectedRoomType === "sharing"
-          ? (depRow.dep.sharingPriceOverridePkr ?? depRow.pkg.sharingPricePkr)
-          : input.selectedRoomType === "quint"
-            ? (depRow.dep.quintPriceOverridePkr ?? depRow.pkg.quintPricePkr)
-            : input.selectedRoomType === "quad"
-              ? (depRow.dep.quadPriceOverridePkr ?? depRow.pkg.quadPricePkr)
-              : input.selectedRoomType === "triple"
-                ? (depRow.dep.triplePriceOverridePkr ??
-                  depRow.pkg.triplePricePkr)
-                : (depRow.dep.doublePriceOverridePkr ??
-                  depRow.pkg.doublePricePkr)
-
+      const tierRate = pickV2OptionRetailPrice(optRow, input.selectedRoomType)
       if (!tierRate || tierRate <= 0) {
         return {
           success: false as const,
@@ -887,20 +874,11 @@ export async function convertCommandLookupToApplicationAction(
         }
       }
 
-      const infantRate = Math.max(0, depRow.pkg.infantPricePkr ?? 65000)
+      const infantRate = Math.max(0, optRow.infantPkr ?? 65000)
       const grandTotalPkr = bedAndSeatCount * tierRate + infants * infantRate
 
-      const tierNet =
-        input.selectedRoomType === "sharing"
-          ? depRow.pkg.netSharingPkr
-          : input.selectedRoomType === "quint"
-            ? depRow.pkg.netQuintPkr
-            : input.selectedRoomType === "quad"
-              ? depRow.pkg.netQuadPkr
-              : input.selectedRoomType === "triple"
-                ? depRow.pkg.netTriplePkr
-                : depRow.pkg.netDoublePkr
-      const netInfant = Math.max(0, depRow.pkg.netInfantPkr ?? 0)
+      const tierNet = pickV2OptionNetPrice(optRow, input.selectedRoomType)
+      const netInfant = Math.max(0, optRow.netInfantPkr ?? 0)
       const supplierNetCostPkr =
         tierNet && tierNet > 0
           ? bedAndSeatCount * tierNet + infants * netInfant
@@ -910,30 +888,40 @@ export async function convertCommandLookupToApplicationAction(
           ? Math.max(0, grandTotalPkr - supplierNetCostPkr)
           : 0
 
+      const durationDays =
+        fgRow.durationDays ??
+        optRow.totalMakkahNights + optRow.totalMadinahNights + 1
+
       const routing = resolveGroupDepartureFlightRouting({
-        packageMode: depRow.pkg.packageMode,
-        makkahNights: depRow.pkg.makkahNights,
-        madinahNights: depRow.pkg.madinahNights,
-        routingNote: depRow.dep.routingNote,
-        flightScheduleSummary: depRow.dep.flightScheduleSummary,
-        depCityCode: depRow.depCityCode,
+        packageMode: fgRow.packageMode,
+        makkahNights: optRow.totalMakkahNights,
+        madinahNights: optRow.totalMadinahNights,
+        arrivalAirportCode: fgRow.arrivalAirportCode,
+        firstStayCity: stayLegs[0]?.city ?? null,
+        routingNote:
+          !fgRow.isDirect && fgRow.viaAirportCode
+            ? `1-Stop via ${fgRow.viaAirportCode}`
+            : null,
+        flightScheduleSummary: null,
+        depCityCode: depCityRow?.airportCode,
       })
 
       const referenceNumber = await allocateUniqueReferenceNumber(tx)
       const now = new Date()
 
       const groupSnapshotBundle = await captureGroupPackageSnapshotTx(tx, {
-        packageRow: depRow.pkg,
-        departureRow: depRow.dep,
-        supplierId: depRow.pkg.supplierId ?? null,
-        airlineId: routing.isLandOnly ? null : (depRow.pkg.airlineId ?? null),
+        optionRow: optRow,
+        flightGroupRow: isLandOnly ? null : fgRow,
+        stayLegs,
+        supplierId: optRow.supplierId ?? fgRow.supplierId ?? null,
+        airlineId: routing.isLandOnly ? null : (fgRow.airlineId ?? null),
         departureCityId: routing.isLandOnly
           ? null
-          : (depRow.dep.departureCityId ?? null),
-        optionCode: null,
-        includesVisa: depRow.pkg.includesVisa,
-        includesTransport: depRow.pkg.includesTransport,
-        includesZiyarat: depRow.pkg.includesZiyarat,
+          : (fgRow.departureCityId ?? null),
+        optionCode: optRow.optionCode,
+        includesVisa: optRow.includesVisa,
+        includesTransport: optRow.includesTransport,
+        includesZiyarat: optRow.includesZiyarat,
         roomType: input.selectedRoomType,
         pax: {
           adults,
@@ -944,10 +932,10 @@ export async function convertCommandLookupToApplicationAction(
         pricing: {
           unitRetailPkr: tierRate,
           unitNetPkr: tierNet ?? null,
-          cwbRetailPkr: depRow.pkg.childWithoutBedPricePkr ?? null,
-          cwbNetPkr: depRow.pkg.netChildWithoutBedPkr ?? null,
+          cwbRetailPkr: optRow.cwbPkr ?? null,
+          cwbNetPkr: optRow.netCwbPkr ?? null,
           infantRetailPkr: infantRate,
-          infantNetPkr: depRow.pkg.netInfantPkr ?? null,
+          infantNetPkr: optRow.netInfantPkr ?? null,
           totalRetailPkr: grandTotalPkr,
           totalNetPkr: supplierNetCostPkr > 0 ? supplierNetCostPkr : null,
         },
@@ -972,27 +960,25 @@ export async function convertCommandLookupToApplicationAction(
           infants,
           bedAndSeatCount,
           totalPassportCount,
-          includeVisa: depRow.pkg.includesVisa,
+          includeVisa: optRow.includesVisa,
           includeFlights: !routing.isLandOnly,
           includeHotels: true,
-          includeTransport: depRow.pkg.includesTransport,
-          includeZiyarat: depRow.pkg.includesZiyarat,
-          ksaArrivalDate: depRow.dep.departureDate,
-          ksaDepartureDate: depRow.dep.returnDate,
-          totalKsaDays: depRow.pkg.durationDays,
-          calculatedVisaTier:
-            depRow.pkg.durationDays > 30 ? "long_term" : "short_term",
+          includeTransport: optRow.includesTransport,
+          includeZiyarat: optRow.includesZiyarat,
+          ksaArrivalDate: isLandOnly ? null : fgRow.departureDate,
+          ksaDepartureDate: isLandOnly ? null : fgRow.returnDate,
+          totalKsaDays: durationDays,
+          calculatedVisaTier: durationDays > 30 ? "long_term" : "short_term",
           citySequence: routing.citySequence,
           entryAirport: routing.entryAirport,
           exitAirport: routing.exitAirport,
-          departureCityId: routing.isLandOnly
-            ? null
-            : depRow.dep.departureCityId,
-          preferredAirlineId: routing.isLandOnly ? null : depRow.pkg.airlineId,
-          groupPackageId: depRow.pkg.id,
-          groupDepartureId: depRow.dep.id,
+          departureCityId: routing.isLandOnly ? null : fgRow.departureCityId,
+          preferredAirlineId: routing.isLandOnly ? null : fgRow.airlineId,
+          packageOptionId: optRow.id,
+          flightGroupId: isLandOnly ? null : fgRow.id,
           selectedRoomType: input.selectedRoomType,
-          supplierId: depRow.pkg.supplierId,
+          selectedHotelOptionCode: optRow.optionCode.slice(0, 160),
+          supplierId: optRow.supplierId,
           inquirySnapshotJson: groupSnapshotBundle.inquirySnapshotJson,
           vendorExternalRefSnapshot:
             groupSnapshotBundle.vendorExternalRefSnapshot,
@@ -1004,14 +990,14 @@ export async function convertCommandLookupToApplicationAction(
           paymentStatus: "unpaid",
           supplierNetCostPkr,
           commissionPkr,
-          customerPriceNotes: `${depRow.pkg.title} (${maskPublicVendorCode(depRow.dep.batchCode)}) — ${input.selectedRoomType.toUpperCase()} Room for ${adults} Adult(s), ${children} Child(ren), ${infants} Infant(s).`,
+          customerPriceNotes: `${optRow.title} (${maskPublicVendorCode(fgRow.batchCode)}) — ${input.selectedRoomType.toUpperCase()} Room for ${adults} Adult(s), ${children} Child(ren), ${infants} Infant(s).`,
           internalAdminNotes:
             isSuperAdmin && supplierNetCostPkr > 0
               ? `Vendor Net: PKR ${supplierNetCostPkr.toLocaleString()} | Margin: PKR ${commissionPkr.toLocaleString()}`
               : null,
           assignedStaffUserId: session.user.id,
           quoteSentAt: now,
-          specialRequests: `Converted via Cmd+K Lookup: ${depRow.pkg.title} (${isSuperAdmin ? depRow.dep.batchCode : maskPublicVendorCode(depRow.dep.batchCode)}) — ${input.selectedRoomType.toUpperCase()} (${adults}A/${children}C/${infants}I)`,
+          specialRequests: `Converted via Cmd+K Lookup: ${optRow.title} (${isSuperAdmin ? fgRow.batchCode : maskPublicVendorCode(fgRow.batchCode)}) — ${input.selectedRoomType.toUpperCase()} (${adults}A/${children}C/${infants}I)`,
         })
         .returning({ id: schema.applications.id })
 
@@ -1031,7 +1017,7 @@ export async function convertCommandLookupToApplicationAction(
           entityId: app.id,
           after: {
             referenceNumber,
-            batchCode: depRow.dep.batchCode,
+            batchCode: fgRow.batchCode,
             adults,
             children,
             infants,
@@ -1059,6 +1045,7 @@ export async function convertCommandLookupToApplicationAction(
 
     revalidatePath("/admin")
     revalidatePath("/admin/desk")
+    revalidatePath("/admin/inventory")
     revalidatePath("/admin/applications")
     return txRes
   } catch (err: unknown) {

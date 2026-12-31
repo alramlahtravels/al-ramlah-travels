@@ -64,7 +64,7 @@ export function GroupOccupancyCard({
             variant="outline"
             size="sm"
             className="text-xs font-semibold hover:border-gold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-            render={<Link href="/admin/catalog?tab=groups" />}
+            render={<Link href="/admin/inventory" />}
             nativeButton={false}
           >
             <span>All Batches</span>

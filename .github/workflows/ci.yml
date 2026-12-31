@@ -149,16 +149,16 @@ jobs:
             const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
             await client.connect();
             const { rows } = await client.query(
-              "SELECT tier, max_days, price_pkr FROM visa_rates ORDER BY tier ASC"
+              "SELECT duration_band, retail_standalone_pkr FROM visa_rate_cards WHERE hygiene_status = '\''active'\'' AND duration_band IN ('\''short_term_30d'\'', '\''long_term_90d'\'') ORDER BY duration_band ASC"
             );
             await client.end();
-            const shortRow = rows.find((r) => r.tier === "short_term");
-            const longRow = rows.find((r) => r.tier === "long_term");
-            if (!shortRow || Number(shortRow.price_pkr) !== 42500 || Number(shortRow.max_days) !== 30) {
-              throw new Error(`Unexpected short_term visa_rates after 2x seed: ${JSON.stringify(shortRow)}`);
+            const shortRow = rows.find((r) => r.duration_band === "short_term_30d");
+            const longRow = rows.find((r) => r.duration_band === "long_term_90d");
+            if (!shortRow || Number(shortRow.retail_standalone_pkr) !== 42500) {
+              throw new Error(`Unexpected short_term_30d visa_rate_cards after 2x seed: ${JSON.stringify(shortRow)}`);
             }
-            if (!longRow || Number(longRow.price_pkr) !== 68000 || Number(longRow.max_days) !== 90) {
-              throw new Error(`Unexpected long_term visa_rates after 2x seed: ${JSON.stringify(longRow)}`);
+            if (!longRow || Number(longRow.retail_standalone_pkr) !== 68000) {
+              throw new Error(`Unexpected long_term_90d visa_rate_cards after 2x seed: ${JSON.stringify(longRow)}`);
             }
             console.log("Verified 2x seed idempotency:", rows);
           '

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import { useRouter, useSearchParams, usePathname } from "next/navigation"
 import {
   Building2,
@@ -9,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  ExternalLink,
   Plane,
   Coins,
   Globe,
@@ -107,18 +109,18 @@ import type {
   TestimonialData,
   FaqData,
 } from "@/components/admin/catalog/content-dialogs"
-import type { VendorCatalogRatesJson } from "@/db/schema/jsonb-parsers"
 import type {
+  DateScope,
+  HygieneStatus,
   SeatFulfillmentMode,
   SupplierTier,
   VendorAdapter,
-  VendorCatalogRateKind,
-} from "@/db/schema/suppliers"
+} from "@/db/schema/shared-enums"
 import { upsertSupplier } from "@/app/actions/catalog"
 import { toggleSupplierSyncFlagsAction } from "@/app/actions/vendor-sync"
 import {
-  VENDOR_BY_ADAPTER,
   VENDOR_REGISTRY,
+  findVendorRegistryEntry,
   getSupplierCommissionScope,
   getVendorAdapterLabel,
   supportsSupplierCommission,
@@ -158,13 +160,18 @@ export interface SupplierRecord {
   updatedAt: Date
 }
 
+export type BenchmarkRateCategory =
+  | "hotel_nightly"
+  | "umrah_visa"
+  | "transport_route"
+
 export interface WholesaleBenchmarkRecord {
   id: string
   supplierId: string
   supplierName: string
   supplierCodePrefix: string
   vendorAdapter: VendorAdapter
-  rateKind: VendorCatalogRateKind
+  rateKind: BenchmarkRateCategory
   vendorRef: string
   hotelId: string | null
   hotelName: string | null
@@ -172,16 +179,18 @@ export interface WholesaleBenchmarkRecord {
   city: "makkah" | "madinah" | null
   title: string
   routeOrVehicle: string | null
-  primaryNetPkr: number
-  secondaryNetPkr: number | null
-  tertiaryNetPkr: number | null
-  currency?: "PKR" | "SAR"
-  roePkrPerSar?: number | null
-  validFrom?: string | null
-  validUntil?: string | null
-  mealPlan?: string | null
-  ratesJsonb?: VendorCatalogRatesJson | null
-  includesTransport: boolean | null
+  primaryNet: number
+  secondaryNet: number | null
+  tertiaryNet: number | null
+  currency: "PKR" | "SAR"
+  roePkrPerSar: number | null
+  dateScope: DateScope
+  validityStart: string | null
+  validityEnd: string | null
+  mealPlan: string | null
+  roomOrBandMeta: string | null
+  isPeakOverride: boolean
+  hygieneStatus: HygieneStatus
   lastSyncedAt: string
 }
 
@@ -242,11 +251,12 @@ export interface CatalogHubClientProps {
   initialTab?: string
   hotels: CatalogHotelRecord[]
   syncedHotelRatesByHotelId?: Record<string, SyncedHotelNightlyRateSummary>
-  visaRates: VisaRateData[]
+  visaEntries: VisaRateData[]
+  activeVisaCardCount?: number
   sarToPkrRate?: number
   vehicles: VehicleData[]
   transportSectors: SectorData[]
-  transportRates: TransportRateData[]
+  transportEntries: TransportRateData[]
   ziyaratPlaces: ZiyaratData[]
   airlines: AirlineData[]
   departureCities: DepartureCityData[]
@@ -262,12 +272,16 @@ export interface CatalogHubClientProps {
 
 const ADAPTER_LABELS: Record<SupplierRecord["vendorAdapter"], string> = {
   manual: "Manual Inventory",
+  travelsnetwork_gds: "TravelsNetwork GDS",
   ...(Object.fromEntries(
     VENDOR_REGISTRY.map((entry) => [
       entry.adapter,
       getVendorAdapterLabel(entry.adapter),
     ])
-  ) as Record<Exclude<SupplierRecord["vendorAdapter"], "manual">, string>),
+  ) as Record<
+    (typeof VENDOR_REGISTRY)[number]["adapter"],
+    string
+  >),
 }
 
 const ADAPTER_FILTER_ITEMS: Array<{ value: string; label: string }> = [
@@ -283,7 +297,10 @@ function getCommissionVendorName(
   adapter: SupplierRecord["vendorAdapter"]
 ): string {
   if (adapter === "manual") return "Supplier"
-  return VENDOR_BY_ADAPTER[adapter].shortLabel.replace(/\s+MCP$/i, "")
+  return (
+    findVendorRegistryEntry(adapter)?.shortLabel.replace(/\s+MCP$/i, "") ??
+    "Supplier"
+  )
 }
 
 const TAB_CONFIG: Array<{
@@ -361,11 +378,12 @@ export function CatalogHubClient({
   initialTab = "hotels",
   hotels,
   syncedHotelRatesByHotelId,
-  visaRates,
+  visaEntries,
+  activeVisaCardCount = 0,
   sarToPkrRate = 75,
   vehicles,
   transportSectors,
-  transportRates,
+  transportEntries,
   ziyaratPlaces,
   airlines,
   departureCities,
@@ -421,7 +439,7 @@ export function CatalogHubClient({
 
   const tabCounts: Record<CatalogTabKey, number> = {
     hotels: hotels.length,
-    visa: visaRates.length || 2,
+    visa: visaEntries.length || 2,
     transport: vehicles.length,
     ziyarat: ziyaratPlaces.length,
     flights: airlines.length,
@@ -575,8 +593,9 @@ export function CatalogHubClient({
         <TabsContent value="visa" className="mt-0">
           {activeTab === "visa" && (
             <VisaClient
-              initialRates={visaRates}
+              initialRates={visaEntries}
               initialSarToPkrRate={sarToPkrRate}
+              activeRateCardCount={activeVisaCardCount}
               canManageCatalog={isSuperAdmin}
             />
           )}
@@ -587,7 +606,7 @@ export function CatalogHubClient({
             <TransportClient
               initialVehicles={vehicles}
               initialSectors={transportSectors}
-              initialRates={transportRates}
+              initialRates={transportEntries}
               canManageCatalog={isSuperAdmin}
             />
           )}
@@ -949,7 +968,7 @@ function SupplierFormBody({
               setVendorAdapter(nextAdapter)
               const registryEntry =
                 nextAdapter !== "manual"
-                  ? VENDOR_BY_ADAPTER[nextAdapter]
+                  ? (findVendorRegistryEntry(nextAdapter) ?? undefined)
                   : undefined
               if (!supplier && registryEntry) {
                 setAutoPublishPackages(registryEntry.defaultAutoPublishPackages)
@@ -1539,7 +1558,7 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
           const waHref = toWaMeUrl(s.whatsappNumber)
           const registryEntry =
             s.vendorAdapter !== "manual"
-              ? VENDOR_BY_ADAPTER[s.vendorAdapter]
+              ? (findVendorRegistryEntry(s.vendorAdapter) ?? undefined)
               : undefined
           const supplierTier = s.supplierTier ?? registryEntry?.supplierTier
           const seatFulfillmentMode =
@@ -1864,7 +1883,7 @@ function B2BSuppliersTab({ initialSuppliers }: B2BSuppliersTabProps) {
 // WHOLESALE BENCHMARKS TAB (SUPER ADMIN ONLY)
 // ==========================================
 
-type BenchmarkKindFilter = "all" | VendorCatalogRateKind
+type BenchmarkKindFilter = "all" | BenchmarkRateCategory
 
 const BENCHMARK_KIND_PILLS: Array<{
   value: BenchmarkKindFilter
@@ -1878,7 +1897,7 @@ const BENCHMARK_KIND_PILLS: Array<{
 
 const BENCHMARKS_PAGE_SIZE = 50
 
-const BENCHMARK_KIND_LABELS: Record<VendorCatalogRateKind, string> = {
+const BENCHMARK_KIND_LABELS: Record<BenchmarkRateCategory, string> = {
   hotel_nightly: "Hotel Nightly",
   umrah_visa: "Umrah Visa",
   transport_route: "Transport Route",
@@ -1891,94 +1910,29 @@ function positiveFiniteNumber(value: number | null | undefined): number | null {
   return value
 }
 
-function pickLowestPositiveSarFromRatesJson(
-  rates: VendorCatalogRatesJson | null | undefined
-): number | null {
-  if (!rates) return null
-  const vals = [
-    rates.sharing,
-    rates.quint,
-    rates.quad,
-    rates.triple,
-    rates.double,
-    rates.room,
-    rates.hexa,
-  ].filter(
-    (v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0
-  )
-  return vals.length > 0 ? Math.min(...vals) : null
-}
-
 function formatBenchmarkSlotRate(
   row: WholesaleBenchmarkRecord,
   slot: "primary" | "secondary" | "tertiary"
 ): { primaryLabel: string; pkrHint: string | null } {
   const rawVal =
     slot === "primary"
-      ? row.primaryNetPkr
+      ? row.primaryNet
       : slot === "secondary"
-        ? row.secondaryNetPkr
-        : row.tertiaryNetPkr
+        ? row.secondaryNet
+        : row.tertiaryNet
+  if (rawVal === null || !Number.isFinite(rawVal)) {
+    return { primaryLabel: "—", pkrHint: null }
+  }
   const currency: "PKR" | "SAR" = row.currency === "SAR" ? "SAR" : "PKR"
   const roe = positiveFiniteNumber(row.roePkrPerSar)
 
   if (currency === "PKR") {
-    if (rawVal === null || !Number.isFinite(rawVal)) {
-      return { primaryLabel: "—", pkrHint: null }
-    }
     return {
       primaryLabel: `PKR ${Math.round(rawVal).toLocaleString("en-PK")}`,
       pkrHint: null,
     }
   }
 
-  let nativeSar: number | null = null
-  const rates = row.ratesJsonb
-  if (rates) {
-    if (row.rateKind === "hotel_nightly") {
-      if (slot === "primary") {
-        nativeSar = pickLowestPositiveSarFromRatesJson(rates)
-      } else if (slot === "secondary") {
-        if (rawVal !== null && Number.isFinite(rawVal) && rawVal > 0 && roe) {
-          nativeSar = Math.round(rawVal / roe)
-        } else {
-          nativeSar =
-            positiveFiniteNumber(rates.room) ??
-            positiveFiniteNumber(rates.double)
-        }
-      } else if (rawVal !== null && Number.isFinite(rawVal) && rawVal > 0 && roe) {
-        nativeSar = Math.round(rawVal / roe)
-      }
-    } else if (row.rateKind === "umrah_visa") {
-      if (slot === "primary") {
-        nativeSar = positiveFiniteNumber(rates.adultNetSar)
-      } else if (slot === "secondary") {
-        nativeSar = positiveFiniteNumber(rates.childNetSar)
-      } else {
-        nativeSar = positiveFiniteNumber(rates.infantNetSar)
-      }
-    } else if (row.rateKind === "transport_route" && slot === "primary") {
-      nativeSar = positiveFiniteNumber(rates.netSar)
-    }
-  }
-
-  if (nativeSar !== null) {
-    const pkrEq =
-      rawVal !== null && Number.isFinite(rawVal) && rawVal > 0
-        ? Math.round(rawVal)
-        : roe
-          ? Math.round(nativeSar * roe)
-          : null
-    return {
-      primaryLabel: `SAR ${Math.round(nativeSar).toLocaleString("en-PK")}`,
-      pkrHint:
-        pkrEq !== null ? `≈ PKR ${pkrEq.toLocaleString("en-PK")}` : null,
-    }
-  }
-
-  if (rawVal === null || !Number.isFinite(rawVal)) {
-    return { primaryLabel: "—", pkrHint: null }
-  }
   return {
     primaryLabel: `SAR ${Math.round(rawVal).toLocaleString("en-PK")}`,
     pkrHint: roe
@@ -2209,16 +2163,29 @@ function WholesaleBenchmarksTab({
               <strong className="font-mono text-foreground tabular-nums">
                 {filteredBenchmarks.length.toLocaleString("en-PK")}
               </strong>{" "}
-              filtered benchmark rate(s) (
+              filtered V2 D-10 rate card(s) (
               <span className="font-mono tabular-nums">
                 {benchmarks.length.toLocaleString("en-PK")}
               </span>{" "}
               loaded)
             </span>
-            <span>
-              Strictly internal net SAR/PKR references. Never exposed to Staff
-              or public pages.
-            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <span>
+                Strictly internal net SAR/PKR references. Never exposed to Staff
+                or public pages.
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                nativeButton={false}
+                render={<Link href="/admin/inventory?tab=rates" />}
+                className="cursor-pointer gap-1 bg-background"
+              >
+                <span>Manage D-10 Rate Cards</span>
+                <ExternalLink className="size-3" aria-hidden="true" />
+              </Button>
+            </div>
           </div>
 
           <div
@@ -2233,16 +2200,16 @@ function WholesaleBenchmarksTab({
                   <TableHead className="px-3 py-2.5">Title &amp; Ref</TableHead>
                   <TableHead className="px-3 py-2.5">City / Route</TableHead>
                   <TableHead className="px-3 py-2.5 text-right">
-                    Primary Net
+                    Primary / Adult
                   </TableHead>
                   <TableHead className="px-3 py-2.5 text-right">
-                    Secondary Net
+                    Child Net
                   </TableHead>
                   <TableHead className="px-3 py-2.5 text-right">
-                    Tertiary Net
+                    Infant Net
                   </TableHead>
                   <TableHead className="px-3 py-2.5 text-center">
-                    Transport
+                    Scope / Status
                   </TableHead>
                   <TableHead className="px-3 py-2.5">Last Synced</TableHead>
                 </TableRow>
@@ -2265,8 +2232,8 @@ function WholesaleBenchmarksTab({
                   const tertiaryRate = formatBenchmarkSlotRate(row, "tertiary")
                   const currencyLabel = row.currency === "SAR" ? "SAR" : "PKR"
                   const validityRange =
-                    row.validFrom || row.validUntil
-                      ? `${row.validFrom ?? "Open"} → ${row.validUntil ?? "Open"}`
+                    row.validityStart || row.validityEnd
+                      ? `${row.validityStart ?? "Open"} → ${row.validityEnd ?? "Open"}`
                       : null
 
                   return (
@@ -2316,11 +2283,18 @@ function WholesaleBenchmarksTab({
                               Linked hotel: {row.hotelName}
                             </span>
                           )}
-                          {(row.mealPlan || validityRange) && (
+                          {(row.mealPlan ||
+                            row.roomOrBandMeta ||
+                            validityRange) && (
                             <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px] text-muted-foreground">
+                              {row.roomOrBandMeta && (
+                                <span className="rounded bg-secondary px-1.5 py-0.5 font-medium text-foreground">
+                                  {row.roomOrBandMeta}
+                                </span>
+                              )}
                               {row.mealPlan && (
                                 <span className="rounded bg-secondary px-1.5 py-0.5 font-medium text-foreground">
-                                  {row.mealPlan}
+                                  {row.mealPlan.replace(/_/g, " ")}
                                 </span>
                               )}
                               {validityRange && (
@@ -2369,23 +2343,28 @@ function WholesaleBenchmarksTab({
                         </div>
                       </TableCell>
                       <TableCell className="px-3 py-2.5 text-center align-top">
-                        {row.includesTransport === null ? (
-                          <span className="text-muted-foreground">N/A</span>
-                        ) : row.includesTransport ? (
+                        <div className="flex flex-col items-center gap-1">
                           <Badge
                             variant="outline"
-                            className="border-status-success-border bg-status-success-bg text-[10px] font-semibold text-status-success"
+                            className={cn(
+                              "text-[10px] font-semibold capitalize",
+                              row.hygieneStatus === "active"
+                                ? "border-status-success-border bg-status-success-bg text-status-success"
+                                : row.hygieneStatus === "quarantined"
+                                  ? "border-status-warning-border bg-status-warning-bg text-status-warning"
+                                  : "border-border bg-secondary text-muted-foreground"
+                            )}
                           >
-                            Included
+                            {row.hygieneStatus}
                           </Badge>
-                        ) : (
-                          <Badge
-                            variant="outline"
-                            className="border-border bg-secondary text-[10px] font-medium text-muted-foreground"
-                          >
-                            Excluded
-                          </Badge>
-                        )}
+                          <span className="text-[10px] text-muted-foreground">
+                            {row.isPeakOverride
+                              ? "Peak Override"
+                              : row.dateScope === "dated_slab"
+                                ? "Dated Slab"
+                                : "Base"}
+                          </span>
+                        </div>
                       </TableCell>
                       <TableCell className="px-3 py-2.5 align-top whitespace-nowrap font-mono text-[11px] text-muted-foreground tabular-nums">
                         {formatBenchmarkPktTime(row.lastSyncedAt)}

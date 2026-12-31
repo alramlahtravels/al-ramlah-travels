@@ -11,6 +11,7 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core"
+import { customers } from "./crm-quotes"
 
 // ==========================================
 // CMS ENUMS
@@ -126,6 +127,9 @@ export const contactMessages = pgTable(
   "contact_messages",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    customerId: uuid("customer_id").references(() => customers.id, {
+      onDelete: "set null",
+    }),
     name: text("name").notNull(),
     email: varchar("email", { length: 255 }),
     phone: varchar("phone", { length: 32 }).notNull(),
@@ -152,6 +156,7 @@ export const contactMessages = pgTable(
   (table) => [
     index("idx_contact_status").on(table.status),
     index("idx_contact_created").on(table.createdAt),
+    index("idx_contact_customer_id").on(table.customerId),
     index("idx_contact_messages_utm_source").on(table.utmSource),
   ]
 )

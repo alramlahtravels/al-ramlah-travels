@@ -14,23 +14,25 @@ import {
   applicationHotelStays,
   applications,
   departureCities,
-  groupPackages,
   groupTickets,
   hajjPackages,
   hotelAliases,
+  hotelRateCards,
   hotels,
   session,
-  socialIntegrations,
   suppliers,
-  transportRates,
+  transportRateCards,
   transportSectors,
+  umrahFlightGroups,
+  umrahPackageOptions,
+  umrahPackageStayLegs,
   user,
   vehicles,
-  vendorCatalogRates,
   vendorSyncItems,
-  visaRates,
+  visaRateCards,
   ziyaratPlaces,
 } from "@/db/schema"
+import type { VisaDurationBand } from "@/db/schema/shared-enums"
 import { recordAuditLog } from "@/lib/audit-log"
 import { provisionStaffAccountInternal } from "@/lib/auth"
 import { requireSuperAdmin } from "@/lib/auth-guard"
@@ -69,12 +71,6 @@ import {
   vehicleSchema,
   ziyaratPlaceSchema,
 } from "@/lib/validations/catalog"
-import {
-  disconnectSocialIntegrationAction,
-  refreshSocialIntegrationTokenAction,
-  saveManualSocialIntegrationAction,
-  selectSocialAccountCandidateAction,
-} from "@/app/actions/social-scheduler"
 import { loadStudioSyncControlPlaneInternal } from "@/app/actions/studio-queries"
 import {
   evaluateSystemConfigHealth,
@@ -228,7 +224,13 @@ function sanitizeOperationalError(
 
 function safeRevalidatePaths(paths: string[]): void {
   const uniquePaths = Array.from(
-    new Set(["/", "/admin/catalog", "/admin/settings", ...paths])
+    new Set([
+      "/",
+      "/admin/catalog",
+      "/admin/inventory",
+      "/admin/settings",
+      ...paths,
+    ])
   )
   for (const targetPath of uniquePaths) {
     try {
@@ -241,6 +243,115 @@ function safeRevalidatePaths(paths: string[]): void {
     }
   }
   revalidatePublicSeoPaths()
+}
+
+async function ensureDirectAdhocSupplierId(
+  tx: TransactionClient
+): Promise<string> {
+  const [existing] = await tx
+    .select({ id: suppliers.id })
+    .from(suppliers)
+    .where(eq(suppliers.slug, "direct_adhoc"))
+    .limit(1)
+  if (existing) return existing.id
+
+  await tx
+    .insert(suppliers)
+    .values({
+      name: "Direct / Ad-Hoc Contract",
+      slug: "direct_adhoc",
+      codePrefix: "DIR",
+      vendorAdapter: "manual",
+      supplierTier: "direct",
+      priorityRank: 5,
+      defaultPriceBasis: "b2b_net",
+      seatFulfillmentMode: "held_allotment",
+      bankSettlementReady: true,
+      holdPolicySummary:
+        "Direct manual allotment / hotel contract managed in-house.",
+      requiresPortal2fa: false,
+      isActive: true,
+    })
+    .onConflictDoNothing({ target: suppliers.slug })
+
+  const [resolved] = await tx
+    .select({ id: suppliers.id })
+    .from(suppliers)
+    .where(eq(suppliers.slug, "direct_adhoc"))
+    .limit(1)
+  if (!resolved) {
+    throw new Error("Failed to resolve direct_adhoc supplier record.")
+  }
+  return resolved.id
+}
+
+async function upsertDirectVisaRateCardTx(
+  tx: TransactionClient,
+  params: {
+    supplierId: string
+    vendorRateRef: string
+    durationBand: VisaDurationBand
+    adultPayableSar: number
+    retailStandalonePkr?: number | null
+    now: Date
+  }
+): Promise<{ id: string; updatedAt: Date }> {
+  const [existing] = await tx
+    .select({ id: visaRateCards.id })
+    .from(visaRateCards)
+    .where(
+      and(
+        eq(visaRateCards.supplierId, params.supplierId),
+        eq(visaRateCards.vendorRateRef, params.vendorRateRef),
+        eq(visaRateCards.visaBundleType, "visa_only"),
+        eq(visaRateCards.durationBand, params.durationBand),
+        eq(visaRateCards.dateScope, "unbounded_base"),
+        sql`COALESCE(${visaRateCards.validFrom}, DATE '1970-01-01') = DATE '1970-01-01'`,
+        sql`COALESCE(${visaRateCards.validUntil}, DATE '2099-12-31') = DATE '2099-12-31'`
+      )
+    )
+    .limit(1)
+
+  if (existing) {
+    const [updated] = await tx
+      .update(visaRateCards)
+      .set({
+        currency: "SAR",
+        adultPayable: params.adultPayableSar,
+        ...(params.retailStandalonePkr !== undefined
+          ? { retailStandalonePkr: params.retailStandalonePkr }
+          : {}),
+        isPeakOverride: false,
+        hygieneStatus: "active",
+        quarantineReason: null,
+        lastSyncedAt: params.now,
+        updatedAt: params.now,
+      })
+      .where(eq(visaRateCards.id, existing.id))
+      .returning({ id: visaRateCards.id, updatedAt: visaRateCards.updatedAt })
+    return updated!
+  }
+
+  const [inserted] = await tx
+    .insert(visaRateCards)
+    .values({
+      supplierId: params.supplierId,
+      vendorRateRef: params.vendorRateRef,
+      visaBundleType: "visa_only",
+      durationBand: params.durationBand,
+      currency: "SAR",
+      adultPayable: params.adultPayableSar,
+      retailStandalonePkr: params.retailStandalonePkr ?? null,
+      dateScope: "unbounded_base",
+      validFrom: null,
+      validUntil: null,
+      isPeakOverride: false,
+      hygieneStatus: "active",
+      quarantineReason: null,
+      lastSyncedAt: params.now,
+    })
+    .returning({ id: visaRateCards.id, updatedAt: visaRateCards.updatedAt })
+  return inserted!
 }
 
 async function resolveAuditClientIp(): Promise<string | null> {
@@ -375,19 +486,8 @@ export async function upsertHotel(rawInput: unknown) {
             allowsSharedRooms: validated.allowsSharedRooms,
             allowsPrivateRooms: validated.allowsPrivateRooms,
             availableRoomTypes: validated.availableRoomTypes,
-            sharingPriceSar: validated.sharingPriceSar,
-            roomPriceSar: validated.roomPriceSar,
-            quadPriceSar: validated.quadPriceSar,
-            triplePriceSar: validated.triplePriceSar,
-            doublePriceSar: validated.doublePriceSar,
             offersDining: validated.offersDining,
             availableMealPlans: validated.availableMealPlans,
-            breakfastPriceSarPerPax: validated.breakfastPriceSarPerPax,
-            lunchPriceSarPerPax: validated.lunchPriceSarPerPax,
-            dinnerPriceSarPerPax: validated.dinnerPriceSarPerPax,
-            fullBoardPriceSarPerPax: validated.fullBoardPriceSarPerPax,
-            validFrom: validated.validFrom ?? null,
-            validUntil: validated.validUntil ?? null,
             locationNotes: validated.locationNotes ?? null,
             isFeatured: validated.isFeatured,
             isActive: validated.isActive,
@@ -491,7 +591,8 @@ export async function upsertHotel(rawInput: unknown) {
       invalidateFlightMatrixCache()
       safeRevalidatePaths([
         "/admin/hotels",
-        "/admin/studio",
+        "/admin/inventory",
+        "/admin/sync",
         "/admin/desk",
         "/hotels",
       ])
@@ -519,19 +620,8 @@ export async function upsertHotel(rawInput: unknown) {
           allowsSharedRooms: validated.allowsSharedRooms,
           allowsPrivateRooms: validated.allowsPrivateRooms,
           availableRoomTypes: validated.availableRoomTypes,
-          sharingPriceSar: validated.sharingPriceSar,
-          roomPriceSar: validated.roomPriceSar,
-          quadPriceSar: validated.quadPriceSar,
-          triplePriceSar: validated.triplePriceSar,
-          doublePriceSar: validated.doublePriceSar,
           offersDining: validated.offersDining,
           availableMealPlans: validated.availableMealPlans,
-          breakfastPriceSarPerPax: validated.breakfastPriceSarPerPax,
-          lunchPriceSarPerPax: validated.lunchPriceSarPerPax,
-          dinnerPriceSarPerPax: validated.dinnerPriceSarPerPax,
-          fullBoardPriceSarPerPax: validated.fullBoardPriceSarPerPax,
-          validFrom: validated.validFrom ?? null,
-          validUntil: validated.validUntil ?? null,
           locationNotes: validated.locationNotes ?? null,
           isFeatured: validated.isFeatured,
           isActive: validated.isActive,
@@ -574,7 +664,8 @@ export async function upsertHotel(rawInput: unknown) {
     invalidateFlightMatrixCache()
     safeRevalidatePaths([
       "/admin/hotels",
-      "/admin/studio",
+      "/admin/inventory",
+      "/admin/sync",
       "/admin/desk",
       "/hotels",
     ])
@@ -640,41 +731,62 @@ export async function mergeHotelsAction(rawInput: unknown) {
         )
       }
 
-      const [
-        migratedMakkahPackages,
-        migratedMadinahPackages,
-        migratedStays,
-        migratedRates,
-      ] = await Promise.all([
-        tx
-          .update(groupPackages)
-          .set({
-            makkahHotelId: target.id,
-            makkahHotelNameSnapshot: target.name,
-            updatedAt: new Date(),
-          })
-          .where(eq(groupPackages.makkahHotelId, source.id))
-          .returning({ id: groupPackages.id }),
-        tx
-          .update(groupPackages)
-          .set({
-            madinahHotelId: target.id,
-            madinahHotelNameSnapshot: target.name,
-            updatedAt: new Date(),
-          })
-          .where(eq(groupPackages.madinahHotelId, source.id))
-          .returning({ id: groupPackages.id }),
-        tx
-          .update(applicationHotelStays)
-          .set({ hotelId: target.id })
-          .where(eq(applicationHotelStays.hotelId, source.id))
-          .returning({ id: applicationHotelStays.id }),
-        tx
-          .update(vendorCatalogRates)
-          .set({ hotelId: target.id, updatedAt: new Date() })
-          .where(eq(vendorCatalogRates.hotelId, source.id))
-          .returning({ id: vendorCatalogRates.id }),
-      ])
+      const [migratedStayLegs, migratedStays, sourceHotelCards] =
+        await Promise.all([
+          tx
+            .update(umrahPackageStayLegs)
+            .set({
+              hotelId: target.id,
+              hotelNameSnapshot: target.name,
+            })
+            .where(eq(umrahPackageStayLegs.hotelId, source.id))
+            .returning({ id: umrahPackageStayLegs.id }),
+          tx
+            .update(applicationHotelStays)
+            .set({ hotelId: target.id })
+            .where(eq(applicationHotelStays.hotelId, source.id))
+            .returning({ id: applicationHotelStays.id }),
+          tx
+            .select()
+            .from(hotelRateCards)
+            .where(eq(hotelRateCards.hotelId, source.id)),
+        ])
+
+      let migratedRateCardsCount = 0
+      const mergeNow = new Date()
+      for (const card of sourceHotelCards) {
+        const [conflict] = await tx
+          .select({ id: hotelRateCards.id })
+          .from(hotelRateCards)
+          .where(
+            and(
+              eq(hotelRateCards.supplierId, card.supplierId),
+              eq(hotelRateCards.city, card.city),
+              sql`COALESCE(${hotelRateCards.hotelId}::text, '') = ${target.id}`,
+              sql`COALESCE(${hotelRateCards.poolLabel}, '') = ${card.poolLabel ?? ""}`,
+              eq(hotelRateCards.vendorRateRef, card.vendorRateRef),
+              eq(hotelRateCards.roomKind, card.roomKind),
+              eq(hotelRateCards.minOccupancy, card.minOccupancy),
+              eq(hotelRateCards.maxOccupancy, card.maxOccupancy),
+              eq(hotelRateCards.mealPlan, card.mealPlan),
+              eq(hotelRateCards.dateScope, card.dateScope),
+              sql`COALESCE(${hotelRateCards.validFrom}, DATE '1970-01-01') = COALESCE(${card.validFrom}::date, DATE '1970-01-01')`,
+              sql`COALESCE(${hotelRateCards.validUntil}, DATE '2099-12-31') = COALESCE(${card.validUntil}::date, DATE '2099-12-31')`,
+              eq(hotelRateCards.weekdayMask, card.weekdayMask)
+            )
+          )
+          .limit(1)
+
+        if (conflict) {
+          await tx.delete(hotelRateCards).where(eq(hotelRateCards.id, card.id))
+        } else {
+          await tx
+            .update(hotelRateCards)
+            .set({ hotelId: target.id, updatedAt: mergeNow })
+            .where(eq(hotelRateCards.id, card.id))
+        }
+        migratedRateCardsCount += 1
+      }
 
       const repointedAliases = await tx
         .update(hotelAliases)
@@ -767,10 +879,9 @@ export async function mergeHotelsAction(rawInput: unknown) {
       await tx.delete(hotels).where(eq(hotels.id, source.id))
 
       const stats = {
-        makkahPackagesMigrated: migratedMakkahPackages.length,
-        madinahPackagesMigrated: migratedMadinahPackages.length,
+        stayLegsMigrated: migratedStayLegs.length,
         applicationStaysMigrated: migratedStays.length,
-        vendorCatalogRatesMigrated: migratedRates.length,
+        hotelRateCardsMigrated: migratedRateCardsCount,
         aliasesRepointed: repointedAliases.length,
         mergedGalleryCount: mergedGalleryUrls.length,
       }
@@ -817,7 +928,8 @@ export async function mergeHotelsAction(rawInput: unknown) {
     safeRevalidatePaths([
       "/admin/catalog",
       "/admin/hotels",
-      "/admin/studio",
+      "/admin/inventory",
+      "/admin/sync",
       "/hotels",
     ])
     return {
@@ -957,6 +1069,55 @@ export async function deleteHotel(id: string) {
   const clientIp = await resolveAuditClientIp()
 
   try {
+    const [[legRef], [rateRef], [stayRef]] = await Promise.all([
+      db
+        .select({ value: count() })
+        .from(umrahPackageStayLegs)
+        .where(eq(umrahPackageStayLegs.hotelId, parsedId.data)),
+      db
+        .select({ value: count() })
+        .from(hotelRateCards)
+        .where(eq(hotelRateCards.hotelId, parsedId.data)),
+      db
+        .select({ value: count() })
+        .from(applicationHotelStays)
+        .where(eq(applicationHotelStays.hotelId, parsedId.data)),
+    ])
+
+    const totalRefs =
+      Number(legRef?.value ?? 0) +
+      Number(rateRef?.value ?? 0) +
+      Number(stayRef?.value ?? 0)
+
+    if (totalRefs > 0) {
+      await db
+        .update(hotels)
+        .set({ isActive: false, updatedAt: new Date() })
+        .where(eq(hotels.id, parsedId.data))
+
+      await recordAuditLog({
+        actorId: adminSession.user.id,
+        actorRole: adminSession.user.role,
+        action: "catalog.hotel.soft_deactivated",
+        entityType: "hotel",
+        entityId: parsedId.data,
+        after: {
+          isActive: false,
+          reason: "referenced_by_v2_stay_legs_or_rate_cards",
+          referencesCount: totalRefs,
+        },
+        ipAddress: clientIp,
+      })
+
+      safeRevalidatePaths(["/admin/hotels", "/admin/inventory"])
+      return {
+        success: false as const,
+        softDeleted: true,
+        error:
+          "This hotel is referenced by existing stay legs, rate cards, or pilgrim applications and cannot be permanently deleted. It has been deactivated instead.",
+      }
+    }
+
     const [deleted] = await db
       .delete(hotels)
       .where(eq(hotels.id, parsedId.data))
@@ -1168,6 +1329,39 @@ export async function deleteVehicle(id: string) {
   const clientIp = await resolveAuditClientIp()
 
   try {
+    const [rateRef] = await db
+      .select({ value: count() })
+      .from(transportRateCards)
+      .where(eq(transportRateCards.vehicleId, parsedId.data))
+
+    if (Number(rateRef?.value ?? 0) > 0) {
+      await db
+        .update(vehicles)
+        .set({ isActive: false, updatedAt: new Date() })
+        .where(eq(vehicles.id, parsedId.data))
+
+      await recordAuditLog({
+        actorId: adminSession.user.id,
+        actorRole: adminSession.user.role,
+        action: "catalog.vehicle.soft_deactivated",
+        entityType: "vehicle",
+        entityId: parsedId.data,
+        after: {
+          isActive: false,
+          reason: "referenced_by_transport_rate_cards",
+        },
+        ipAddress: clientIp,
+      })
+
+      safeRevalidatePaths(["/admin/transport", "/admin/inventory"])
+      return {
+        success: false as const,
+        softDeleted: true,
+        error:
+          "This vehicle is referenced by existing transport rate cards or bookings and cannot be permanently deleted. It has been deactivated instead.",
+      }
+    }
+
     const [deleted] = await db
       .delete(vehicles)
       .where(eq(vehicles.id, parsedId.data))
@@ -1369,6 +1563,39 @@ export async function deleteTransportSector(id: string) {
   const clientIp = await resolveAuditClientIp()
 
   try {
+    const [rateRef] = await db
+      .select({ value: count() })
+      .from(transportRateCards)
+      .where(eq(transportRateCards.sectorId, parsedId.data))
+
+    if (Number(rateRef?.value ?? 0) > 0) {
+      await db
+        .update(transportSectors)
+        .set({ isActive: false, updatedAt: new Date() })
+        .where(eq(transportSectors.id, parsedId.data))
+
+      await recordAuditLog({
+        actorId: adminSession.user.id,
+        actorRole: adminSession.user.role,
+        action: "catalog.transport_sector.soft_deactivated",
+        entityType: "transport_sector",
+        entityId: parsedId.data,
+        after: {
+          isActive: false,
+          reason: "referenced_by_transport_rate_cards",
+        },
+        ipAddress: clientIp,
+      })
+
+      safeRevalidatePaths(["/admin/transport", "/admin/inventory"])
+      return {
+        success: false as const,
+        softDeleted: true,
+        error:
+          "This transport sector is referenced by existing transport rate cards or itineraries and cannot be permanently deleted. It has been deactivated instead.",
+      }
+    }
+
     const [deleted] = await db
       .delete(transportSectors)
       .where(eq(transportSectors.id, parsedId.data))
@@ -1437,78 +1664,168 @@ export async function upsertTransportRate(rawInput: unknown) {
     return { success: false as const, ...formatted }
   }
   const validated = parsed.data
+  if (validated.rateSar <= 0) {
+    return {
+      success: false as const,
+      error: "Transport rate must be greater than 0 SAR.",
+    }
+  }
   const clientIp = await resolveAuditClientIp()
+  const now = new Date()
 
   try {
-    if (validated.id) {
-      const [updated] = await db
-        .update(transportRates)
-        .set({
-          rateSar: validated.rateSar,
-          ratePkrOverride: validated.ratePkrOverride ?? null,
-          notes: validated.notes ?? null,
-          updatedAt: new Date(),
-        })
-        .where(eq(transportRates.id, validated.id))
-        .returning()
+    const saved = await withTransaction(async (tx) => {
+      const [[sector], [vehicle]] = await Promise.all([
+        tx
+          .select({
+            id: transportSectors.id,
+            code: transportSectors.code,
+            label: transportSectors.label,
+            originCity: transportSectors.originCity,
+            destinationCity: transportSectors.destinationCity,
+          })
+          .from(transportSectors)
+          .where(eq(transportSectors.id, validated.sectorId))
+          .limit(1),
+        tx
+          .select({ id: vehicles.id })
+          .from(vehicles)
+          .where(eq(vehicles.id, validated.vehicleId))
+          .limit(1),
+      ])
 
-      if (!updated) {
-        return { success: false as const, error: "Transport rate not found." }
+      if (!sector || !vehicle) {
+        return null
       }
 
-      await recordAuditLog({
-        actorId: adminSession.user.id,
-        actorRole: adminSession.user.role,
-        action: "catalog.transport_rate.updated",
-        entityType: "transport_rate",
-        entityId: updated.id,
-        after: {
-          rateSar: updated.rateSar,
-          ratePkrOverride: updated.ratePkrOverride,
+      const directSupplierId = await ensureDirectAdhocSupplierId(tx)
+      const vendorRateRef = `direct:${sector.code}:${vehicle.id}`
+
+      let targetId: string | null = null
+      if (validated.id) {
+        const [byId] = await tx
+          .select({
+            id: transportRateCards.id,
+            supplierId: transportRateCards.supplierId,
+          })
+          .from(transportRateCards)
+          .where(eq(transportRateCards.id, validated.id))
+          .limit(1)
+        if (byId && byId.supplierId === directSupplierId) {
+          targetId = byId.id
+        }
+      }
+
+      if (!targetId) {
+        const [existing] = await tx
+          .select({ id: transportRateCards.id })
+          .from(transportRateCards)
+          .where(
+            and(
+              eq(transportRateCards.supplierId, directSupplierId),
+              eq(transportRateCards.vendorRateRef, vendorRateRef),
+              eq(transportRateCards.vehicleId, vehicle.id),
+              eq(transportRateCards.bookingMode, "private_vehicle"),
+              eq(transportRateCards.dateScope, "unbounded_base"),
+              sql`COALESCE(${transportRateCards.validFrom}, DATE '1970-01-01') = DATE '1970-01-01'`,
+              sql`COALESCE(${transportRateCards.validUntil}, DATE '2099-12-31') = DATE '2099-12-31'`
+            )
+          )
+          .limit(1)
+        targetId = existing?.id ?? null
+      }
+
+      let record: { id: string } | undefined
+      if (targetId) {
+        const [updated] = await tx
+          .update(transportRateCards)
+          .set({
+            sectorId: sector.id,
+            serviceKind: "point_to_point",
+            routeCode: sector.code,
+            routeLabel: sector.label,
+            originCity: sector.originCity,
+            destinationCity: sector.destinationCity,
+            isDirected: true,
+            currency: "SAR",
+            vendorPayableAmount: validated.rateSar,
+            hygieneStatus: "active",
+            quarantineReason: null,
+            lastSyncedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(transportRateCards.id, targetId))
+          .returning({ id: transportRateCards.id })
+        record = updated
+      } else {
+        const [inserted] = await tx
+          .insert(transportRateCards)
+          .values({
+            supplierId: directSupplierId,
+            vendorRateRef,
+            sectorId: sector.id,
+            serviceKind: "point_to_point",
+            routeCode: sector.code,
+            routeLabel: sector.label,
+            originCity: sector.originCity,
+            destinationCity: sector.destinationCity,
+            isDirected: true,
+            vehicleId: vehicle.id,
+            bookingMode: "private_vehicle",
+            currency: "SAR",
+            vendorPayableAmount: validated.rateSar,
+            dateScope: "unbounded_base",
+            validFrom: null,
+            validUntil: null,
+            isPeakOverride: false,
+            hygieneStatus: "active",
+            quarantineReason: null,
+            lastSyncedAt: now,
+          })
+          .returning({ id: transportRateCards.id })
+        record = inserted
+      }
+
+      if (!record) return null
+
+      await recordAuditLog(
+        {
+          actorId: adminSession.user.id,
+          actorRole: adminSession.user.role,
+          action: targetId
+            ? "catalog.transport_rate.updated"
+            : "catalog.transport_rate.upserted",
+          entityType: "transport_rate_card",
+          entityId: record.id,
+          after: {
+            sectorId: sector.id,
+            vehicleId: vehicle.id,
+            rateSar: validated.rateSar,
+          },
+          ipAddress: clientIp,
         },
-        ipAddress: clientIp,
-      })
+        tx
+      )
 
-      safeRevalidatePaths(["/admin/transport"])
-      return { success: true as const, data: updated }
-    }
-
-    const [upserted] = await db
-      .insert(transportRates)
-      .values({
-        sectorId: validated.sectorId,
-        vehicleId: validated.vehicleId,
+      return {
+        id: record.id,
+        sectorId: sector.id,
+        vehicleId: vehicle.id,
         rateSar: validated.rateSar,
         ratePkrOverride: validated.ratePkrOverride ?? null,
         notes: validated.notes ?? null,
-      })
-      .onConflictDoUpdate({
-        target: [transportRates.sectorId, transportRates.vehicleId],
-        set: {
-          rateSar: validated.rateSar,
-          ratePkrOverride: validated.ratePkrOverride ?? null,
-          notes: validated.notes ?? null,
-          updatedAt: new Date(),
-        },
-      })
-      .returning()
-
-    await recordAuditLog({
-      actorId: adminSession.user.id,
-      actorRole: adminSession.user.role,
-      action: "catalog.transport_rate.upserted",
-      entityType: "transport_rate",
-      entityId: upserted.id,
-      after: {
-        sectorId: upserted.sectorId,
-        vehicleId: upserted.vehicleId,
-        rateSar: upserted.rateSar,
-      },
-      ipAddress: clientIp,
+      }
     })
 
-    safeRevalidatePaths(["/admin/transport"])
-    return { success: true as const, data: upserted }
+    if (!saved) {
+      return {
+        success: false as const,
+        error: "Referenced transport sector or vehicle not found.",
+      }
+    }
+
+    safeRevalidatePaths(["/admin/transport", "/admin/inventory"])
+    return { success: true as const, data: saved }
   } catch (err: unknown) {
     return {
       success: false as const,
@@ -1526,9 +1843,9 @@ export async function deleteTransportRate(id: string) {
 
   try {
     const [deleted] = await db
-      .delete(transportRates)
-      .where(eq(transportRates.id, parsedId.data))
-      .returning({ id: transportRates.id })
+      .delete(transportRateCards)
+      .where(eq(transportRateCards.id, parsedId.data))
+      .returning({ id: transportRateCards.id })
 
     if (!deleted) {
       return { success: false as const, error: "Transport rate not found." }
@@ -1538,12 +1855,12 @@ export async function deleteTransportRate(id: string) {
       actorId: adminSession.user.id,
       actorRole: adminSession.user.role,
       action: "catalog.transport_rate.deleted",
-      entityType: "transport_rate",
+      entityType: "transport_rate_card",
       entityId: deleted.id,
       ipAddress: await resolveAuditClientIp(),
     })
 
-    safeRevalidatePaths(["/admin/transport"])
+    safeRevalidatePaths(["/admin/transport", "/admin/inventory"])
     return { success: true as const }
   } catch (err: unknown) {
     return {
@@ -2823,13 +3140,13 @@ const updateVisaRateSchema = z
     id: z.string().uuid().optional(),
     tier: z.enum(["short_term", "long_term"]).optional(),
     maxDays: z.number().int().min(1).max(365).optional(),
-    pricePkr: z.number().int().min(0),
-    priceSar: z.number().int().min(0).default(470),
-    withoutMasarPriceSar: z.number().int().min(0).default(470),
-    withMasar10DaysSar: z.number().int().min(0).default(500),
-    withMasar15DaysSar: z.number().int().min(0).default(515),
-    withMasar21DaysSar: z.number().int().min(0).default(530),
-    withMasar28DaysSar: z.number().int().min(0).default(545),
+    pricePkr: z.number().int().min(0).max(200_000),
+    priceSar: z.number().int().min(0).max(2500).optional(),
+    withoutMasarPriceSar: z.number().int().min(0).max(2500).optional(),
+    withMasar10DaysSar: z.number().int().min(0).max(2500).optional(),
+    withMasar15DaysSar: z.number().int().min(0).max(2500).optional(),
+    withMasar21DaysSar: z.number().int().min(0).max(2500).optional(),
+    withMasar28DaysSar: z.number().int().min(0).max(2500).optional(),
     label: z.string().trim().min(1).max(160).optional(),
     notes: z.string().trim().max(1000).optional().nullable(),
   })
@@ -2846,121 +3163,173 @@ export async function updateVisaRate(rawInput: unknown) {
   }
   const validated = parsed.data
   const clientIp = await resolveAuditClientIp()
+  const now = new Date()
 
-  if (validated.id) {
-    const [existingById] = await db
-      .select()
-      .from(visaRates)
-      .where(eq(visaRates.id, validated.id))
-      .limit(1)
+  try {
+    const result = await withTransaction(async (tx) => {
+      const directSupplierId = await ensureDirectAdhocSupplierId(tx)
 
-    if (existingById) {
-      const [updated] = await db
-        .update(visaRates)
-        .set({
-          pricePkr: validated.pricePkr,
-          priceSar: validated.priceSar,
-          withoutMasarPriceSar: validated.withoutMasarPriceSar,
-          withMasar10DaysSar: validated.withMasar10DaysSar,
-          withMasar15DaysSar: validated.withMasar15DaysSar,
-          withMasar21DaysSar: validated.withMasar21DaysSar,
-          withMasar28DaysSar: validated.withMasar28DaysSar,
-          ...(validated.maxDays !== undefined
-            ? { maxDays: validated.maxDays }
-            : {}),
-          ...(validated.label ? { label: validated.label } : {}),
-          notes: validated.notes ?? null,
-          updatedByUserId: adminSession.user.id,
-          updatedAt: new Date(),
+      let resolvedTier: "short_term" | "long_term" =
+        validated.tier ?? "short_term"
+      if (!validated.tier && validated.id) {
+        const [existingById] = await tx
+          .select({ durationBand: visaRateCards.durationBand })
+          .from(visaRateCards)
+          .where(eq(visaRateCards.id, validated.id))
+          .limit(1)
+        if (existingById?.durationBand === "long_term_90d") {
+          resolvedTier = "long_term"
+        }
+      }
+
+      const resolvedMaxDays =
+        validated.maxDays ?? (resolvedTier === "short_term" ? 30 : 90)
+      const resolvedLabel =
+        validated.label ||
+        (resolvedTier === "short_term"
+          ? `Standard Umrah Visa (Up to ${resolvedMaxDays} Days)`
+          : `Extended Stay Umrah / Tourist Visa (${resolvedMaxDays} Days)`)
+
+      if (resolvedTier === "long_term") {
+        const baseSar = validated.priceSar ?? 750
+        const primaryCard = await upsertDirectVisaRateCardTx(tx, {
+          supplierId: directSupplierId,
+          vendorRateRef: "direct:visa:long_term_90d",
+          durationBand: "long_term_90d",
+          adultPayableSar: baseSar,
+          retailStandalonePkr: validated.pricePkr,
+          now,
         })
-        .where(eq(visaRates.id, validated.id))
-        .returning()
 
-      await recordAuditLog({
-        actorId: adminSession.user.id,
-        actorRole: adminSession.user.role,
-        action: "catalog.visa_rate.updated",
-        entityType: "visa_rate",
-        entityId: updated.id,
-        before: {
-          tier: existingById.tier,
-          maxDays: existingById.maxDays,
-          pricePkr: existingById.pricePkr,
-        },
-        after: {
-          tier: updated.tier,
-          maxDays: updated.maxDays,
-          pricePkr: updated.pricePkr,
-        },
-        ipAddress: clientIp,
+        await recordAuditLog(
+          {
+            actorId: adminSession.user.id,
+            actorRole: adminSession.user.role,
+            action: "catalog.visa_rate.upserted",
+            entityType: "visa_rate_card",
+            entityId: primaryCard.id,
+            after: {
+              tier: "long_term",
+              durationBand: "long_term_90d",
+              pricePkr: validated.pricePkr,
+              adultPayableSar: baseSar,
+            },
+            ipAddress: clientIp,
+          },
+          tx
+        )
+
+        return {
+          id: primaryCard.id,
+          tier: "long_term" as const,
+          label: resolvedLabel,
+          maxDays: resolvedMaxDays,
+          pricePkr: validated.pricePkr,
+          priceSar: baseSar,
+          withoutMasarPriceSar: baseSar,
+          withMasar10DaysSar: baseSar,
+          withMasar15DaysSar: baseSar,
+          withMasar21DaysSar: baseSar,
+          withMasar28DaysSar: baseSar,
+          notes: validated.notes ?? null,
+          updatedAt: primaryCard.updatedAt,
+        }
+      }
+
+      const baseSar =
+        validated.withoutMasarPriceSar ?? validated.priceSar ?? 470
+      const primaryCard = await upsertDirectVisaRateCardTx(tx, {
+        supplierId: directSupplierId,
+        vendorRateRef: "direct:visa:short_term_30d",
+        durationBand: "short_term_30d",
+        adultPayableSar: baseSar,
+        retailStandalonePkr: validated.pricePkr,
+        now,
       })
 
-      safeRevalidatePaths(["/admin/visa", "/admin/desk"])
-      return { success: true as const, data: updated }
-    }
-  }
+      const masarEntries: Array<{
+        band: VisaDurationBand
+        ref: string
+        sar: number | undefined
+      }> = [
+        {
+          band: "masar_10d",
+          ref: "direct:visa:masar_10d",
+          sar: validated.withMasar10DaysSar,
+        },
+        {
+          band: "masar_15d",
+          ref: "direct:visa:masar_15d",
+          sar: validated.withMasar15DaysSar,
+        },
+        {
+          band: "masar_21d",
+          ref: "direct:visa:masar_21d",
+          sar: validated.withMasar21DaysSar,
+        },
+        {
+          band: "masar_28d",
+          ref: "direct:visa:masar_28d",
+          sar: validated.withMasar28DaysSar,
+        },
+      ]
 
-  const resolvedTier = validated.tier ?? "short_term"
-  const resolvedMaxDays =
-    validated.maxDays ?? (resolvedTier === "short_term" ? 30 : 90)
-  const resolvedLabel =
-    validated.label ||
-    (resolvedTier === "short_term"
-      ? `Standard Umrah Visa (Up to ${resolvedMaxDays} Days)`
-      : `Extended Stay Umrah Visa (${resolvedMaxDays} Days)`)
+      for (const entry of masarEntries) {
+        if (entry.sar !== undefined) {
+          await upsertDirectVisaRateCardTx(tx, {
+            supplierId: directSupplierId,
+            vendorRateRef: entry.ref,
+            durationBand: entry.band,
+            adultPayableSar: entry.sar,
+            retailStandalonePkr: null,
+            now,
+          })
+        }
+      }
 
-  const [upserted] = await db
-    .insert(visaRates)
-    .values({
-      tier: resolvedTier,
-      label: resolvedLabel,
-      maxDays: resolvedMaxDays,
-      pricePkr: validated.pricePkr,
-      priceSar: validated.priceSar,
-      withoutMasarPriceSar: validated.withoutMasarPriceSar,
-      withMasar10DaysSar: validated.withMasar10DaysSar,
-      withMasar15DaysSar: validated.withMasar15DaysSar,
-      withMasar21DaysSar: validated.withMasar21DaysSar,
-      withMasar28DaysSar: validated.withMasar28DaysSar,
-      notes: validated.notes ?? null,
-      updatedByUserId: adminSession.user.id,
-      updatedAt: new Date(),
-    })
-    .onConflictDoUpdate({
-      target: visaRates.tier,
-      set: {
+      await recordAuditLog(
+        {
+          actorId: adminSession.user.id,
+          actorRole: adminSession.user.role,
+          action: "catalog.visa_rate.upserted",
+          entityType: "visa_rate_card",
+          entityId: primaryCard.id,
+          after: {
+            tier: "short_term",
+            durationBand: "short_term_30d",
+            pricePkr: validated.pricePkr,
+            adultPayableSar: baseSar,
+          },
+          ipAddress: clientIp,
+        },
+        tx
+      )
+
+      return {
+        id: primaryCard.id,
+        tier: "short_term" as const,
         label: resolvedLabel,
         maxDays: resolvedMaxDays,
         pricePkr: validated.pricePkr,
-        priceSar: validated.priceSar,
-        withoutMasarPriceSar: validated.withoutMasarPriceSar,
-        withMasar10DaysSar: validated.withMasar10DaysSar,
-        withMasar15DaysSar: validated.withMasar15DaysSar,
-        withMasar21DaysSar: validated.withMasar21DaysSar,
-        withMasar28DaysSar: validated.withMasar28DaysSar,
+        priceSar: baseSar,
+        withoutMasarPriceSar: baseSar,
+        withMasar10DaysSar: validated.withMasar10DaysSar ?? null,
+        withMasar15DaysSar: validated.withMasar15DaysSar ?? null,
+        withMasar21DaysSar: validated.withMasar21DaysSar ?? null,
+        withMasar28DaysSar: validated.withMasar28DaysSar ?? null,
         notes: validated.notes ?? null,
-        updatedByUserId: adminSession.user.id,
-        updatedAt: new Date(),
-      },
+        updatedAt: primaryCard.updatedAt,
+      }
     })
-    .returning()
 
-  await recordAuditLog({
-    actorId: adminSession.user.id,
-    actorRole: adminSession.user.role,
-    action: "catalog.visa_rate.upserted",
-    entityType: "visa_rate",
-    entityId: upserted.id,
-    after: {
-      tier: upserted.tier,
-      maxDays: upserted.maxDays,
-      pricePkr: upserted.pricePkr,
-    },
-    ipAddress: clientIp,
-  })
-
-  safeRevalidatePaths(["/admin/visa", "/admin/desk"])
-  return { success: true as const, data: upserted }
+    safeRevalidatePaths(["/admin/visa", "/admin/desk", "/admin/inventory"])
+    return { success: true as const, data: result }
+  } catch (err: unknown) {
+    return {
+      success: false as const,
+      error: sanitizeOperationalError(err, "Failed to update visa rate card."),
+    }
+  }
 }
 
 const updateSarToPkrSchema = z.object({
@@ -3016,7 +3385,12 @@ export async function updateSarToPkrRate(rawInput: unknown) {
     ipAddress: await resolveAuditClientIp(),
   })
 
-  safeRevalidatePaths(["/admin/visa", "/admin/desk", "/admin/studio"])
+  safeRevalidatePaths([
+    "/admin/visa",
+    "/admin/desk",
+    "/admin/inventory",
+    "/admin/sync",
+  ])
   return { success: true as const, data: upserted }
 }
 
@@ -3238,7 +3612,8 @@ export async function updateAgencySettings(rawInput: unknown) {
     "/terms",
     "/refund-policy",
     "/admin",
-    "/admin/studio",
+    "/admin/inventory",
+    "/admin/sync",
     "/admin/desk",
   ])
   return { success: true as const, data: upserted }
@@ -3253,32 +3628,23 @@ export async function getSystemConfigHealthAction(): Promise<{
   data: ConfigHealthSnapshot
 }> {
   await requireSuperAdmin()
-  const [[vendorRow], [socialRow], [settingsRow], syncControlPlane] =
-    await Promise.all([
-      db
-        .select({ value: count() })
-        .from(suppliers)
-        .where(
-          and(
-            eq(suppliers.isActive, true),
-            ne(suppliers.vendorAdapter, "manual")
-          )
-        ),
-      db
-        .select({ value: count() })
-        .from(socialIntegrations)
-        .where(eq(socialIntegrations.isActive, true)),
-      db
-        .select({ ibanVerified: agencySettings.ibanVerified })
-        .from(agencySettings)
-        .where(eq(agencySettings.id, "default"))
-        .limit(1),
-      loadStudioSyncControlPlaneInternal(),
-    ])
+  const [[vendorRow], [settingsRow], syncControlPlane] = await Promise.all([
+    db
+      .select({ value: count() })
+      .from(suppliers)
+      .where(
+        and(eq(suppliers.isActive, true), ne(suppliers.vendorAdapter, "manual"))
+      ),
+    db
+      .select({ ibanVerified: agencySettings.ibanVerified })
+      .from(agencySettings)
+      .where(eq(agencySettings.id, "default"))
+      .limit(1),
+    loadStudioSyncControlPlaneInternal(),
+  ])
 
   const snapshot = evaluateSystemConfigHealth(process.env, {
     activeVendorAdaptersCount: Number(vendorRow?.value ?? 0),
-    activeSocialCount: Number(socialRow?.value ?? 0),
     ibanVerified: settingsRow?.ibanVerified ?? false,
     vendorSyncGlobalEnabled: syncControlPlane.settings.globalEnabled,
     vendorSyncAlertCount: syncControlPlane.activeAlerts.length,
@@ -3604,7 +3970,12 @@ export async function upsertSupplier(rawInput: unknown) {
         hotelsMutated: false,
       })
     }
-    safeRevalidatePaths(["/admin/catalog", "/admin/studio", "/admin/settings"])
+    safeRevalidatePaths([
+      "/admin/catalog",
+      "/admin/inventory",
+      "/admin/sync",
+      "/admin/settings",
+    ])
     return {
       success: true as const,
       supplier: txOutcome.saved,
@@ -3660,7 +4031,12 @@ async function softDeactivateSupplier(params: {
     ticketsMutated: true,
     hotelsMutated: false,
   })
-  safeRevalidatePaths(["/admin/catalog", "/admin/studio", "/admin/settings"])
+  safeRevalidatePaths([
+    "/admin/catalog",
+    "/admin/inventory",
+    "/admin/sync",
+    "/admin/settings",
+  ])
   return {
     success: false as const,
     softDeleted: true as const,
@@ -3682,15 +4058,40 @@ export async function deleteSupplier(id: string) {
 
   const clientIp = await resolveAuditClientIp()
   try {
-    const [[vsiRef], [pkgRef], [tktRef], [appRef]] = await Promise.all([
+    const [
+      [vsiRef],
+      [fgRef],
+      [optRef],
+      [hrcRef],
+      [vrcRef],
+      [trcRef],
+      [tktRef],
+      [appRef],
+    ] = await Promise.all([
       db
         .select({ value: count() })
         .from(vendorSyncItems)
         .where(eq(vendorSyncItems.supplierId, parsedId.data)),
       db
         .select({ value: count() })
-        .from(groupPackages)
-        .where(eq(groupPackages.supplierId, parsedId.data)),
+        .from(umrahFlightGroups)
+        .where(eq(umrahFlightGroups.supplierId, parsedId.data)),
+      db
+        .select({ value: count() })
+        .from(umrahPackageOptions)
+        .where(eq(umrahPackageOptions.supplierId, parsedId.data)),
+      db
+        .select({ value: count() })
+        .from(hotelRateCards)
+        .where(eq(hotelRateCards.supplierId, parsedId.data)),
+      db
+        .select({ value: count() })
+        .from(visaRateCards)
+        .where(eq(visaRateCards.supplierId, parsedId.data)),
+      db
+        .select({ value: count() })
+        .from(transportRateCards)
+        .where(eq(transportRateCards.supplierId, parsedId.data)),
       db
         .select({ value: count() })
         .from(groupTickets)
@@ -3703,7 +4104,11 @@ export async function deleteSupplier(id: string) {
 
     const totalRefs =
       Number(vsiRef?.value ?? 0) +
-      Number(pkgRef?.value ?? 0) +
+      Number(fgRef?.value ?? 0) +
+      Number(optRef?.value ?? 0) +
+      Number(hrcRef?.value ?? 0) +
+      Number(vrcRef?.value ?? 0) +
+      Number(trcRef?.value ?? 0) +
       Number(tktRef?.value ?? 0) +
       Number(appRef?.value ?? 0)
 
@@ -3731,7 +4136,12 @@ export async function deleteSupplier(id: string) {
       ipAddress: clientIp,
     })
 
-    safeRevalidatePaths(["/admin/catalog", "/admin/studio", "/admin/settings"])
+    safeRevalidatePaths([
+      "/admin/catalog",
+      "/admin/inventory",
+      "/admin/sync",
+      "/admin/settings",
+    ])
     return { success: true as const, softDeleted: false as const }
   } catch (err: unknown) {
     if (isForeignKeyError(err)) {
@@ -3749,105 +4159,6 @@ export async function deleteSupplier(id: string) {
       error: sanitizeOperationalError(err, "Failed to delete supplier."),
     }
   }
-}
-
-export async function disconnectSettingsSocialIntegrationAction(
-  rawInput: string | { integrationId: string }
-) {
-  const adminSession = await requireSuperAdmin()
-  const integrationId =
-    typeof rawInput === "string" ? rawInput : rawInput.integrationId
-  const parsedId = uuidIdSchema.safeParse(integrationId)
-  if (!parsedId.success) {
-    return { success: false as const, error: "Invalid social integration ID." }
-  }
-  const result = await disconnectSocialIntegrationAction({
-    integrationId: parsedId.data,
-  })
-  await recordAuditLog({
-    actorId: adminSession.user.id,
-    actorRole: adminSession.user.role,
-    action: "settings.social_integration.disconnected",
-    entityType: "social_integration",
-    entityId: parsedId.data,
-    ipAddress: await resolveAuditClientIp(),
-  })
-  safeRevalidatePaths(["/admin/settings", "/admin/campaigns"])
-  return result
-}
-
-export async function saveSettingsManualSocialIntegrationAction(rawInput: {
-  provider: string
-  name: string
-  handle?: string
-  internalAccountId: string
-  accessToken: string
-  refreshToken?: string
-  tokenExpiresInDays?: number
-}) {
-  const adminSession = await requireSuperAdmin()
-  const result = await saveManualSocialIntegrationAction(rawInput)
-  await recordAuditLog({
-    actorId: adminSession.user.id,
-    actorRole: adminSession.user.role,
-    action: "settings.social_integration.saved_manual",
-    entityType: "social_integration",
-    after: {
-      provider: rawInput.provider,
-      name: rawInput.name,
-      internalAccountId: rawInput.internalAccountId,
-    },
-    ipAddress: await resolveAuditClientIp(),
-  })
-  safeRevalidatePaths(["/admin/settings", "/admin/campaigns"])
-  return result
-}
-
-export async function selectSettingsSocialAccountCandidateAction(rawInput: {
-  provider?: string
-  integrationId?: string
-  internalAccountId?: string
-  candidateInternalAccountId?: string
-}) {
-  const adminSession = await requireSuperAdmin()
-  const result = await selectSocialAccountCandidateAction(rawInput)
-  await recordAuditLog({
-    actorId: adminSession.user.id,
-    actorRole: adminSession.user.role,
-    action: "settings.social_integration.candidate_selected",
-    entityType: "social_integration",
-    entityId: rawInput.integrationId ?? null,
-    ipAddress: await resolveAuditClientIp(),
-  })
-  safeRevalidatePaths(["/admin/settings", "/admin/campaigns"])
-  return result
-}
-
-export async function refreshSettingsSocialTokenAction(
-  rawInput?: string | { integrationId?: string; withinHours?: number }
-) {
-  const adminSession = await requireSuperAdmin()
-  const normalizedArg =
-    typeof rawInput === "string" ? { integrationId: rawInput } : rawInput
-  const result = await refreshSocialIntegrationTokenAction(normalizedArg)
-  const targetId =
-    typeof rawInput === "string"
-      ? rawInput
-      : rawInput &&
-          typeof rawInput === "object" &&
-          typeof rawInput.integrationId === "string"
-        ? rawInput.integrationId
-        : null
-  await recordAuditLog({
-    actorId: adminSession.user.id,
-    actorRole: adminSession.user.role,
-    action: "settings.social_integration.token_refreshed",
-    entityType: "social_integration",
-    entityId: targetId,
-    ipAddress: await resolveAuditClientIp(),
-  })
-  safeRevalidatePaths(["/admin/settings"])
-  return result
 }
 
 // ==========================================

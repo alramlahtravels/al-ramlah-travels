@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm"
 import { db } from "@/db"
 import { requireAdminPageSession } from "@/lib/auth-guard"
 import { AdminShellFrame } from "@/components/admin/shell/admin-shell-frame"
+import { ClientSafeModeProvider } from "@/components/admin/shell/client-safe-mode-context"
 import { MandatoryPasswordChangeGate } from "@/components/admin/shell/mandatory-password-change-gate"
 import { AdminSidebar } from "@/components/layout/admin-sidebar"
 import { AdminTopbar } from "@/components/layout/admin-topbar"
@@ -115,28 +116,30 @@ export default async function AdminDashboardLayout({
       disableTransitionOnChange
     >
       <AdminSlaProvider slaOverdueHours={slaHours}>
-        <AdminShellFrame
-          skipLinkLabel="Skip to main content"
-          sidebar={
-            <AdminSidebar
-              user={user}
-              pendingQuotesCount={pendingQuoteCount}
-              unreadMessagesCount={unreadMessagesCount}
-            />
-          }
-          topbar={
-            <AdminTopbar
-              user={user}
-              pendingQuoteCount={pendingQuoteCount}
-              overdueCount={overdueCount}
-              unreadMessagesCount={unreadMessagesCount}
-              slaOverdueHours={slaHours}
-            />
-          }
-        >
-          {/* Skip target `#main-content` is mounted by `AdminShellFrame` */}
-          {children}
-        </AdminShellFrame>
+        <ClientSafeModeProvider isSuperAdmin={user.role === "super_admin"}>
+          <AdminShellFrame
+            skipLinkLabel="Skip to main content"
+            sidebar={
+              <AdminSidebar
+                user={user}
+                pendingQuotesCount={pendingQuoteCount}
+                unreadMessagesCount={unreadMessagesCount}
+              />
+            }
+            topbar={
+              <AdminTopbar
+                user={user}
+                pendingQuoteCount={pendingQuoteCount}
+                overdueCount={overdueCount}
+                unreadMessagesCount={unreadMessagesCount}
+                slaOverdueHours={slaHours}
+              />
+            }
+          >
+            {/* Skip target `#main-content` is mounted by `AdminShellFrame` */}
+            {children}
+          </AdminShellFrame>
+        </ClientSafeModeProvider>
       </AdminSlaProvider>
     </ThemeProvider>
   )

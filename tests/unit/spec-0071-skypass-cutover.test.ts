@@ -647,11 +647,18 @@ describe("Spec 0071 AC-6: SkyPass Dual-Engine Cutover, SAER Portal #2 Standby & 
         isActive: skypassActive,
       })
       const suppliers = [saerSup, skypassSup]
-      const insertedPackages: Array<Record<string, unknown>> = []
+      const insertedFlightGroups: Array<Record<string, unknown>> = []
+      const insertedOptions: Array<Record<string, unknown>> = []
+      const updatedFlightGroups: Array<Record<string, unknown>> = []
+      const updatedOptions: Array<Record<string, unknown>> = []
       const insertedTickets: Array<Record<string, unknown>> = []
+      let idSeq = 1
 
       const fakeTx = {
         execute: async () => ({ rows: [] }),
+        delete: () => ({
+          where: async () => [],
+        }),
         select: () => ({
           from: (table: unknown) => {
             if (table === schema.suppliers) {
@@ -707,25 +714,37 @@ describe("Spec 0071 AC-6: SkyPass Dual-Engine Cutover, SAER Portal #2 Standby & 
             const arr = (
               Array.isArray(vals) ? vals : [vals]
             ) as Array<Record<string, unknown>>
-            if (table === schema.groupPackages) insertedPackages.push(...arr)
-            if (table === schema.groupTickets) insertedTickets.push(...arr)
+            const withIds = arr.map((r) => ({ id: `row-${idSeq++}`, ...r }))
+            if (table === schema.umrahFlightGroups) {
+              insertedFlightGroups.push(...withIds)
+            }
+            if (table === schema.umrahPackageOptions) {
+              insertedOptions.push(...withIds)
+            }
+            if (table === schema.groupTickets) insertedTickets.push(...withIds)
             return {
               onConflictDoNothing: async () => [],
               onConflictDoUpdate: async () => [],
               returning: async () =>
-                table === schema.suppliers
-                  ? [saerSup]
-                  : arr.map((r, i) => ({ id: `row-${i}`, ...r })),
+                table === schema.suppliers ? [saerSup] : withIds,
               then: (resolve: (v: unknown[]) => void) => resolve([]),
             }
           },
         }),
-        update: () => ({
-          set: () => ({
-            where: () => ({
-              returning: async () => [{ inventoryRevision: 11 }],
-              then: (resolve: (v: unknown[]) => void) => resolve([]),
-            }),
+        update: (table: unknown) => ({
+          set: (vals: Record<string, unknown>) => ({
+            where: () => {
+              if (table === schema.umrahFlightGroups) {
+                updatedFlightGroups.push(vals)
+              }
+              if (table === schema.umrahPackageOptions) {
+                updatedOptions.push(vals)
+              }
+              return {
+                returning: async () => [{ inventoryRevision: 11 }],
+                then: (resolve: (v: unknown[]) => void) => resolve([]),
+              }
+            },
           }),
         }),
       }
@@ -834,19 +853,35 @@ describe("Spec 0071 AC-6: SkyPass Dual-Engine Cutover, SAER Portal #2 Standby & 
         }
       )
 
-      return { insertedPackages, insertedTickets }
+      return {
+        insertedFlightGroups,
+        insertedOptions,
+        updatedFlightGroups,
+        updatedOptions,
+        insertedTickets,
+      }
     }
 
     // Active skypass_mcp -> SAER Portal #2 ticket demoted to backup_standby, SAER package stays live!
     const withSkypassActive = await runSaerIngest(true)
-    expect(withSkypassActive.insertedPackages[0]?.visibilityMode).toBe("live")
+    expect(withSkypassActive.insertedFlightGroups).toHaveLength(1)
+    expect(withSkypassActive.insertedOptions).toHaveLength(1)
+    expect(
+      withSkypassActive.updatedFlightGroups.at(-1)?.visibilityMode
+    ).toBe("live")
+    expect(withSkypassActive.updatedOptions.at(-1)?.visibilityMode).toBe("live")
     expect(withSkypassActive.insertedTickets[0]?.visibilityMode).toBe(
       "backup_standby"
     )
 
     // Inactive skypass_mcp -> automatic failover keeps SAER Portal #2 ticket live!
     const withSkypassInactive = await runSaerIngest(false)
-    expect(withSkypassInactive.insertedPackages[0]?.visibilityMode).toBe("live")
+    expect(
+      withSkypassInactive.updatedFlightGroups.at(-1)?.visibilityMode
+    ).toBe("live")
+    expect(withSkypassInactive.updatedOptions.at(-1)?.visibilityMode).toBe(
+      "live"
+    )
     expect(withSkypassInactive.insertedTickets[0]?.visibilityMode).toBe("live")
 
     // Existing live SAER Portal #2 tickets flip to backup_standby via supersedeResoldGroupTicketsTx

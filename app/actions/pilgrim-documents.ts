@@ -57,7 +57,6 @@ import {
   readR2ObjectHeaderBytes,
 } from "@/lib/storage/r2"
 import { sniffAllowedBinaryMagicBytes } from "@/lib/storage/upload-security"
-import { resolveServerBookingOptionPricing } from "@/lib/umrah/flight-matrix-engine"
 import {
   commitDocumentUploadSchema,
   expiryOverrideSchema,
@@ -410,7 +409,7 @@ async function loadPortalApplicationByRawToken(rawToken: string): Promise<{
       documentPortalTokenEncrypted: true,
     },
     with: {
-      groupDeparture: {
+      flightGroup: {
         columns: {
           returnDate: true,
         },
@@ -460,7 +459,7 @@ async function loadPortalApplicationByRawToken(rawToken: string): Promise<{
       ksaDepartureDate: appRow.ksaDepartureDate,
       totalKsaDays: appRow.totalKsaDays,
       groupReturnDate:
-        appRow.groupDeparture?.returnDate ??
+        appRow.flightGroup?.returnDate ??
         appRow.groupTicket?.returnDate ??
         appRow.groupTicket?.outboundDate ??
         null,
@@ -858,8 +857,8 @@ function isDuplicatePassportPgError(err: unknown): boolean {
 async function resolveGroupBookingUnitRatesTx(
   tx: DbOrTx,
   params: {
-    packageId: string
-    departureId: string | null
+    packageOptionId: string | null
+    flightGroupId: string | null
     optionCode: string | null
     roomType: string | null
   }
@@ -883,94 +882,29 @@ async function resolveGroupBookingUnitRatesTx(
       : "quad"
   ) as (typeof validRoomTypes)[number]
 
-  try {
-    const serverPricing = await resolveServerBookingOptionPricing({
-      packageId: params.packageId,
-      departureId: params.departureId,
-      optionCode: params.optionCode,
-      roomType,
-    })
-    if (serverPricing && serverPricing.unitRetailPkr > 0) {
-      return {
-        unitRetailPkr: serverPricing.unitRetailPkr,
-        unitNetPkr: serverPricing.unitNetPkr,
-        infantRetailPkr: serverPricing.infantRetailPkr,
-        infantNetPkr: serverPricing.infantNetPkr,
-      }
-    }
-  } catch {
-    // Fall back to direct package/departure lookup in tx
-  }
+  const {
+    pickV2OptionNetPrice,
+    pickV2OptionRetailPrice,
+    resolveV2PackageOptionTx,
+  } = await import("@/lib/domain/inquiry-snapshot")
 
-  const [pkg] = await tx
-    .select()
-    .from(schema.groupPackages)
-    .where(eq(schema.groupPackages.id, params.packageId))
-    .limit(1)
-  if (!pkg) {
+  const resolved = await resolveV2PackageOptionTx(tx, {
+    packageOptionId: params.packageOptionId,
+    flightGroupId: params.flightGroupId,
+    optionCode: params.optionCode,
+    requirePublished: false,
+    excludeArchived: false,
+  })
+  if (!resolved.ok) {
     return null
   }
 
-  let dep: typeof schema.groupDepartures.$inferSelect | undefined
-  if (params.departureId) {
-    const [depRow] = await tx
-      .select()
-      .from(schema.groupDepartures)
-      .where(eq(schema.groupDepartures.id, params.departureId))
-      .limit(1)
-    dep = depRow
-  }
-
-  const cleanOptCode = params.optionCode?.trim() || ""
-  const matchedOpt =
-    cleanOptCode && pkg.multiHotelOptions?.length
-      ? pkg.multiHotelOptions.find(
-          (opt) => opt.pkgCode === cleanOptCode || opt.label === cleanOptCode
-        )
-      : undefined
-
-  let unitRetailPkr = 0
-  let unitNetPkr: number | null = null
-
-  if (matchedOpt) {
-    if (roomType === "sharing") {
-      unitRetailPkr = matchedOpt.sharingPricePkr
-      unitNetPkr = matchedOpt.netSharingPkr ?? pkg.netSharingPkr ?? null
-    } else if (roomType === "quint") {
-      unitRetailPkr = matchedOpt.quintPricePkr ?? pkg.quintPricePkr ?? 0
-      unitNetPkr = matchedOpt.netQuintPkr ?? pkg.netQuintPkr ?? null
-    } else if (roomType === "quad") {
-      unitRetailPkr = matchedOpt.quadPricePkr
-      unitNetPkr = matchedOpt.netQuadPkr ?? pkg.netQuadPkr ?? null
-    } else if (roomType === "triple") {
-      unitRetailPkr = matchedOpt.triplePricePkr
-      unitNetPkr = matchedOpt.netTriplePkr ?? pkg.netTriplePkr ?? null
-    } else {
-      unitRetailPkr = matchedOpt.doublePricePkr
-      unitNetPkr = matchedOpt.netDoublePkr ?? pkg.netDoublePkr ?? null
-    }
-  } else if (roomType === "sharing") {
-    unitRetailPkr = dep?.sharingPriceOverridePkr ?? pkg.sharingPricePkr
-    unitNetPkr = pkg.netSharingPkr ?? null
-  } else if (roomType === "quint") {
-    unitRetailPkr = dep?.quintPriceOverridePkr ?? pkg.quintPricePkr
-    unitNetPkr = pkg.netQuintPkr ?? null
-  } else if (roomType === "quad") {
-    unitRetailPkr = dep?.quadPriceOverridePkr ?? pkg.quadPricePkr
-    unitNetPkr = pkg.netQuadPkr ?? null
-  } else if (roomType === "triple") {
-    unitRetailPkr = dep?.triplePriceOverridePkr ?? pkg.triplePricePkr
-    unitNetPkr = pkg.netTriplePkr ?? null
-  } else {
-    unitRetailPkr = dep?.doublePriceOverridePkr ?? pkg.doublePricePkr
-    unitNetPkr = pkg.netDoublePkr ?? null
-  }
-
+  const opt = resolved.data.option
   return {
-    unitRetailPkr: Math.max(0, unitRetailPkr),
-    unitNetPkr,
-    infantRetailPkr: Math.max(0, pkg.infantPricePkr ?? 0),
-    infantNetPkr: pkg.netInfantPkr ?? null,
+    unitRetailPkr: pickV2OptionRetailPrice(opt, roomType),
+    unitNetPkr: pickV2OptionNetPrice(opt, roomType),
+    infantRetailPkr: Math.max(0, Math.round(opt.infantPkr ?? 0)),
+    infantNetPkr: opt.netInfantPkr ?? null,
   }
 }
 
@@ -1240,7 +1174,7 @@ export async function getAdminApplicationDocumentPortalData(
       documentPortalTokenRotatedAt: true,
     },
     with: {
-      groupDeparture: {
+      flightGroup: {
         columns: {
           returnDate: true,
         },
@@ -1305,7 +1239,7 @@ export async function getAdminApplicationDocumentPortalData(
   const anchorReturnDateIso = resolveAnchorReturnDateIso({
     ksaDepartureDate: app.ksaDepartureDate,
     groupReturnDate:
-      app.groupDeparture?.returnDate ??
+      app.flightGroup?.returnDate ??
       app.groupTicket?.returnDate ??
       app.groupTicket?.outboundDate ??
       null,
@@ -2540,7 +2474,7 @@ export async function updateApplicationTravellerCountsAction(
     | { ok: false; err: PilgrimDocumentActionError }
   >(async (tx) => {
     const lockedRes = await tx.execute(
-      sql`SELECT id, source::text AS source, preset_mode::text AS preset_mode, status::text AS status, adults, children, infants, group_package_id, group_departure_id, group_ticket_id, selected_room_type::text AS selected_room_type, selected_hotel_option_code, locked_visa_rate_per_person_pkr, calculated_visa_total_pkr, agreed_total_pkr, deposit_required_pkr, amount_paid_pkr, payment_status::text AS payment_status, supplier_net_cost_pkr, commission_pkr, voucher_token, document_portal_token_encrypted FROM applications WHERE id = ${applicationId} FOR UPDATE`
+      sql`SELECT id, source::text AS source, preset_mode::text AS preset_mode, status::text AS status, adults, children, infants, package_option_id, flight_group_id, group_ticket_id, selected_room_type::text AS selected_room_type, selected_hotel_option_code, locked_visa_rate_per_person_pkr, calculated_visa_total_pkr, agreed_total_pkr, deposit_required_pkr, amount_paid_pkr, payment_status::text AS payment_status, supplier_net_cost_pkr, commission_pkr, voucher_token, document_portal_token_encrypted FROM applications WHERE id = ${applicationId} FOR UPDATE`
     )
     const appRow = (
       lockedRes as unknown as {
@@ -2552,8 +2486,8 @@ export async function updateApplicationTravellerCountsAction(
           adults: number
           children: number
           infants: number
-          group_package_id: string | null
-          group_departure_id: string | null
+          package_option_id: string | null
+          flight_group_id: string | null
           group_ticket_id: string | null
           selected_room_type: string | null
           selected_hotel_option_code: string | null
@@ -2642,37 +2576,46 @@ export async function updateApplicationTravellerCountsAction(
 
     if (
       appRow.status === "approved" &&
-      appRow.group_departure_id &&
+      appRow.flight_group_id &&
       seatDelta !== 0
     ) {
       const depRes = await tx.execute(
-        sql`SELECT id, package_id, total_seats, booked_seats, status::text AS status FROM group_departures WHERE id = ${appRow.group_departure_id} FOR UPDATE`
+        sql`SELECT id, total_seats, booked_seats, status::text AS status, archived_at FROM umrah_flight_groups WHERE id = ${appRow.flight_group_id} FOR UPDATE`
       )
       const depRow = (
         depRes as unknown as {
           rows?: Array<{
             id: string
-            package_id: string
             total_seats: number
             booked_seats: number
             status: "open" | "filling_fast" | "sold_out" | "closed"
+            archived_at: Date | string | null
           }>
         }
       ).rows?.[0]
 
       if (depRow) {
         if (seatDelta > 0) {
-          const owningPackageId = appRow.group_package_id ?? depRow.package_id
-          const [pkgRow] = await tx
-            .select({ isActive: schema.groupPackages.isActive })
-            .from(schema.groupPackages)
-            .where(eq(schema.groupPackages.id, owningPackageId))
-            .limit(1)
+          const optRow = appRow.package_option_id
+            ? (
+                await tx
+                  .select({
+                    isPublished: schema.umrahPackageOptions.isPublished,
+                    archivedAt: schema.umrahPackageOptions.archivedAt,
+                  })
+                  .from(schema.umrahPackageOptions)
+                  .where(
+                    eq(schema.umrahPackageOptions.id, appRow.package_option_id)
+                  )
+                  .limit(1)
+              )[0]
+            : null
 
           if (
             depRow.status === "closed" ||
-            !pkgRow ||
-            pkgRow.isActive === false
+            depRow.archived_at !== null ||
+            (appRow.package_option_id &&
+              (!optRow || !optRow.isPublished || optRow.archivedAt !== null))
           ) {
             return {
               ok: false,
@@ -2711,13 +2654,13 @@ export async function updateApplicationTravellerCountsAction(
           preserveClosed: depRow.status === "closed",
         })
         await tx
-          .update(schema.groupDepartures)
+          .update(schema.umrahFlightGroups)
           .set({
             bookedSeats: newBooked,
             status: newBatchStatus,
             updatedAt: now,
           })
-          .where(eq(schema.groupDepartures.id, depRow.id))
+          .where(eq(schema.umrahFlightGroups.id, depRow.id))
       }
     }
 
@@ -2883,11 +2826,14 @@ export async function updateApplicationTravellerCountsAction(
             nextAgreedTotalPkr - nextSupplierNetCostPkr
           )
         }
-      } else if (appRow.source === "group_booking" && appRow.group_package_id) {
+      } else if (
+        appRow.source === "group_booking" &&
+        (appRow.package_option_id || appRow.flight_group_id)
+      ) {
         if (seatDelta !== 0 || infantDelta !== 0) {
           const resolvedRates = await resolveGroupBookingUnitRatesTx(tx, {
-            packageId: appRow.group_package_id,
-            departureId: appRow.group_departure_id,
+            packageOptionId: appRow.package_option_id,
+            flightGroupId: appRow.flight_group_id,
             optionCode: appRow.selected_hotel_option_code,
             roomType: appRow.selected_room_type,
           })

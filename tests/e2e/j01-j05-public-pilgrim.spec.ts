@@ -324,9 +324,9 @@ test.describe("J1–J5 Public Pilgrim Journeys, Legal Truth, Mobile & WCAG 2.2 A
       where: eq(schema.applications.referenceNumber, refCode),
     })
     expect(bookedRow).toBeDefined()
-    expect(bookedRow?.groupPackageId).toBe(fixtures.openGroupPackageId)
-    expect(bookedRow?.groupDepartureId).toBe(fixtures.openDepartureId)
-    expect(bookedRow?.groupDepartureId).not.toBe(fixtures.soldOutDepartureId)
+    expect(bookedRow?.packageOptionId).toBe(fixtures.openGroupPackageId)
+    expect(bookedRow?.flightGroupId).toBe(fixtures.openDepartureId)
+    expect(bookedRow?.flightGroupId).not.toBe(fixtures.soldOutDepartureId)
     expect(bookedRow?.adults).toBe(2)
     expect(bookedRow?.bedAndSeatCount).toBe(2)
     expect(bookedRow?.agreedTotalPkr).toBeGreaterThan(0)

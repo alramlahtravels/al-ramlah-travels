@@ -154,17 +154,6 @@ export const hotelSchema = z
     availableMealPlans: z
       .array(z.enum(["room_only", "breakfast", "half_board", "full_board"]))
       .default(["room_only", "breakfast", "half_board", "full_board"]),
-    breakfastPriceSarPerPax: z.number().int().min(0).max(10_000).default(25),
-    lunchPriceSarPerPax: z.number().int().min(0).max(10_000).default(35),
-    dinnerPriceSarPerPax: z.number().int().min(0).max(10_000).default(35),
-    fullBoardPriceSarPerPax: z.number().int().min(0).max(25_000).default(85),
-    sharingPriceSar: z.number().int().min(0).max(100_000).default(0),
-    roomPriceSar: z.number().int().min(0).max(500_000).default(0),
-    quadPriceSar: z.number().int().min(0).max(500_000).default(0),
-    triplePriceSar: z.number().int().min(0).max(500_000).default(0),
-    doublePriceSar: z.number().int().min(0).max(500_000).default(0),
-    validFrom: isoCalendarDateSchema.optional().nullable(),
-    validUntil: isoCalendarDateSchema.optional().nullable(),
     locationNotes: z.string().trim().max(1000).optional().nullable(),
     isFeatured: z.boolean().default(false),
     isActive: z.boolean().default(true),
@@ -185,13 +174,6 @@ export const hotelSchema = z
         path: ["availableRoomTypes"],
         message:
           "Select at least one private room type (double, triple, or quad) when private rooms are enabled",
-      })
-    }
-    if (data.validFrom && data.validUntil && data.validUntil < data.validFrom) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["validUntil"],
-        message: `validUntil (${data.validUntil}) must be on or after validFrom (${data.validFrom})`,
       })
     }
     const hasLat = typeof data.latitude === "number"

@@ -5966,11 +5966,6 @@ export function UmrahFlightBoard({
         <button
           type="button"
           onClick={() => setMobileFiltersOpen(true)}
-          aria-label={
-            activeFilterCount > 0
-              ? `Open filters (${activeFilterCount} active)`
-              : "Open filters"
-          }
           className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-xs font-bold whitespace-nowrap text-primary-foreground shadow-xl transition-transform hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:scale-95 motion-reduce:transform-none motion-reduce:transition-none sm:text-sm"
         >
           <SlidersHorizontal className="size-4 text-gold" aria-hidden="true" />
@@ -5978,6 +5973,7 @@ export function UmrahFlightBoard({
           {activeFilterCount > 0 ? (
             <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-gold px-1.5 py-0.5 font-mono text-xs leading-none font-bold text-primary tabular-nums">
               {activeFilterCount}
+              <span className="sr-only"> active</span>
             </span>
           ) : null}
         </button>

@@ -30,7 +30,6 @@ if (process.env.NODE_ENV === "test") {
     "GEMINI_API_KEY",
     "GOOGLE_GENERATIVE_AI_API_KEY",
     "OPENAI_API_KEY",
-    "COMPOSIO_API_KEY",
   ]) {
     process.env[key] = ""
   }
@@ -126,15 +125,15 @@ describe("F-DESK T-024 & OD-12: Cmd+K Lookup 1-Click Conversion Passenger Invari
         .delete(schema.applications)
         .where(inArray(schema.applications.id, createdAppIds))
     }
-    if (createdDepartureIds.length > 0) {
-      await db
-        .delete(schema.groupDepartures)
-        .where(inArray(schema.groupDepartures.id, createdDepartureIds))
-    }
     if (createdPackageIds.length > 0) {
       await db
-        .delete(schema.groupPackages)
-        .where(inArray(schema.groupPackages.id, createdPackageIds))
+        .delete(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, createdPackageIds))
+    }
+    if (createdDepartureIds.length > 0) {
+      await db
+        .delete(schema.umrahFlightGroups)
+        .where(inArray(schema.umrahFlightGroups.id, createdDepartureIds))
     }
     if (createdSupplierIds.length > 0) {
       await db
@@ -196,55 +195,76 @@ describe("F-DESK T-024 & OD-12: Cmd+K Lookup 1-Click Conversion Passenger Invari
       .returning()
     createdCityIds.push(city.id)
 
-    const [groupPkg] = await db
-      .insert(schema.groupPackages)
-      .values({
-        title: `T024 Linked Group ${tag}`,
-        slug: `t024-linked-${tag}`,
-        tier: "silver",
-        packageMode: "with_flight",
-        durationDays: 15,
-        makkahNights: 8,
-        madinahNights: 7,
-        makkahHotelNameSnapshot: "Swissotel Makkah",
-        madinahHotelNameSnapshot: "Anwar Al Madinah",
-        supplierId: supplier.id,
-        netSharingPkr: 260000,
-        netQuadPkr: 280000,
-        netTriplePkr: 310000,
-        netDoublePkr: 0,
-        sharingPricePkr: 280000,
-        quadPricePkr: 300000,
-        triplePricePkr: 330000,
-        doublePricePkr: 0,
-        infantPricePkr: 70000,
-        isActive: true,
-      })
-      .returning()
-    createdPackageIds.push(groupPkg.id)
-
     const activeBatchCode = `ART-T24-${tag.toUpperCase()}`
-    const [activeDep] = await db
-      .insert(schema.groupDepartures)
+    const [activeFg] = await db
+      .insert(schema.umrahFlightGroups)
       .values({
-        packageId: groupPkg.id,
         batchCode: activeBatchCode,
+        supplierId: supplier.id,
+        vendorExternalRef: `t024-fg-active-${tag}`,
+        packageMode: "with_flight",
         departureCityId: city.id,
         departureDate: "2027-12-20",
         returnDate: "2028-01-04",
-        outboundFlightNumber: "SV-739",
-        returnFlightNumber: "SV-738",
+        durationDays: 15,
+        outboundFlightNo: "SV-739",
+        returnFlightNo: "SV-738",
         totalSeats: 40,
         bookedSeats: 0,
         status: "open",
       })
       .returning()
-    createdDepartureIds.push(activeDep.id)
+    createdDepartureIds.push(activeFg.id)
+
+    const [activeOpt] = await db
+      .insert(schema.umrahPackageOptions)
+      .values({
+        flightGroupId: activeFg.id,
+        slug: `t024-linked-${tag}`,
+        optionCode: `OPT-T24-${tag.toUpperCase()}`,
+        title: `T024 Linked Group ${tag}`,
+        tier: "4_star",
+        supplierId: supplier.id,
+        vendorExternalRef: `t024-opt-active-${tag}`,
+        totalMakkahNights: 8,
+        totalMadinahNights: 7,
+        netSharingPkr: 260000,
+        netQuadPkr: 280000,
+        netTriplePkr: 310000,
+        netDoublePkr: 0,
+        sharingPkr: 280000,
+        quadPkr: 300000,
+        triplePkr: 330000,
+        doublePkr: 0,
+        infantPkr: 70000,
+        leadPricePkr: 280000,
+        isLeadOption: true,
+        isPublished: true,
+      })
+      .returning()
+    createdPackageIds.push(activeOpt.id)
+
+    await db.insert(schema.umrahPackageStayLegs).values([
+      {
+        packageOptionId: activeOpt.id,
+        legOrder: 1,
+        city: "makkah",
+        hotelNameSnapshot: "Swissotel Makkah",
+        nights: 8,
+      },
+      {
+        packageOptionId: activeOpt.id,
+        legOrder: 2,
+        city: "madinah",
+        hotelNameSnapshot: "Anwar Al Madinah",
+        nights: 7,
+      },
+    ])
 
     // 1. Reject unpriced tier (double = 0)
     const unpricedRes = await runAs(cookie, () =>
       convertCommandLookupToApplicationAction({
-        packageItemId: activeDep.id,
+        packageItemId: activeOpt.id,
         sourceKind: "group_departure",
         customerName: "Tariq Mehmood",
         customerPhone: "03001234567",
@@ -276,7 +296,7 @@ describe("F-DESK T-024 & OD-12: Cmd+K Lookup 1-Click Conversion Passenger Invari
     const staffLookupRows = await runAs(cookie, () =>
       searchPostPackagesCommandAction(activeBatchCode)
     )
-    const staffCardHit = staffLookupRows.find((r) => r.id === activeDep.id)
+    const staffCardHit = staffLookupRows.find((r) => r.id === activeOpt.id)
     assert.ok(staffCardHit, "staff must find active batch via Cmd+K search")
     assert.equal(
       staffCardHit.netSharingPkr,
@@ -292,7 +312,7 @@ describe("F-DESK T-024 & OD-12: Cmd+K Lookup 1-Click Conversion Passenger Invari
     const superLookupRows = await runAs(superCookie, () =>
       searchPostPackagesCommandAction(activeBatchCode)
     )
-    const superCardHit = superLookupRows.find((r) => r.id === activeDep.id)
+    const superCardHit = superLookupRows.find((r) => r.id === activeOpt.id)
     assert.ok(superCardHit, "super_admin must find active batch via Cmd+K search")
     assert.equal(superCardHit.netSharingPkr, 260000)
     assert.equal(superCardHit.commissionPkr, 20000)
@@ -300,7 +320,7 @@ describe("F-DESK T-024 & OD-12: Cmd+K Lookup 1-Click Conversion Passenger Invari
     // 2. Convert 2 adults + 2 children + 1 infant on Quad (PKR 300,000 * 4 beds + PKR 70,000 * 1 infant = 1,270,000)
     const convRes = await runAs(cookie, () =>
       convertCommandLookupToApplicationAction({
-        packageItemId: activeDep.id,
+        packageItemId: activeOpt.id,
         sourceKind: "group_departure",
         customerName: "Tariq Mehmood",
         customerPhone: "03001234567",
@@ -336,24 +356,47 @@ describe("F-DESK T-024 & OD-12: Cmd+K Lookup 1-Click Conversion Passenger Invari
     }
 
     // 3. Block expired departure batch (`departureDate < todayPkt`)
-    const [expiredDep] = await db
-      .insert(schema.groupDepartures)
+    const [expiredFg] = await db
+      .insert(schema.umrahFlightGroups)
       .values({
-        packageId: groupPkg.id,
         batchCode: `ART-EXP-${tag.toUpperCase()}`,
+        supplierId: supplier.id,
+        vendorExternalRef: `t024-fg-expired-${tag}`,
+        packageMode: "with_flight",
         departureCityId: city.id,
         departureDate: "2024-01-10",
         returnDate: "2024-01-24",
+        durationDays: 15,
         totalSeats: 30,
         bookedSeats: 0,
         status: "open",
       })
       .returning()
-    createdDepartureIds.push(expiredDep.id)
+    createdDepartureIds.push(expiredFg.id)
+
+    const [expiredOpt] = await db
+      .insert(schema.umrahPackageOptions)
+      .values({
+        flightGroupId: expiredFg.id,
+        slug: `t024-expired-${tag}`,
+        optionCode: `OPT-EXP-${tag.toUpperCase()}`,
+        title: `T024 Expired Group ${tag}`,
+        tier: "4_star",
+        supplierId: supplier.id,
+        vendorExternalRef: `t024-opt-expired-${tag}`,
+        totalMakkahNights: 8,
+        totalMadinahNights: 7,
+        quadPkr: 300000,
+        leadPricePkr: 300000,
+        isLeadOption: true,
+        isPublished: true,
+      })
+      .returning()
+    createdPackageIds.push(expiredOpt.id)
 
     const expiredAttempt = await runAs(cookie, () =>
       convertCommandLookupToApplicationAction({
-        packageItemId: expiredDep.id,
+        packageItemId: expiredOpt.id,
         sourceKind: "group_departure",
         customerName: "Past Date Caller",
         customerPhone: "03005556677",
@@ -368,15 +411,15 @@ describe("F-DESK T-024 & OD-12: Cmd+K Lookup 1-Click Conversion Passenger Invari
       assert.equal(expiredAttempt.code, "PACKAGE_EXPIRED_OR_CLOSED")
     }
 
-    // 4. Block inactive package (`groupPackages.isActive = false`)
+    // 4. Block inactive package (`umrahPackageOptions.isPublished = false`)
     await db
-      .update(schema.groupPackages)
-      .set({ isActive: false })
-      .where(eq(schema.groupPackages.id, groupPkg.id))
+      .update(schema.umrahPackageOptions)
+      .set({ isPublished: false })
+      .where(eq(schema.umrahPackageOptions.id, activeOpt.id))
 
     const inactiveAttempt = await runAs(cookie, () =>
       convertCommandLookupToApplicationAction({
-        packageItemId: activeDep.id,
+        packageItemId: activeOpt.id,
         sourceKind: "group_departure",
         customerName: "Inactive Package Caller",
         customerPhone: "03005556677",
@@ -388,7 +431,7 @@ describe("F-DESK T-024 & OD-12: Cmd+K Lookup 1-Click Conversion Passenger Invari
     )
     assert.equal(inactiveAttempt.success, false)
     if (!inactiveAttempt.success) {
-      assert.equal(inactiveAttempt.code, "PACKAGE_INACTIVE")
+      assert.equal(inactiveAttempt.code, "INACTIVE")
     }
   })
 })

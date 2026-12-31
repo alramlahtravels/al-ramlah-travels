@@ -1220,7 +1220,6 @@ export function HajjInquirySection({
                                   handleSelectPackage(pkg, tierKey)
                                 }
                                 aria-pressed={activeCell}
-                                aria-label={`Select ${pkg.title} ${shortName} (${formatPkr(rateVal)})`}
                                 className={cn(
                                   "cursor-pointer rounded-lg border px-1 py-1.5 text-center transition-colors active:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none",
                                   activeCell
@@ -1233,6 +1232,10 @@ export function HajjInquirySection({
                                 </span>
                                 <span className="mt-0.5 block font-mono text-xs font-bold text-primary tabular-nums">
                                   {formatCompactNumericPkr(rateVal)}
+                                </span>
+                                <span className="sr-only">
+                                  {" "}
+                                  — {pkg.title} ({formatPkr(rateVal)})
                                 </span>
                               </button>
                             )
@@ -2005,6 +2008,7 @@ export function HajjInquirySection({
                                 Country *
                               </FieldLabel>
                               <Select
+                                modal={false}
                                 items={COUNTRY_SELECT_ITEMS}
                                 value={field.value}
                                 onValueChange={(nextCountry) => {

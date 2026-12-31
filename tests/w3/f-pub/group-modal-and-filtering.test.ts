@@ -17,6 +17,7 @@ describe("F-PUB T-054: GroupBookingModal Error Alert, Expired/Sold-Out Filtering
   const createdAppIds: string[] = []
   const createdDepartureIds: string[] = []
   const createdPackageIds: string[] = []
+  const createdSupplierIds: string[] = []
 
   after(async () => {
     if (createdAppIds.length > 0) {
@@ -24,15 +25,20 @@ describe("F-PUB T-054: GroupBookingModal Error Alert, Expired/Sold-Out Filtering
         .delete(schema.applications)
         .where(inArray(schema.applications.id, createdAppIds))
     }
-    if (createdDepartureIds.length > 0) {
-      await db
-        .delete(schema.groupDepartures)
-        .where(inArray(schema.groupDepartures.id, createdDepartureIds))
-    }
     if (createdPackageIds.length > 0) {
       await db
-        .delete(schema.groupPackages)
-        .where(inArray(schema.groupPackages.id, createdPackageIds))
+        .delete(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, createdPackageIds))
+    }
+    if (createdDepartureIds.length > 0) {
+      await db
+        .delete(schema.umrahFlightGroups)
+        .where(inArray(schema.umrahFlightGroups.id, createdDepartureIds))
+    }
+    if (createdSupplierIds.length > 0) {
+      await db
+        .delete(schema.suppliers)
+        .where(inArray(schema.suppliers.id, createdSupplierIds))
     }
     await closeDatabasePool()
   })
@@ -126,63 +132,33 @@ describe("F-PUB T-054: GroupBookingModal Error Alert, Expired/Sold-Out Filtering
     const futureDep = addDaysToDateString(getTodayPktIso(), 35)
     const futureRet = addDaysToDateString(futureDep, 14)
 
-    const [pkg] = await db
-      .insert(schema.groupPackages)
+    const [supplier] = await db
+      .insert(schema.suppliers)
       .values({
-        slug: `fpub-t054-multihotel-${uid}`,
-        title: `FPUB Multi-Hotel Group (${uid})`,
-        tier: "silver",
-        durationDays: 15,
-        makkahNights: 7,
-        madinahNights: 7,
-        quadPricePkr: 310000,
-        triplePricePkr: 340000,
-        doublePricePkr: 380000,
-        infantPricePkr: 70000,
-        multiHotelOptions: [
-          {
-            pkgCode: "PKG-SILVER",
-            label: "Silver Tier",
-            makkahHotelName: "Emaar Grand",
-            makkahDistance: "400m",
-            madinahHotelName: "Saja Al Madinah",
-            madinahDistance: "300m",
-            sharingPricePkr: 290000,
-            quadPricePkr: 310000,
-            triplePricePkr: 340000,
-            doublePricePkr: 380000,
-          },
-          {
-            pkgCode: "PKG-ROYAL",
-            label: "Royal Clock Tower Tier",
-            makkahHotelName: "Swissotel Al Maqam",
-            makkahDistance: "0m Haram",
-            madinahHotelName: "Anwar Al Madinah",
-            madinahDistance: "50m Markazia",
-            sharingPricePkr: 465000,
-            quadPricePkr: 495000,
-            triplePricePkr: 545000,
-            doublePricePkr: 615000,
-          },
-        ],
+        name: `FPUB T054 Supplier ${uid}`,
+        slug: `fpub-t054-sup-${uid}`,
+        codePrefix: `F54${uid.slice(0, 2).toUpperCase()}`,
+        vendorAdapter: "manual",
         isActive: true,
       })
       .returning()
-
-    assert.ok(pkg)
-    createdPackageIds.push(pkg.id)
+    assert.ok(supplier)
+    createdSupplierIds.push(supplier.id)
 
     const [city] = await db.select().from(schema.departureCities).limit(1)
     assert.ok(city)
 
     const [dep] = await db
-      .insert(schema.groupDepartures)
+      .insert(schema.umrahFlightGroups)
       .values({
-        packageId: pkg.id,
-        departureCityId: city.id,
         batchCode: `FPUB-MH-${uid.toUpperCase()}`,
+        supplierId: supplier.id,
+        vendorExternalRef: `fpub-t054-fg-${uid}`,
+        packageMode: "with_flight",
+        departureCityId: city.id,
         departureDate: futureDep,
         returnDate: futureRet,
+        durationDays: 15,
         totalSeats: 30,
         bookedSeats: 4,
         status: "open",
@@ -191,11 +167,57 @@ describe("F-PUB T-054: GroupBookingModal Error Alert, Expired/Sold-Out Filtering
     assert.ok(dep)
     createdDepartureIds.push(dep.id)
 
+    const [pkgSilver, pkgRoyal] = await db
+      .insert(schema.umrahPackageOptions)
+      .values([
+        {
+          flightGroupId: dep.id,
+          slug: `fpub-t054-silver-${uid}`,
+          optionCode: "PKG-SILVER",
+          title: `FPUB Multi-Hotel Silver (${uid})`,
+          tier: "4_star",
+          supplierId: supplier.id,
+          vendorExternalRef: `fpub-t054-opt-silver-${uid}`,
+          totalMakkahNights: 7,
+          totalMadinahNights: 7,
+          sharingPkr: 290000,
+          quadPkr: 310000,
+          triplePkr: 340000,
+          doublePkr: 380000,
+          infantPkr: 70000,
+          leadPricePkr: 290000,
+          isLeadOption: true,
+          isPublished: true,
+        },
+        {
+          flightGroupId: dep.id,
+          slug: `fpub-t054-royal-${uid}`,
+          optionCode: "PKG-ROYAL",
+          title: `FPUB Multi-Hotel Royal (${uid})`,
+          tier: "vip_5star",
+          supplierId: supplier.id,
+          vendorExternalRef: `fpub-t054-opt-royal-${uid}`,
+          totalMakkahNights: 7,
+          totalMadinahNights: 7,
+          sharingPkr: 465000,
+          quadPkr: 495000,
+          triplePkr: 545000,
+          doublePkr: 615000,
+          infantPkr: 70000,
+          leadPricePkr: 465000,
+          isLeadOption: false,
+          isPublished: true,
+        },
+      ])
+      .returning()
+    assert.ok(pkgSilver && pkgRoyal)
+    createdPackageIds.push(pkgSilver.id, pkgRoyal.id)
+
     // Invalid option code rejected cleanly
     const badOpt = await submitGroupBookingApplication({
       clientSubmissionId: `fpub-t054-badopt-${crypto.randomUUID()}`,
-      groupPackageId: pkg.id,
-      groupDepartureId: dep.id,
+      packageOptionId: pkgSilver.id,
+      flightGroupId: dep.id,
       roomOccupancyTier: "double",
       selectedHotelOptionCode: "NON_EXISTENT_TIER",
       passengers: { adults: 2, children: 0, infants: 0 },
@@ -207,13 +229,13 @@ describe("F-PUB T-054: GroupBookingModal Error Alert, Expired/Sold-Out Filtering
       _testIp: "198.51.100.101",
     })
     assert.equal(badOpt.success, false)
-    assert.match(badOpt.error ?? "", /hotel package tier option is invalid/i)
+    assert.match(badOpt.error ?? "", /hotel package option is invalid/i)
 
     // Selecting PKG-ROYAL + double prices at 2 * 615,000 = 1,230,000 PKR (not 2 * 380,000!)
     const royalRes = await submitGroupBookingApplication({
       clientSubmissionId: `fpub-t054-royal-${crypto.randomUUID()}`,
-      groupPackageId: pkg.id,
-      groupDepartureId: dep.id,
+      packageOptionId: pkgSilver.id,
+      flightGroupId: dep.id,
       roomOccupancyTier: "double",
       selectedHotelOptionCode: "PKG-ROYAL",
       passengers: { adults: 2, children: 0, infants: 0 },

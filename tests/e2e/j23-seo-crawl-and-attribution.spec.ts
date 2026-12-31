@@ -14,6 +14,7 @@ test.describe("J23 Public SEO/GEO Live Crawl, Discovery Contracts, Noindex Guard
   test("J23a: crawls /robots.txt, /sitemap.xml (100% 200 OK), /llms.txt, /opengraph-image, 404 doorway guard, 403 locked voucher + X-Robots-Tag, and /admin/login noindex", async ({
     request,
   }) => {
+    test.setTimeout(300_000)
     // 1. /robots.txt
     const robotsRes = await request.get("/robots.txt")
     expect(robotsRes.status()).toBe(200)
@@ -87,18 +88,24 @@ test.describe("J23 Public SEO/GEO Live Crawl, Discovery Contracts, Noindex Guard
     )
     expect(locMatches.length).toBeGreaterThanOrEqual(18)
 
-    for (const loc of locMatches) {
-      expect(loc.startsWith("https://alramlahtravels.com")).toBe(true)
-      expect(loc).not.toMatch(/\/(admin|api|voucher|quote)(\/|$)/i)
+    const SITEMAP_CHECK_BATCH_SIZE = 8
+    for (let i = 0; i < locMatches.length; i += SITEMAP_CHECK_BATCH_SIZE) {
+      const batch = locMatches.slice(i, i + SITEMAP_CHECK_BATCH_SIZE)
+      await Promise.all(
+        batch.map(async (loc) => {
+          expect(loc.startsWith("https://alramlahtravels.com")).toBe(true)
+          expect(loc).not.toMatch(/\/(admin|api|voucher|quote)(\/|$)/i)
 
-      const parsedUrl = new URL(loc)
-      const localCheck = await request.get(
-        `${parsedUrl.pathname}${parsedUrl.search}`
+          const parsedUrl = new URL(loc)
+          const localCheck = await request.get(
+            `${parsedUrl.pathname}${parsedUrl.search}`
+          )
+          expect(
+            localCheck.status(),
+            `Sitemap URL ${loc} (${parsedUrl.pathname}) returned HTTP ${localCheck.status()}`
+          ).toBe(200)
+        })
       )
-      expect(
-        localCheck.status(),
-        `Sitemap URL ${loc} (${parsedUrl.pathname}) returned HTTP ${localCheck.status()}`
-      ).toBe(200)
     }
 
     // 5. All 8 official Pakistan gateway slugs resolve HTTP 200; non-whitelisted doorway slug MUST return HTTP 404

@@ -353,7 +353,7 @@ export function classifyTaskError(error: unknown): ErrorClassification {
 
   // Unsupported provider / media / validation
   if (
-    /Unsupported social provider|Unsupported asset rendering payload|Unsupported media|Validation failed|Invalid payload|Invalid UUID|aspect ratio/i.test(
+    /Unsupported asset rendering payload|Unsupported media|Validation failed|Invalid payload|Invalid UUID|aspect ratio/i.test(
       message
     )
   ) {

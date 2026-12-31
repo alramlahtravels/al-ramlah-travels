@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "6f93852d-aaf1-4b5d-a24f-80a3bc98cafd",
+  "status": "current",
+  "command": "deliver",
+  "type": "erd",
+  "input": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.candidate.json",
+  "output": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.html",
+  "specification": {
+    "sha256": "7ae9b87dd292c11395a27d5765a1bdcff6cfcedd06abf4b9e947ead3f3ded41e",
+    "bytes": 30084
+  },
+  "artifact": {
+    "sha256": "ba1d7df1394916fff5af9f6b11b40b05a7d85ed5512569f3f4a92d6c16142a44",
+    "bytes": 1364276
+  }
+}

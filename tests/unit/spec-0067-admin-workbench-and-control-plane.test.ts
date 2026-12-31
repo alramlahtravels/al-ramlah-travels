@@ -12,6 +12,7 @@ import {
   type ApplicationVendorDriftReport,
   type LiveBackupVendorOffer,
 } from "@/lib/domain/application-drift"
+import { buildMatrixOptionCode } from "@/lib/domain/inquiry-snapshot"
 import {
   calculateApplicationRateHints,
   type VendorCatalogRateBenchmark,
@@ -126,6 +127,9 @@ interface MockPackageRow {
   netDoublePkr: number | null
   netChildWithoutBedPkr: number | null
   netInfantPkr: number | null
+  optionCode?: string
+  rawOptionRef?: string | null
+  flightGroupId?: string | null
 }
 
 interface MockDepartureRow {
@@ -581,7 +585,14 @@ vi.mock("@/db", async () => {
         rows = rows.filter((a) => a.id === singleId)
       }
       return (limitCount !== null ? rows.slice(0, limitCount) : rows).map((r) =>
-        projectShape(r as unknown as Record<string, unknown>, selectShape)
+        projectShape(
+          {
+            ...r,
+            packageOptionId: r.groupPackageId,
+            flightGroupId: r.groupDepartureId,
+          } as unknown as Record<string, unknown>,
+          selectShape
+        )
       )
     }
 
@@ -611,45 +622,117 @@ vi.mock("@/db", async () => {
       )
     }
 
-    if (table === mockedSchema.groupPackages) {
+    if (table === mockedSchema.umrahPackageOptions) {
       let rows = [...mockState.packages]
+      let fgFilterIds: Set<string> | null = null
       const singleId = extractParamAfter(
         sqlText,
         params,
-        /"group_packages"\."id" = \$(\d+)/
+        /"umrah_package_options"\."id" = \$(\d+)/
       )
       if (typeof singleId === "string") {
         rows = rows.filter((p) => p.id === singleId)
       } else if (
-        sqlText.includes('"group_packages"."vendor_external_ref" =') &&
+        sqlText.includes('"umrah_package_options"."vendor_external_ref" =') &&
         strings.length >= 2
       ) {
         rows = rows.filter(
           (p) => p.supplierId === strings[0] && p.vendorExternalRef === strings[1]
         )
       } else if (
-        sqlText.includes('"group_packages"."slug" =') &&
+        sqlText.includes('"umrah_package_options"."slug" =') &&
         strings[0]
       ) {
         rows = rows.filter((p) => p.slug === strings[0])
       } else if (
-        sqlText.includes('"group_packages"."id" in') &&
+        sqlText.includes('"umrah_package_options"."id" in') &&
         strings.length > 0
       ) {
         const wanted = new Set(strings)
         rows = rows.filter((p) => wanted.has(p.id))
+      } else if (
+        sqlText.includes('"umrah_package_options"."flight_group_id" in') &&
+        strings.length > 0
+      ) {
+        fgFilterIds = new Set(strings)
+        const matchingPkgIds = new Set(
+          mockState.departures
+            .filter((d) => fgFilterIds!.has(d.id))
+            .map((d) => d.packageId)
+        )
+        rows = rows.filter(
+          (p) =>
+            matchingPkgIds.has(p.id) ||
+            (p.flightGroupId ? fgFilterIds!.has(p.flightGroupId) : false)
+        )
+      } else if (
+        sqlText.includes('"umrah_package_options"."flight_group_id" =')
+      ) {
+        const fgId = extractParamAfter(
+          sqlText,
+          params,
+          /"umrah_package_options"\."flight_group_id" = \$(\d+)/
+        )
+        if (typeof fgId === "string") {
+          fgFilterIds = new Set([fgId])
+          const matchingPkgIds = new Set(
+            mockState.departures
+              .filter((d) => d.id === fgId)
+              .map((d) => d.packageId)
+          )
+          rows = rows.filter(
+            (p) => matchingPkgIds.has(p.id) || p.flightGroupId === fgId
+          )
+        }
       }
-      return (limitCount !== null ? rows.slice(0, limitCount) : rows).map((r) =>
-        projectShape(r as unknown as Record<string, unknown>, selectShape)
-      )
+      return (limitCount !== null ? rows.slice(0, limitCount) : rows).map((r) => {
+        const dep = fgFilterIds
+          ? mockState.departures.find(
+              (d) => d.packageId === r.id && fgFilterIds!.has(d.id)
+            )
+          : mockState.departures.find((d) => d.packageId === r.id)
+        const rawRec = r as unknown as Record<string, unknown>
+        return projectShape(
+          {
+            ...rawRec,
+            flightGroupId: r.flightGroupId ?? dep?.id ?? null,
+            optionCode:
+              r.optionCode ?? `OPT-${r.id.slice(-8).toUpperCase()}`,
+            rawOptionRef:
+              r.rawOptionRef !== undefined
+                ? r.rawOptionRef
+                : (r.vendorExternalRef ?? null),
+            isPublished: rawRec.isPublished ?? r.isActive,
+            archivedAt: null,
+            sharingPkr: rawRec.sharingPkr ?? r.sharingPricePkr,
+            quintPkr: rawRec.quintPkr ?? r.quintPricePkr,
+            quadPkr: rawRec.quadPkr ?? r.quadPricePkr,
+            triplePkr: rawRec.triplePkr ?? r.triplePricePkr,
+            doublePkr: rawRec.doublePkr ?? r.doublePricePkr,
+            cwbPkr: rawRec.cwbPkr ?? null,
+            infantPkr: rawRec.infantPkr ?? null,
+            netCwbPkr: rawRec.netCwbPkr ?? r.netChildWithoutBedPkr,
+            netInfantPkr: rawRec.netInfantPkr ?? r.netInfantPkr,
+            hotelMealPlan: "room_only",
+            includesVisa: true,
+            includesTransport: true,
+            includesZiyarat: true,
+            giftedInclusions: [],
+            roomOccupancyRulesJson: null,
+            priceBasis: "b2b_net",
+            lastSyncedAt: new Date("2026-12-20T00:00:00Z"),
+          },
+          selectShape
+        )
+      })
     }
 
-    if (table === mockedSchema.groupDepartures) {
+    if (table === mockedSchema.umrahFlightGroups) {
       let rows = [...mockState.departures]
       const singleId = extractParamAfter(
         sqlText,
         params,
-        /"group_departures"\."id" = \$(\d+)/
+        /"umrah_flight_groups"\."id" = \$(\d+)/
       )
       if (typeof singleId === "string") {
         rows = rows.filter((d) => d.id === singleId)
@@ -657,7 +740,7 @@ vi.mock("@/db", async () => {
       const batchCode = extractParamAfter(
         sqlText,
         params,
-        /"group_departures"\."batch_code" = \$(\d+)/
+        /"umrah_flight_groups"\."batch_code" = \$(\d+)/
       )
       if (typeof batchCode === "string") {
         rows = rows.filter((d) => d.batchCode === batchCode)
@@ -665,7 +748,7 @@ vi.mock("@/db", async () => {
       const ck = extractParamAfter(
         sqlText,
         params,
-        /"group_departures"\."canonical_flight_key" = \$(\d+)/
+        /"umrah_flight_groups"\."canonical_flight_key" = \$(\d+)/
       )
       if (typeof ck === "string") {
         rows = rows.filter((d) => d.canonicalFlightKey === ck)
@@ -673,29 +756,21 @@ vi.mock("@/db", async () => {
       const excludedId = extractParamAfter(
         sqlText,
         params,
-        /"group_departures"\."id" <> \$(\d+)/
+        /"umrah_flight_groups"\."id" <> \$(\d+)/
       )
       if (typeof excludedId === "string") {
         rows = rows.filter((d) => d.id !== excludedId)
       }
-      const pkgId = extractParamAfter(
-        sqlText,
-        params,
-        /"group_departures"\."package_id" = \$(\d+)/
-      )
-      if (typeof pkgId === "string") {
-        rows = rows.filter((d) => d.packageId === pkgId)
-      }
       const vendorRef = extractParamAfter(
         sqlText,
         params,
-        /"group_departures"\."vendor_external_ref" = \$(\d+)/
+        /"umrah_flight_groups"\."vendor_external_ref" = \$(\d+)/
       )
       if (typeof vendorRef === "string") {
         rows = rows.filter((d) => d.vendorExternalRef === vendorRef)
       }
       const statusInMatch =
-        /"group_departures"\."status" in \(([^)]+)\)/.exec(sqlText)
+        /"umrah_flight_groups"\."status" in \(([^)]+)\)/.exec(sqlText)
       if (statusInMatch && statusInMatch[1]) {
         const allowedStatuses = new Set(
           Array.from(statusInMatch[1].matchAll(/\$(\d+)/g))
@@ -709,21 +784,48 @@ vi.mock("@/db", async () => {
       const minDepDate = extractParamAfter(
         sqlText,
         params,
-        /"group_departures"\."departure_date" >= \$(\d+)/
+        /"umrah_flight_groups"\."departure_date" >= \$(\d+)/
       )
       if (typeof minDepDate === "string") {
         rows = rows.filter((d) => d.departureDate >= minDepDate)
       }
       if (
         sqlText.includes(
-          '"group_departures"."total_seats" > "group_departures"."booked_seats"'
+          '"umrah_flight_groups"."total_seats" > "umrah_flight_groups"."booked_seats"'
         )
       ) {
         rows = rows.filter((d) => d.totalSeats > d.bookedSeats)
       }
-      return (limitCount !== null ? rows.slice(0, limitCount) : rows).map((r) =>
-        projectShape(r as unknown as Record<string, unknown>, selectShape)
-      )
+      return (limitCount !== null ? rows.slice(0, limitCount) : rows).map((r) => {
+        const pkg = mockState.packages.find((p) => p.id === r.packageId)
+        return projectShape(
+          {
+            ...r,
+            packageMode: pkg?.packageMode ?? "with_flight",
+            supplierId: pkg?.supplierId ?? SUPPLIER_A_ID,
+            durationDays: 14,
+            archivedAt: null,
+            outboundFlightNo: "SV-733",
+            returnFlightNo: "SV-732",
+            outboundDepTime: "04:15",
+            returnDepTime: "18:40",
+            baggageLabel: "2x23kg",
+            inFlightMealIncluded: true,
+            isDirect: true,
+            stopsCount: 0,
+            viaAirportCode: null,
+            arrivalAirportCode: "JED",
+            airlineId: null,
+            airlineNameSnapshot: "Saudia",
+            lastSyncedAt: new Date("2026-12-20T00:00:00Z"),
+          },
+          selectShape
+        )
+      })
+    }
+
+    if (table === mockedSchema.umrahPackageStayLegs) {
+      return []
     }
 
     if (table === mockedSchema.groupTickets) {
@@ -794,13 +896,21 @@ vi.mock("@/db", async () => {
 
     if (table === mockedSchema.vendorSyncItems) {
       let rows = [...mockState.syncItems]
-      const pubPkgId = extractParamAfter(
+      const pubOptId = extractParamAfter(
         sqlText,
         params,
-        /"vendor_sync_items"\."published_package_id" = \$(\d+)/
+        /"vendor_sync_items"\."published_option_id" = \$(\d+)/
       )
-      if (typeof pubPkgId === "string") {
-        rows = rows.filter((r) => r.publishedPackageId === pubPkgId)
+      if (typeof pubOptId === "string") {
+        rows = rows.filter((r) => r.publishedPackageId === pubOptId)
+      }
+      const pubFgId = extractParamAfter(
+        sqlText,
+        params,
+        /"vendor_sync_items"\."published_flight_group_id" = \$(\d+)/
+      )
+      if (typeof pubFgId === "string") {
+        rows = rows.filter((r) => r.publishedDepartureId === pubFgId)
       }
       const pubTktId = extractParamAfter(
         sqlText,
@@ -1006,7 +1116,7 @@ vi.mock("@/db", async () => {
             }
             mockState.upsertedSettings.push(merged as unknown as Record<string, unknown>)
             inserted.push(merged as unknown as Record<string, unknown>)
-          } else if (table === mockedSchema.groupPackages) {
+          } else if (table === mockedSchema.umrahPackageOptions) {
             const pkgRow = {
               id: nextUuid("77000000"),
               ...item,
@@ -1014,7 +1124,7 @@ vi.mock("@/db", async () => {
             mockState.packages.push(pkgRow)
             mockState.insertedPackages.push(pkgRow as unknown as Record<string, unknown>)
             inserted.push(pkgRow as unknown as Record<string, unknown>)
-          } else if (table === mockedSchema.groupDepartures) {
+          } else if (table === mockedSchema.umrahFlightGroups) {
             const depRow = {
               id: nextUuid("66000000"),
               ...item,
@@ -1065,16 +1175,22 @@ vi.mock("@/db", async () => {
           const hit = mockState.applications.find((a) => a.id === targetId)
           if (hit) {
             Object.assign(hit, updateValues)
+            if ("packageOptionId" in updateValues) {
+              hit.groupPackageId = updateValues.packageOptionId as string | null
+            }
+            if ("flightGroupId" in updateValues) {
+              hit.groupDepartureId = updateValues.flightGroupId as string | null
+            }
             mockState.updatedAppPayloads.push({ ...updateValues })
             return Promise.resolve([hit]).then(onfulfilled, onrejected)
           }
         }
 
-        if (table === mockedSchema.groupDepartures) {
+        if (table === mockedSchema.umrahFlightGroups) {
           const targetId = extractParamAfter(
             sqlText,
             params,
-            /"group_departures"\."id" = \$(\d+)/
+            /"umrah_flight_groups"\."id" = \$(\d+)/
           )
           const hit = mockState.departures.find((d) => d.id === targetId)
           if (hit) {
@@ -1122,31 +1238,11 @@ vi.mock("@/db", async () => {
           }
         }
 
-        if (table === mockedSchema.groupPackages) {
-          if (sqlText.includes('"makkah_hotel_id" =')) {
-            const matched = mockState.packages.filter(
-              (p) => p.makkahHotelId === strings[0]
-            )
-            for (const p of matched) {
-              Object.assign(p, updateValues)
-              mockState.updatedPackagesPayloads.push({ id: p.id, ...updateValues })
-            }
-            return Promise.resolve(matched).then(onfulfilled, onrejected)
-          }
-          if (sqlText.includes('"madinah_hotel_id" =')) {
-            const matched = mockState.packages.filter(
-              (p) => p.madinahHotelId === strings[0]
-            )
-            for (const p of matched) {
-              Object.assign(p, updateValues)
-              mockState.updatedPackagesPayloads.push({ id: p.id, ...updateValues })
-            }
-            return Promise.resolve(matched).then(onfulfilled, onrejected)
-          }
+        if (table === mockedSchema.umrahPackageOptions) {
           const targetId = extractParamAfter(
             sqlText,
             params,
-            /"group_packages"\."id" = \$(\d+)/
+            /"umrah_package_options"\."id" = \$(\d+)/
           )
           const hit = mockState.packages.find((p) => p.id === targetId)
           if (hit) {
@@ -1154,6 +1250,31 @@ vi.mock("@/db", async () => {
             mockState.updatedPackagesPayloads.push({ id: hit.id, ...updateValues })
             return Promise.resolve([hit]).then(onfulfilled, onrejected)
           }
+        }
+
+        if (table === mockedSchema.umrahPackageStayLegs) {
+          const targetHotelId = strings[0]
+          const matched = mockState.packages.filter(
+            (p) =>
+              p.makkahHotelId === targetHotelId ||
+              p.madinahHotelId === targetHotelId
+          )
+          for (const p of matched) {
+            if (p.makkahHotelId === targetHotelId) {
+              p.makkahHotelId = String(updateValues.hotelId ?? p.makkahHotelId)
+              if (updateValues.hotelNameSnapshot) {
+                p.makkahHotelNameSnapshot = String(updateValues.hotelNameSnapshot)
+              }
+            }
+            if (p.madinahHotelId === targetHotelId) {
+              p.madinahHotelId = String(updateValues.hotelId ?? p.madinahHotelId)
+              if (updateValues.hotelNameSnapshot) {
+                p.madinahHotelNameSnapshot = String(updateValues.hotelNameSnapshot)
+              }
+            }
+            mockState.updatedPackagesPayloads.push({ id: p.id, ...updateValues })
+          }
+          return Promise.resolve(matched).then(onfulfilled, onrejected)
         }
 
         if (table === mockedSchema.applicationHotelStays) {
@@ -1166,7 +1287,7 @@ vi.mock("@/db", async () => {
           return Promise.resolve(matched).then(onfulfilled, onrejected)
         }
 
-        if (table === mockedSchema.vendorCatalogRates) {
+        if (table === mockedSchema.hotelRateCards) {
           const matched = mockState.vendorCatalogRates.filter(
             (r) => r.hotelId === strings[0]
           )
@@ -1247,8 +1368,8 @@ vi.mock("@/db", async () => {
             customer_price_notes: app.customerPriceNotes,
             internal_admin_notes: app.internalAdminNotes,
             departure_city_id: app.departureCityId,
-            group_package_id: app.groupPackageId,
-            group_departure_id: app.groupDepartureId,
+            package_option_id: app.groupPackageId,
+            flight_group_id: app.groupDepartureId,
             group_ticket_id: app.groupTicketId,
             selected_room_type: app.selectedRoomType,
             selected_hotel_option_code: app.selectedHotelOptionCode,
@@ -1266,7 +1387,7 @@ vi.mock("@/db", async () => {
       }
     }
 
-    if (/FROM group_departures WHERE id = /i.test(q.sql)) {
+    if (/FROM umrah_flight_groups WHERE id = /i.test(q.sql)) {
       const id = String(q.params[0] ?? "")
       const dep = mockState.departures.find((d) => d.id === id)
       if (!dep) return { rows: [] }
@@ -1274,14 +1395,13 @@ vi.mock("@/db", async () => {
         rows: [
           {
             id: dep.id,
-            package_id: dep.packageId,
-            departure_city_id: dep.departureCityId,
             departure_date: dep.departureDate,
             return_date: dep.returnDate,
             total_seats: dep.totalSeats,
             booked_seats: dep.bookedSeats,
             status: dep.status,
             vendor_external_ref: dep.vendorExternalRef,
+            archived_at: null,
           },
         ],
       }
@@ -2374,6 +2494,7 @@ describe("Spec 0067 AC-2: Drift approval gate, supplier PNR, pre-approval reassi
 
     // Super Admin succeeds on quoted booking
     mockState.authRole = "super_admin"
+    mockState.packages[1]!.optionCode = "OPT-BACKUP-1"
     const reassignRes = await reassignUnapprovedApplicationInventoryAction({
       applicationId: APP_ID,
       targetDepartureId: DEP_B_ID,
@@ -2417,6 +2538,7 @@ describe("Spec 0067 AC-2: Drift approval gate, supplier PNR, pre-approval reassi
     app.status = "approved"
     mockState.authRole = "super_admin"
 
+    mockState.packages[1]!.optionCode = "OPT-SWAP-DEP"
     const depSwap = await swapApprovedApplicationInventoryAction({
       applicationId: APP_ID,
       targetDepartureId: DEP_B_ID,
@@ -2435,9 +2557,9 @@ describe("Spec 0067 AC-2: Drift approval gate, supplier PNR, pre-approval reassi
     expect(app.commissionPkr).toBe(200_000)
     expect((app.inquirySnapshotJson as InquirySnapshot).swapHistory).toHaveLength(2)
 
-    // Verify deterministic UUID-sorted locking order for departures
+    // Verify deterministic UUID-sorted locking order for umrah_flight_groups
     const depLocks = mockState.executedSqls
-      .filter((s) => /FROM group_departures WHERE id = /i.test(s.sql))
+      .filter((s) => /FROM umrah_flight_groups WHERE id = /i.test(s.sql))
       .map((s) => String(s.params[0]))
     expect(depLocks).toEqual([DEP_A_ID, DEP_B_ID].sort())
 
@@ -2594,8 +2716,8 @@ describe("Spec 0067 AC-2: Drift approval gate, supplier PNR, pre-approval reassi
 
     const pkgReport = await evaluateApplicationVendorDrift(db, APP_ID)
     expect(
-      pkgReport.backupVendors.some((b) => b.departureId === DEP_B_ID)
-    ).toBe(true)
+      pkgReport.backupVendors.map((b) => b.departureId)
+    ).toContain(DEP_B_ID)
 
     // Verify tickets cluster too with 25 stale rows preceding live TKT_B_ID
     const app = mockState.applications[0]!
@@ -2634,29 +2756,31 @@ describe("Spec 0067 AC-2: Drift approval gate, supplier PNR, pre-approval reassi
     )
   })
 
-  it("reassignUnapprovedApplicationInventoryAction resolves masked ART- option codes against multiHotelOptions (m1)", async () => {
-    const pkgA = mockState.packages[0]!
-    pkgA.multiHotelOptions = [
-      {
-        pkgCode: "SAER-OPT-M1",
-        label: "Swissotel Upgrade Option",
-        makkahHotelName: "Swissotel Al Maqam",
-        makkahDistance: "120m",
-        madinahHotelName: "Anwar Al Madinah Movenpick",
-        madinahDistance: "80m",
-        sharingPricePkr: 300_000,
-        quintPricePkr: 310_000,
-        quadPricePkr: 325_000,
-        triplePricePkr: 345_000,
-        doublePricePkr: 385_000,
-        vendorExternalRef: "SAER-EXT-OPT-M1",
-        netSharingPkr: 280_000,
-        netQuintPkr: 290_000,
-        netQuadPkr: 300_000,
-        netTriplePkr: 320_000,
-        netDoublePkr: 360_000,
-      },
-    ]
+  it("reassignUnapprovedApplicationInventoryAction resolves masked ART- option codes against sibling umrah_package_options (m1)", async () => {
+    const siblingOptId = "99999999-0000-4999-8999-000000000011"
+    mockState.packages.push({
+      ...mockState.packages[0]!,
+      id: siblingOptId,
+      slug: "saer-14d-umrah-opt-m1",
+      title: "Swissotel Upgrade Option",
+      flightGroupId: DEP_A_ID,
+      optionCode: "SAER-OPT-M1",
+      rawOptionRef: "SAER-EXT-OPT-M1",
+      vendorExternalRef: "SAER-EXT-OPT-M1",
+      makkahHotelNameSnapshot: "Swissotel Al Maqam",
+      madinahHotelNameSnapshot: "Anwar Al Madinah Movenpick",
+      multiHotelOptions: [],
+      sharingPricePkr: 300_000,
+      quintPricePkr: 310_000,
+      quadPricePkr: 325_000,
+      triplePricePkr: 345_000,
+      doublePricePkr: 385_000,
+      netSharingPkr: 280_000,
+      netQuintPkr: 290_000,
+      netQuadPkr: 300_000,
+      netTriplePkr: 320_000,
+      netDoublePkr: 360_000,
+    })
 
     mockState.authRole = "staff"
     const app = mockState.applications[0]!
@@ -2666,7 +2790,7 @@ describe("Spec 0067 AC-2: Drift approval gate, supplier PNR, pre-approval reassi
     const res = await reassignUnapprovedApplicationInventoryAction({
       applicationId: APP_ID,
       targetDepartureId: DEP_A_ID,
-      targetOptionCode: "ART-OPT-M1",
+      targetOptionCode: buildMatrixOptionCode(DEP_A_ID, "SAER-OPT-M1"),
       reason: "Staff selected masked option code",
     })
     expect(res.success).toBe(true)
@@ -2964,10 +3088,8 @@ describe("Spec 0067 AC-3: Studio control plane, supplier flags, quarantined pagi
     if (res.success) {
       expect(res.bundledOptions).toBe(65)
     }
-    expect(mockState.insertedPackages).toHaveLength(1)
-    expect(
-      (mockState.insertedPackages[0]!.multiHotelOptions as unknown[]).length
-    ).toBe(64)
+    expect(mockState.insertedDepartures).toHaveLength(1)
+    expect(mockState.insertedPackages).toHaveLength(65)
   })
 
   it("evaluateSystemConfigHealth references /api/admin/vendor-sync and reflects globalEnabled & alertCount", () => {
@@ -3264,7 +3386,7 @@ describe("Spec 0067 AC-4: Hotel rename alias preservation, merge snapshots/verif
 
     const superHints = calculateApplicationRateHints(
       appInput,
-      { ...baseCatalog, vendorCatalogRates: benchmarks },
+      { ...baseCatalog, rateCardBenchmarks: benchmarks },
       75
     )
     expect(superHints.wholesaleBenchmarks).toBeDefined()
@@ -3292,20 +3414,28 @@ describe("Spec 0067 AC-4: Hotel rename alias preservation, merge snapshots/verif
         city: "makkah" as const,
         title: "Pullman Zamzam Nightly Wholesale",
         routeOrVehicle: "Quad",
-        primaryNetPkr: 38_000,
-        secondaryNetPkr: 34_000,
-        tertiaryNetPkr: null,
-        includesTransport: false,
+        primaryNet: 38_000,
+        secondaryNet: 34_000,
+        tertiaryNet: null,
+        currency: "PKR" as const,
+        roePkrPerSar: null,
+        hygieneStatus: "active" as const,
+        dateScope: "base_tariff" as const,
+        isPeakOverride: false,
+        validityStart: null,
+        validityEnd: null,
+        mealPlan: null,
+        roomOrBandMeta: null,
         lastSyncedAt: "2026-12-22T05:00:00.000Z",
       },
     ]
 
     const sharedProps = {
       hotels: [],
-      visaRates: [],
+      visaEntries: [],
       vehicles: [],
       transportSectors: [],
-      transportRates: [],
+      transportEntries: [],
       ziyaratPlaces: [],
       airlines: [],
       departureCities: [],

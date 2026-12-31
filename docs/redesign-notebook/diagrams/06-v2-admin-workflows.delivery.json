@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "8b1f2f91-d98c-4b4a-8787-abd062e9f39b",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\06-v2-admin-workflows.candidate.json",
+  "output": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\06-v2-admin-workflows.html",
+  "specification": {
+    "sha256": "82bf9bf595d62e21e9a169fa3ef2c8dfa7701413d18ec79db8b9f66c8949c31e",
+    "bytes": 8238
+  },
+  "artifact": {
+    "sha256": "494d9206ed329dd486e87b15edb8db0f7a3f0bc99e7015e980c33acd761e713e",
+    "bytes": 881588
+  }
+}

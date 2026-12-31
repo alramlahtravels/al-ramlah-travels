@@ -99,7 +99,7 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 83  | Spec 0059 · Travel grade calendars, date pickers, and consistent date formatting                                                                                                            | Slice 79   | done        |
 | 84  | Spec 0060 · Home page visual refinement, transparent scroll header, unified tracker, and SEO copy cleanup                                                                                   | Slice 80   | done    |
 | 85  | Spec 0061 · National and city Umrah duration and facet spokes redesign (`/umrah-packages/{7,10,15,21}-days` & `/from-[city]/[facet]`)                                                        | Slice 81   | done    |
-| 86  | Admin portal workflow, social media accounts and posts, automatic publishing pipeline, and content calendar setup                                                                           | Slice 82   | planned |
+| 86  | Admin portal workflow, social media accounts and posts, automatic publishing pipeline, and content calendar setup *(superseded by `D-07` / Spec 0077)*                                       | Slice 82   | dropped |
 | 87  | Spec 0062 · Sync data integrity, Drizzle migration `0014`, immutable inquiry snapshots, pricing safety, and `T-061`/`CONST-SEO-03` redaction                                                 | Slice 83   | done |
 | 88  | Spec 0063 · Drip sync runner hardening, per-row quarantine, `inventory_revision` cross-lambda cache coherence, sitemap & nightly PKT expiry sweep                                            | Slice 84   | done |
 | 89  | Spec 0064 · 4-MCP data-integrity & contract unification (`upsky-mcp`, `tfctours-mcp`, `jinnah-travels-mcp`, `saer-mcp` + `web/` `CompactHotelTuple` v2)                                      | Slice 85   | done |
@@ -115,6 +115,17 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 99  | Spec 0074 · Travel Network direct MCP (`:8795`) and 8 vendor gross to net commission engine upgrade                                                                                         | Slice 95   | done        |
 | 100 | Spec 0075 · Public `mcp-use` v2 MCP Apps server (`mcp.alramlahtravels.com`) and open agent discovery surface (`ai-catalog.json`, `ard.json`, `agent-card.json`, OpenAPI 3.1, Skill)         | Slice 96   | in-progress |
 | 101 | Spec 0076 · Group Tickets search and results redesign (`/group-tickets` and `/group-tickets/[route]`)                                                                                         | Slice 97   | in-progress |
+| 102 | Spec 0077 · V2 Slice 0 — Social Scheduler Decommission & Governance Ratification (`D-07`)                                                                                                    | Slice 98   | done        |
+| 103 | Spec 0078 · V2 Slice 1 — Additive Drizzle Schema Foundation, Migration `0019` & Zero-Data-Loss Backfill                                                                                     | Slice 99   | done        |
+| 104 | Spec 0079 · V2 Slice 2 — Centralized `web/lib/v2-engine/` Core & 2-Stage `D-10` Multi-Vendor Rate Resolver                                                                                  | Slice 100  | done        |
+| 105 | Spec 0080 · V2 Slice 3 — Upgrade Existing `8` Vendor MCP Daemons (`:8788–:8795`) to Thin Zero-Chrome Pure-HTTP                                                                              | Slice 101  | done        |
+| 106 | Spec 0081 · V2 Slice 4 — Build `4` New Thin Pure-HTTP MCP Daemons (`:8796–:8799`), Zero-Chrome Droplet `systemd` & `12/12` `.mcp.json` Parity                                               | Slice 102  | done        |
+| 107 | Spec 0082 · V2 Slice 5 — Admin Live GDS/NDC Triad (`D-03`) & 1-Click Live Seat/Price Verify (`SAER-WIN-02`)                                                                                  | Slice 103  | done        |
+| 108 | Spec 0083 · V2 Slice 6 — 5-Workspace Admin OS Part A (Command Radar, Customers CRM, Multi-Option Quote Builder & Multi-Vendor Fulfillment/Payables)                                          | Slice 104  | done        |
+| 109 | Spec 0084 · V2 Slice 7 — 5-Workspace Admin OS Part B (Grouped Inventory, `D-10` Rate Cards, Native 3-Template Poster/PDF Studio & 12-Daemon Sync Control Plane)                              | Slice 105  | done        |
+| 110 | Spec 0085 · V2 Slice 8 — Public Storefront Alignment (Land-Only Hub, Umrah-Native Family Compare, `/quote/[token]` Portal & `RT-08` Expired Recovery)                                        | Slice 106  | done        |
+| 111 | Spec 0086 · V2 Slice 9A — Live V2 Dual-Write Sync Bridge, 12-Vendor Drip Runner, V2 Booking FKs (Migration `0020`) & Full V2 Seed                                                            | Slice 107  | done        |
+| 112 | Spec 0087 · V2 Slice 9C — Final V1 → V2 Schema Cutover, Migration `0021` & Exact `48`-Table V2 Target Schema                                                                                 | Slice 108  | done        |
 
 ## Foundations
 
@@ -1398,12 +1409,11 @@ spec [0061](docs/specs/0061-umrah-duration-and-facet-spokes-redesign.md) · code
 
 ## Slice 82: Admin portal workflow, social media accounts and posts, automatic publishing pipeline, and content calendar setup
 
-### 86. Slice 82 · Admin portal workflow, social media accounts and posts, automatic publishing pipeline, and content calendar setup · planned · needs a decision · Beta
+### 86. Slice 82 · Admin portal workflow, social media accounts and posts, automatic publishing pipeline, and content calendar setup · dropped · Beta
 
-Upgrade the admin portal experience across connected social media accounts, post authoring and previews, scheduled automatic publishing, and the editorial content calendar so daily campaign operations run reliably from one clean workspace.
-**Done when:** the social account management, post composer, automatic publishing schedule, and calendar workflow are specified, implemented end to end through the admin portal and background jobs, and verified with tests.
+De-scoped per locked Owner Decision `D-07` (`web/docs/redesign-notebook/00-DECISIONS-AND-OPEN-QUESTIONS.md`) and Spec `0077` (in-app Social Scheduler decommissioned in favor of native 3-Template 4K Poster/PDF Studio `D-06` and external `content/` Composio workflows).
 
-- [ ] Design it (spec): `/architect admin social auto publish and calendar setup`
+- [ ] Design it (spec): `/architect admin social auto publish and calendar setup` *(dropped — superseded by Spec 0077)*
 
 ## Slice 83: Sync data integrity, immutable inquiry snapshots & pricing safety
 
@@ -1655,6 +1665,193 @@ spec [0076](docs/specs/0076-group-tickets-search-and-results-redesign/index.md) 
   - [x] Milestone 4 (`Slice 4` Orchestrator Wiring & Verification): Wire hybrid search and decluttered layout in `group-tickets-explorer.tsx` and `loading.tsx`, update unit and Playwright Axe E2E tests (`j27-group-tickets-explorer.spec.ts`), and pass all local gates (`AC-1` through `AC-10`)
 - [ ] Verify it: `/check verify group tickets search and results redesign`
 - [ ] Test it: `/test group tickets search and results redesign`
+
+## Slice 98: V2 Slice 0 — Social Scheduler Decommission (`D-07`)
+
+### 102. Slice 98 · Spec 0077 · V2 Slice 0 — Social Scheduler Decommission & Governance Ratification (`D-07`) · done · Beta
+
+Remove the in-app Core 5 Social Scheduler subsystem (`social_integrations`, `scheduled_posts`, `scheduled_post_targets`, 7 enums via Drizzle migration `0018`, `lib/social/*`, `/api/oauth/social/*`, `/admin/campaigns`, `trigger/publish-social-post.task.ts`, and Settings Social OAuth tab) while preserving public SEO social links (`BRAND_SOCIAL_URLS`, JSON-LD `sameAs`), UTM attribution, Trigger.dev maintenance schedules, `sharp`, and external `content/` Composio MCP parity.
+**Done when:** all dead social scheduler files, tables, enums, routes, and workers are removed, migration `0018` chains cleanly on `.env.audit`, dead-code regression tests pass, and `typecheck`, `lint`, `npm test`, `npm run build`, and `npm run cdd:check` are green.
+spec [0077](docs/specs/0077-v2-slice-0-social-scheduler-decommission.md) · code in `db/schema/`, `drizzle/0018_*`, `app/`, `components/`, `lib/`, `trigger/`, `tests/`
+
+- [x] Design it (spec): `/architect v2 slice 0 social scheduler decommission` ([0077](docs/specs/0077-v2-slice-0-social-scheduler-decommission.md))
+- [x] Build it: `/develop v2 slice 0 social scheduler decommission`
+  - [x] Milestone 1: Drop social Drizzle schema + generate chained migration `0018` (`AC-1`)
+  - [x] Milestone 2: Delete `lib/social`, OAuth routes, social actions & `publish-social-post` worker + clean backend/Trigger refs (`AC-3`)
+  - [x] Milestone 3: Delete `/admin/campaigns` & `/admin/social` UI + clean Admin navigation, Settings, Config Health & `/privacy` (`AC-2`)
+  - [x] Milestone 4: Clean & extend test suites + verify `typecheck`, `lint`, `npm test`, `build`, `cdd:check` (`AC-4`)
+- [x] Verify it: `/check verify v2 slice 0 social scheduler decommission` (`0018` applied live on `.env.audit` in-place & fresh `0000`–`0020`, standalone `next build` & `cdd:check` `9/9`)
+- [x] Test it: `/test v2 slice 0 social scheduler decommission` (`db-migrations-and-seed` `3/3`, `dead-code-and-bloat-purge` `2/2`, `server-actions-authz` `4/4`)
+
+## Slice 99: V2 Slice 1 — Additive Drizzle Schema Foundation & Backfill
+
+### 103. Slice 99 · Spec 0078 · V2 Slice 1 — Additive Drizzle Schema Foundation, Migration `0019` & Zero-Data-Loss Backfill · done · Beta
+
+Create all 17 additive normalized V2 PostgreSQL 16 / Drizzle tables (`vendor_rate_limit_state`, `hotel_rate_cards`, `visa_rate_cards`, `transport_rate_cards`, `vehicle_aliases`, `umrah_flight_groups`, `umrah_package_options`, `umrah_package_stay_legs`, `customers`, `customer_quotes`, `customer_quote_options`, `live_gds_quotes`, `generated_documents`, `booking_fulfillment_lines`, `supplier_payments`, `supplier_payment_allocations`, `flight_schedule_alerts`), expand `vendor_adapter` (14 values), `cabin_class` (4 values), and `inventory_closed_reason`, add all `RT-01`–`RT-19` and `SAER-WIN-01`–`07` columns, SQL `CHECK` constraints, and partial B-tree indexes via chained Drizzle migration `0019`, and build the idempotent `.env.audit`-guarded zero-data-loss backfill script (`db/backfill-v2.ts`) while keeping legacy V1 tables intact until Slice 9 cutover.
+**Done when:** all 17 V2 tables and additive columns compile cleanly with zero circular imports or `any`, migration `0019` chains cleanly from `0018` (`cdd:check` `9/9`), `db/backfill-v2.ts` and `tests/unit/v2-schema-and-backfill.test.ts` pass, and `typecheck`, `lint`, and unit tests are green.
+spec [0078](docs/specs/0078-v2-slice-1-additive-schema-and-backfill.md) · code in `db/schema/`, `db/backfill-v2.ts`, `drizzle/0019_*`, `tests/`
+
+- [x] Design it (spec): `/architect v2 slice 1 additive drizzle schema and backfill` ([0078](docs/specs/0078-v2-slice-1-additive-schema-and-backfill.md))
+- [x] Build it: `/develop v2 slice 1 additive drizzle schema and backfill`
+  - [x] Milestone 1: Shared/expanded V2 enums & JSONB Zod parsers (`shared-enums.ts`, `jsonb-parsers.ts`) (`AC-1`)
+  - [x] Milestone 2: 17 additive V2 tables, relations, SQL `CHECK`s & partial indexes across `rates.ts`, `packages-v2.ts`, `crm-quotes.ts`, `fulfillment.ts`, `suppliers.ts`, `packages.ts`, `applications.ts`, `cms.ts` (`AC-1`, `AC-2`)
+  - [x] Milestone 3: Chained Drizzle migration `0019` (`sql` + `meta/0019_snapshot.json` + `_journal.json`) (`AC-1`, `AC-2`, `AC-4`)
+  - [x] Milestone 4: Idempotent guarded `db/backfill-v2.ts`, `v2-schema-and-backfill.test.ts`, and static/CDD verification (`AC-2`, `AC-3`, `AC-4`)
+- [x] Verify it: `/check verify v2 slice 1 additive drizzle schema and backfill` (`0019` + `0020` applied live on `.env.audit` `53` tables / `21` migrations, `2× db:seed` & `2× db/backfill-v2.ts` zero-diff idempotent)
+- [x] Test it: `/test v2 slice 1 additive drizzle schema and backfill` (`db-migrations-and-seed` `3/3`, `v2-schema-and-backfill` `6/6`, `j28-v2-platform-visual-and-a11y` `3/3`)
+
+## Slice 100: V2 Slice 2 — Centralized V2 Business Engine & `D-10` Rate Resolver
+
+### 104. Slice 100 · Spec 0079 · V2 Slice 2 — Centralized `web/lib/v2-engine/` Core & 2-Stage `D-10` Multi-Vendor Rate Resolver · done · Beta
+
+Build the centralized V2 domain engine (`web/lib/v2-engine/{types,vendor-policy,d17-rate-guard,normalizer-quarantine,pricing-commission,dedup-failover,delta-ingestor,index}.ts`) and the 9-Law Two-Stage multi-vendor rate resolver (`web/lib/rates/{resolver,index}.ts`) enforcing `D-10`, `D-14`, `D-16`–`D-20`, `P-01`–`P-39`, `RT-01`–`RT-18`, `SAER-WIN-01`–`06`, and `SG-V2-01`–`06` with exhaustive Vitest coverage under `web/tests/unit/v2-engine/`.
+**Done when:** all V2 engine modules and the `D-10` multi-room peak-aware rate resolver compile cleanly with zero `any`, every vendor/red-team/SAER invariant passes Vitest, and `typecheck`, `lint`, and `cdd:check` exit `0`.
+spec [0079](docs/specs/0079-v2-slice-2-centralized-engine-and-rate-resolver.md) · code in `lib/v2-engine/`, `lib/rates/`, `tests/unit/v2-engine/`
+
+- [x] Design it (spec): `/architect v2 slice 2 centralized engine and rate resolver` ([0079](docs/specs/0079-v2-slice-2-centralized-engine-and-rate-resolver.md))
+- [x] Build it: `/develop v2 slice 2 centralized engine and rate resolver`
+  - [x] Milestone 1: V2 DTO contracts, 13-portal policy map & `D-17` anti-ban transactional rate guard (`types.ts`, `vendor-policy.ts`, `d17-rate-guard.ts`) (`AC-1`)
+  - [x] Milestone 2: `P-01`–`P-39` normalizer & quarantine engine with `D-20` zero-assumption per-package inclusions (`normalizer-quarantine.ts`) (`AC-2`)
+  - [x] Milestone 3: Single-source commission/retail pricing, `E-111` v2 dedup/failover & `RT-05`/`SAER-WIN-01` delta ingestor (`pricing-commission.ts`, `dedup-failover.ts`, `delta-ingestor.ts`) (`AC-3`, `AC-4`)
+  - [x] Milestone 4: 2-stage multi-room `D-10` rate resolver, smart auto-room-splitter & exhaustive Vitest suite (`lib/rates/resolver.ts`, `tests/unit/v2-engine/**`) (`AC-5`, `AC-6`)
+- [x] Verify it: `/check verify v2 slice 2 centralized engine and rate resolver`
+- [x] Test it: `/test v2 slice 2 centralized engine and rate resolver` (`tests/unit/v2-engine/` — `5` files, `53` tests)
+
+## Slice 101: V2 Slice 3 — Upgrade Existing 8 Vendor MCP Daemons to Zero-Chrome Pure-HTTP
+
+### 105. Slice 101 · Spec 0080 · V2 Slice 3 — Upgrade Existing `8` Vendor MCP Daemons (`:8788–:8795`) to Thin Zero-Chrome Pure-HTTP · done · Beta
+
+Convert `upsky-mcp` (`:8788`) and `tfctours-mcp` (`:8790`) off Chrome CDP to 100% Pure-HTTP, strip legacy Playwright/Chrome from `saer-mcp` (`:8789`) & map all `5/7` solved portal hashes, disable SkyPass HTML Tenant-C default (`D-18`), fix Jinnah `/groups` 100-group omission (`P-21`) while locking packages-only (`D-14`), enrich `travelnetwork-mcp`'s `travelsnetwork.pk` Live GDS adapter, and standardize `D-17` hourly caps, `8–15s` pacing, optional `VENDOR_PROXY_<SLUG>` egress support, and `/health` + `/rpc` parity across all `8` repos while preserving every local AI agent MCP tool.
+**Done when:** zero `playwright-core` dependencies or Chrome launchers remain across all `8` repos, every daemon passes `typecheck`, `lint`, `vitest run`, and `npm run build` (`dist/index.js`), and `web/` `npm run cdd:check` passes `9 / 9`.
+spec [0080](docs/specs/0080-v2-slice-3-upgrade-existing-8-mcps-pure-http.md) · code in `C:\dev\{upsky,tfctours,saer,kpttravels,skypass,jinnah-travels,rahimia,travelnetwork}-mcp`
+
+- [x] Design it (spec): `/architect v2 slice 3 upgrade existing 8 mcps pure http` ([0080](docs/specs/0080-v2-slice-3-upgrade-existing-8-mcps-pure-http.md))
+- [x] Build it: `/develop v2 slice 3 upgrade existing 8 mcps pure http`
+  - [x] Milestone 1: Convert `upsky-mcp` (`:8788`) & `tfctours-mcp` (`:8790`) off Playwright/CDP to 100% Pure-HTTP (`AC-1`, `AC-2`, `AC-3`)
+  - [x] Milestone 2: Strip Chrome & map `5/7` hashes in `saer-mcp` (`:8789`) + `D-17`/proxy polish in `kpttravels-mcp` (`:8793`) (`AC-1`, `AC-2`, `AC-3`)
+  - [x] Milestone 3: Scope-lock & harden `skypass-mcp` (`:8794`), `jinnah-travels-mcp` (`:8791`), `rahimia-mcp` (`:8792`) & `travelnetwork-mcp` (`:8795` + Live GDS) (`AC-2`, `AC-3`)
+  - [x] Milestone 4: Verify `build`, `typecheck`, `lint`, `vitest` across all `8` repos + `web/` `cdd:check` (`AC-4`)
+- [x] Verify it: `/check verify v2 slice 3 upgrade existing 8 mcps pure http`
+- [x] Test it: `/test v2 slice 3 upgrade existing 8 mcps pure http` (`8` repos · `80` files · `379` tests passing)
+
+## Slice 102: V2 Slice 4 — 4 New Thin Pure-HTTP MCP Daemons (`:8796–:8799`) & Droplet `systemd` Parity
+
+### 106. Slice 102 · Spec 0081 · V2 Slice 4 — Build `4` New Thin Pure-HTTP MCP Daemons (`:8796–:8799`), Zero-Chrome Droplet `systemd` & `12/12` `.mcp.json` Parity · done · Beta
+
+Build `alhaider-mcp` (`:8796`, Official API w/ AES-256-GCM 1-yr token persistence `P-29` + RAM BOLA strip `P-24` + `P-31` airline rules), `alsaboor-mcp` (`:8797`, Dual-PHP `43` SV blocks + Primary #2 Sabre GDS/NDC + 31d calendar + Live Fare Rules), `mct-mcp` (`:8798`, Sole Tenant-C `4.21 MB` JSON Umrah w/ `D-20` `ziarat === true` + Direct `MUX` `gms_id === null` `P-25`), and `amaarshoaib-mcp` (`:8799`, `27` SV blocks w/ Child/`32k` Infant + `500 SAR` Visa / `85 SAR` Bus, banning `/airline-groups.php` & broken `/flights/*` NDC), retire Chrome CDP units in `web/ops/linux-sync-vm/`, and lock `12/12` vendor MCP parity across all 4 multi-harness configs and `verify-cdd.mjs`.
+**Done when:** all 4 new MCP repos compile (`dist/index.js`), pass `typecheck`, `lint`, and offline `vitest run`, `web/ops/linux-sync-vm/` has zero CDP units & all 12 Pure-HTTP services passing `spec-0073-linux-sync-vm.test.ts`, and `web/` `npm run cdd:check` passes `9 / 9` with `12/12` vendor MCP parity.
+spec [0081](docs/specs/0081-v2-slice-4-build-4-new-pure-http-mcps-and-systemd.md) · code in `C:\dev\{alhaider,alsaboor,mct,amaarshoaib}-mcp`, `web/ops/linux-sync-vm/`, `.mcp.json`
+
+- [x] Design it (spec): `/architect v2 slice 4 build 4 new pure http mcps and systemd` ([0081](docs/specs/0081-v2-slice-4-build-4-new-pure-http-mcps-and-systemd.md))
+- [x] Build it: `/develop v2 slice 4 build 4 new pure http mcps and systemd`
+  - [x] Milestone 1: Build `C:\dev\alhaider-mcp` (`:8796`) & `C:\dev\mct-mcp` (`:8798`) Pure-HTTP Upheld Laravel daemons (`AC-1`, `AC-3`)
+  - [x] Milestone 2: Build `C:\dev\alsaboor-mcp` (`:8797`, Sabre GDS+NDC) & `C:\dev\amaarshoaib-mcp` (`:8799`) Pure-HTTP Journey Online daemons (`AC-2`, `AC-4`)
+  - [x] Milestone 3: Update `web/ops/linux-sync-vm/` (0 CDP, 12 Pure-HTTP `systemd` services + `.env.example` + tests) (`AC-5`)
+  - [x] Milestone 4: Lock `12/12` multi-harness `.mcp.json` & `verify-cdd.mjs` Gate 3 parity + verify all builds/tests (`AC-5`)
+- [x] Verify it: `/check verify v2 slice 4 build 4 new pure http mcps and systemd`
+- [x] Test it: `/test v2 slice 4 build 4 new pure http mcps and systemd` (`4` new repos · `67` tests + `spec-0073` `7/7` + `cdd:check` `9/9`)
+
+## Slice 103: V2 Slice 5 — Admin Live GDS/NDC Triad (`D-03`) & 1-Click Live Verify (`SAER-WIN-02`)
+
+### 107. Slice 103 · Spec 0082 · V2 Slice 5 — Admin Live GDS/NDC Triad (`D-03`) & 1-Click Live Seat/Price Verify (`SAER-WIN-02`) · done · Beta
+
+Build the Admin-only Live GDS/NDC Triad orchestrator (`web/lib/gds/*`) fanning out in parallel across `TravelsNetwork.pk` (`:8795`), `Al-Saboor` (`:8797`, plus lazy live `fareRules` & 31-day `calendarFares`), `TFC IATI` (`:8790`), and optional opt-in `KPT` (`:8793`) with a `90s` bounded LRU cache, `18s` per-engine timeout, `D-17` priority yield locks, `-3%` SV/PK commission math, cross-engine itinerary dedup/savings, 1-click `SAER-WIN-02` single-supplier live seat/price drift verification (`web/lib/v2-engine/live-verify.ts`), strict server-side `T-061` staff redaction, `live_gds_quotes` persistence (`web/app/actions/live-gds.ts`), and the reusable `Operate`-mode `/admin/desk/live-gds` workbench with `UX-RT-01` Client-Safe Mode and `UX-RT-02` `30m` stale-quote badges.
+**Done when:** all `web/lib/gds/*`, `live-verify.ts`, Server Actions, and `Operate`-mode UI compile cleanly with zero `any`, offline Vitest suites prove caching, partial-failure resilience, `D-17` priority locks, drift detection, and `T-061` zero-leak redaction, and `next typegen`, `typecheck`, `lint`, `ui:lint`, and `cdd:check` pass.
+spec [0082](docs/specs/0082-v2-slice-5-live-gds-triad-and-live-verify.md) · code in `lib/gds/`, `lib/v2-engine/live-verify.ts`, `lib/validations/live-gds.ts`, `app/actions/live-gds.ts`, `components/admin/gds/`, `app/admin/(dashboard)/desk/live-gds/`
+
+- [x] Design it (spec): `/architect v2 slice 5 live gds triad and live verify` ([0082](docs/specs/0082-v2-slice-5-live-gds-triad-and-live-verify.md))
+- [x] Build it: `/develop v2 slice 5 live gds triad and live verify`
+  - [x] Milestone 1: Loopback MCP client, `90s` LRU cache, `D-17` priority orchestrator, 4-engine translation & cross-engine dedup (`lib/gds/*`) (`AC-1`, `AC-2`, `AC-3`)
+  - [x] Milestone 2: Single-supplier `SAER-WIN-02` 1-click live seat/price drift verification (`lib/v2-engine/live-verify.ts`) (`AC-3`, `AC-4`)
+  - [x] Milestone 3: Zod validations, `requireAdmin()` Server Actions, `live_gds_quotes` + `audit_logs` persistence & `T-061` staff redaction (`lib/validations/live-gds.ts`, `app/actions/live-gds.ts`) (`AC-4`)
+  - [x] Milestone 4: Reusable `Operate`-mode `/admin/desk/live-gds` UI, Live Fare Rules drawer, Live Verify drift modal, sidebar link & full Vitest + static verification (`AC-5`)
+- [x] Verify it: `/check verify v2 slice 5 live gds triad and live verify`
+- [x] Test it: `/test v2 slice 5 live gds triad and live verify` (`tests/unit/gds/` — `3` files, `24` tests + `ui:lint` `0 FAIL/0 REFLEX`)
+
+## Slice 104: V2 Slice 6 — 5-Workspace Admin OS Part A (Command Radar, Customers CRM, Multi-Option Quotes & Multi-Vendor Fulfillment/Payables)
+
+### 108. Slice 104 · Spec 0083 · V2 Slice 6 — 5-Workspace Admin OS Part A (Command Radar, Customers CRM, Multi-Option Quote Builder & Multi-Vendor Fulfillment/Payables) · done · Beta
+
+Build Part A of the V2 5-Workspace Admin OS: live Command Radar on `/admin` (`SAER-WIN-01` schedule alerts with `wa.me` notify, `RT-04` expiring holds, `RT-14`/`RT-15` overdue balances & `180d` passport flags, `D-09` discount queue), unified Customers CRM (`/admin/desk/customers`) with atomic multi-SIM `mergeCustomersAction` (`RT-09`), Multi-Option Family Quote Builder (`/admin/desk/quotes`) with `D-10` Hotels-Only/Custom resolver, `room_mix_json` auto-splitter (`SAER-WIN-03`), `RT-16` early-arrival check, embedded Slice 5 `LiveGdsDesk` & `LiveVerifyDriftModal`, and `D-09` margin approval gate, plus Multi-Vendor Booking Fulfillment, per-traveller e-Visa/e-Ticket & `180d` passport tracking on `/admin/applications/[id]`, `super_admin` Lump-Sum Supplier Payables (`/admin/desk/payables`, `RT-03`, `SAER-WIN-07` unique TRN guard), and global `UX-RT-01` Client-Safe Mode.
+**Done when:** all V2 domain helpers, Zod schemas, Server Actions, Command Radar query, `Operate`-mode pages/components, and offline Vitest suites compile cleanly with zero `any`, enforce server-side `T-061` staff redaction, and pass `next typegen`, `typecheck`, `eslint`, `ui:lint`, `admin-operate-alignment.test.ts`, and `cdd:check`.
+spec [0083](docs/specs/0083-v2-slice-6-admin-os-part-a-crm-quotes-fulfillment.md) · code in `lib/domain/v2-admin-ops.ts`, `lib/validations/v2-admin-ops.ts`, `lib/queries/command-radar.ts`, `app/actions/{customers,customer-quotes,fulfillment-payables}.ts`, `components/admin/{shell,dashboard,desk,applications}/`, `app/admin/(dashboard)/`
+
+- [x] Design it (spec): `/architect v2 slice 6 admin os part a crm quotes fulfillment` ([0083](docs/specs/0083-v2-slice-6-admin-os-part-a-crm-quotes-fulfillment.md))
+- [x] Build it: `/develop v2 slice 6 admin os part a crm quotes fulfillment`
+  - [x] Milestone 1: Pure V2 admin ops domain helpers, Zod validations & Command Radar query (`AC-1`–`AC-4`)
+  - [x] Milestone 2: Customers CRM, Multi-Option Quote Builder & Multi-Vendor Fulfillment/Payables Server Actions + offline Vitest suites (`AC-1`–`AC-4`)
+  - [x] Milestone 3: Global Client-Safe Mode (`UX-RT-01`), Command Radar, Customers CRM, Quote Builder, Payables & Application Fulfillment/Travellers `Operate`-mode UI (`AC-5`)
+  - [x] Milestone 4: Full `typegen`, `typecheck`, `eslint`, `ui:lint`, Vitest & `cdd:check` verification (`AC-1`–`AC-5`)
+- [x] Verify it: `/check verify v2 slice 6 admin os part a crm quotes fulfillment`
+- [x] Test it: `/test v2 slice 6 admin os part a crm quotes fulfillment` (`tests/unit/v2-admin-ops/` — `2` files, `21` tests + `admin-operate-alignment` `10/10`)
+
+## Slice 105: V2 Slice 7 — 5-Workspace Admin OS Part B (Grouped Inventory, `D-10` Rate Cards, 3-Template Poster/PDF Studio & 12-Daemon Sync Control Plane)
+
+### 109. Slice 105 · Spec 0084 · V2 Slice 7 — 5-Workspace Admin OS Part B (Grouped Inventory, `D-10` Rate Cards, Native 3-Template Poster/PDF Studio & 12-Daemon Sync Control Plane) · done · Beta
+
+Build Part B of the V2 5-Workspace Admin OS: Flight-Group grouped Umrah Inventory (`/admin/inventory`, `UX-RT-04` lazy expand, `SAER-WIN-06` Flash Deal toggle, batch selection -> Poster Studio) + unified `D-10` Rate Cards (Hotels/Visas/Transport w/ `RT-01`, `RT-18` VAT/Muni, peak overrides & quarantine inspector), zero-Chrome Native 3-Template Branded Poster & Quotation PDF Studio (`/admin/inventory/studio` powered by `sharp` + `qrcode` adapting `umrah-single-package-poster`, `umrah-package-posters`, and `umrah-quotation-pdf` w/ KPT room columns, `D-20` inclusion fidelity, `POST REF` QR, 1-click Copy PNG, `D-09` floor block & `generated_documents` tracking), and the `super_admin`-only 12-Daemon Pure-HTTP Sync Control Plane (`/admin/sync`, `D-17` rolling hour meters, leases, cooldowns, drop ratios, wallet credits, quarantine review & global pause/resume).
+**Done when:** all Studio renderers/routes, Inventory & `D-10` Rate Card queries/actions, 12-Daemon Sync control actions, `Operate`-mode UI pages, and offline Vitest suites pass `next typegen`, `typecheck`, `eslint`, `ui:lint`, `admin-operate-alignment.test.ts`, and `cdd:check`.
+spec [0084](docs/specs/0084-v2-slice-7-admin-os-part-b-inventory-studio-sync.md) · code in `lib/studio/`, `lib/queries/v2-inventory-sync.ts`, `app/actions/{studio-documents,v2-inventory,v2-sync-control}.ts`, `app/api/admin/studio/render/`, `components/admin/{inventory,studio,sync}/`, `app/admin/(dashboard)/{inventory,sync}/`
+
+- [x] Design it (spec): `/architect v2 slice 7 admin os part b inventory studio sync` ([0084](docs/specs/0084-v2-slice-7-admin-os-part-b-inventory-studio-sync.md))
+- [x] Build it: `/develop v2 slice 7 admin os part b inventory studio sync`
+  - [x] Milestone 1: Zero-Chrome `sharp` + `qrcode` 3-Template Branded Poster/PDF engine, Server Actions, `/api/admin/studio/render` & Vitest suite (`AC-1`, `AC-2`)
+  - [x] Milestone 2: Grouped Inventory, `D-10` Rate Cards & 12-Daemon Sync Control Plane queries, validations, actions & Vitest suite (`AC-3`, `AC-4`)
+  - [x] Milestone 3: `Operate`-mode UI for `/admin/inventory`, `/admin/inventory/studio`, `/admin/sync`, sidebar/topbar & Quote Builder deep link (`AC-5`)
+  - [x] Milestone 4: Full `typegen`, `typecheck`, `eslint`, `ui:lint`, Vitest & `cdd:check` verification (`AC-1`–`AC-5`)
+- [x] Verify it: `/check verify v2 slice 7 admin os part b inventory studio sync`
+- [x] Test it: `/test v2 slice 7 admin os part b inventory studio sync` (`tests/unit/v2-studio/` `8/8` + `tests/unit/v2-inventory-sync/` `12/12` + `admin-operate-alignment` `10/10`)
+
+## Slice 106: V2 Slice 8 — Public Storefront Alignment (Land-Only Hub, Family Compare, `/quote/[token]` & `RT-08`)
+
+### 110. Slice 106 · Spec 0085 · V2 Slice 8 — Public Storefront Alignment (Land-Only Hub, Umrah-Native Family Compare, `/quote/[token]` Portal & `RT-08` Expired Recovery) · done · Beta
+
+Build the V2 public storefront upgrades (`D-08`, `D-16`, `D-20`, `RT-08`, `RT-13`, `RT-17`, `SAER-WIN-03`): evergreen indexable `/umrah-packages/land-only` hub (plus `sitemap.ts` + JSON-LD), Umrah-native 2–3 finalist Family Compare tray & `/compare` workbench (`buildSmartFamilyRoomMix`, exact total family PKR + `+PKR` delta, `D-20` Ziyarat diff, 1-tap Family & Agency WhatsApp share), token-gated `/quote/[token]` multi-option family quote portal with `RT-17` `validUntil` expiry blocking and rate-limited selection/revision actions, and `RT-08` expired V2 departure recovery (`noindex, follow` + live replacements instead of `404`), with zero wholesale SAR/net serialization (`CONST-SEO-03`).
+**Done when:** all `lib/public/*`, `public-quote-portal.ts`, public pages/components, and offline Vitest suites compile cleanly with zero `any` or wholesale leakage and pass `next typegen`, `typecheck`, `eslint`, `ui:lint`, `public-storefront-alignment.test.ts`, and `cdd:check`.
+spec [0085](docs/specs/0085-v2-slice-8-public-storefront-compare-land-only-quote-portal.md) · code in `lib/public/`, `app/actions/public-quote-portal.ts`, `components/public/{compare,quote,umrah}/`, `app/(public)/{umrah-packages/land-only,compare,quote/[token]}/`
+
+- [x] Design it (spec): `/architect v2 slice 8 public storefront compare land only quote portal` ([0085](docs/specs/0085-v2-slice-8-public-storefront-compare-land-only-quote-portal.md))
+- [x] Build it: `/develop v2 slice 8 public storefront compare land only quote portal`
+  - [x] Milestone 1: Pure Family Compare engine (`lib/public/family-compare.ts`), wholesale-free public queries (`lib/public/v2-storefront-queries.ts`), quote portal actions & Vitest suite (`AC-1`–`AC-4`)
+  - [x] Milestone 2: Sticky Family Compare tray, `/compare` workbench & `UmrahPackageCard` compare toggle (`AC-1`, `AC-5`)
+  - [x] Milestone 3: Evergreen `/umrah-packages/land-only` hub + `sitemap.ts`, `/quote/[token]` portal & `RT-08` expired departure recovery (`AC-2`–`AC-5`)
+  - [x] Milestone 4: Full `typegen`, `typecheck`, `eslint`, `ui:lint`, Vitest & `cdd:check` verification (`AC-1`–`AC-5`)
+- [x] Verify it: `/check verify v2 slice 8 public storefront compare land only quote portal`
+- [x] Test it: `/test v2 slice 8 public storefront compare land only quote portal` (`tests/unit/v2-public/` `30/30` + `public-storefront-alignment` `11/11` + `sloplint` `0/0/0`)
+
+## Slice 107: V2 Slice 9A — Live V2 Sync Bridge, 12-Vendor Runner, Migration `0020` & Full V2 Seed
+
+### 111. Slice 107 · Spec 0086 · V2 Slice 9A — Live V2 Dual-Write Sync Bridge, 12-Vendor Drip Runner, V2 Booking FKs (Migration `0020`) & Full V2 Seed · done · Beta
+
+Provision additive V2 inventory FKs (`applications.{flight_group_id,package_option_id}`, `vendor_sync_items.{published_flight_group_id,published_option_id}`) via chained Drizzle Migration `0020`, expand `VENDOR_REGISTRY` and `web/lib/vendor-sync-runner/` from 8 to all 12 Zero-Chrome Pure-HTTP MCPs (`:8788–:8799`), wire a transactional V2 dual-write sync bridge (`mirrorVendorSyncPayloadToV2Tx`) into `POST /api/admin/vendor-sync` populating `umrah_flight_groups`, `umrah_package_options`, `umrah_package_stay_legs`, `hotel/visa/transport_rate_cards`, and `flight_schedule_alerts` (`SAER-WIN-01`), and add idempotent `2×`-safe `web/db/seed-v2.ts` seeding all 12 suppliers and every V2 Admin/Storefront workspace.
+**Done when:** Migration `0020` chains cleanly (`cdd:check` `21/21`), all 12 MCPs are wired in `vendor-registry` & `vendor-sync-runner`, `mirrorVendorSyncPayloadToV2Tx` & `seed-v2.ts` pass offline Vitest suites, and `typecheck`, `eslint`, and `cdd:check` pass.
+spec [0086](docs/specs/0086-v2-slice-9a-live-sync-bridge-12-vendor-runner-and-v2-seed.md) · code in `db/schema/`, `drizzle/0020_*`, `db/seed-v2.ts`, `lib/domain/vendor-registry.ts`, `lib/vendor-sync-runner/`, `lib/v2-engine/v2-sync-bridge.ts`, `app/api/admin/vendor-sync/route.ts`
+
+- [x] Design it (spec): `/architect v2 slice 9a live sync bridge 12 vendor runner and v2 seed` ([0086](docs/specs/0086-v2-slice-9a-live-sync-bridge-12-vendor-runner-and-v2-seed.md))
+- [x] Build it: `/develop v2 slice 9a live sync bridge 12 vendor runner and v2 seed`
+  - [x] Milestone 1: Additive V2 FKs (`applications` + `vendor_sync_items`), chained Migration `0020`, and idempotent `db/seed-v2.ts` (`AC-1`, `AC-4`)
+  - [x] Milestone 2: Expand `VENDOR_REGISTRY` & `vendor-sync-runner` to all 12 Pure-HTTP MCPs (`:8788–:8799`) (`AC-2`)
+  - [x] Milestone 3: Transactional V2 dual-write sync bridge (`v2-sync-bridge.ts`) wired into `POST /api/admin/vendor-sync` (`AC-3`)
+  - [x] Milestone 4: Offline Vitest suites, `typecheck`, `eslint`, and `cdd:check` verification (`AC-5`)
+- [x] Verify it: `/check verify v2 slice 9a live sync bridge 12 vendor runner and v2 seed`
+- [x] Test it: `/test v2 slice 9a live sync bridge 12 vendor runner and v2 seed` (`v2-sync-bridge` `8/8`, `v2-schema-and-backfill` `6/6`, `vendor-drip-sync-runner` `8/8`, `spec-0073` `7/7`, `cdd:check` `9/9`)
+
+## Slice 108: V2 Slice 9C — Final V1 → V2 Schema Cutover & Exact `48`-Table V2 Target Schema
+
+### 112. Slice 108 · Spec 0087 · V2 Slice 9C — Final V1 → V2 Schema Cutover, Migration `0021` & Exact `48`-Table V2 Target Schema · done · Beta
+
+Migrate every remaining runtime reader, writer, booking transaction, SEO matrix/sitemap query, Admin Dashboard widget, vendor sync ingestor, Trigger.dev expiry cron, and CI SQL check off the 5 legacy V1 tables (`group_packages`, `group_departures`, `vendor_catalog_rates`, `visa_rates`, `transport_rates`), 4 legacy V1 FKs, and 11 flat legacy `hotels` tariff columns onto the normalized V2 tables (`umrah_flight_groups`, `umrah_package_options`, `umrah_package_stay_legs`, `hotel/visa/transport_rate_cards`), then generate chained Drizzle Migration `0021` dropping the legacy V1 schema to land cleanly on the exact `48`-table V2 target schema.
+**Done when:** zero runtime files reference dropped V1 tables/columns, fresh (`0000`–`0021`) and in-place (`0020`→`0021`) migrations yield exact `48` tables / `22` migrations on `.env.audit`, `2× db:seed` + `2× db/backfill-v2.ts` pass idempotently, and `typecheck`, `eslint`, full `npm test`, standalone `next build`, Playwright + Axe QA, and `cdd:check` (`9/9`) all pass.
+spec [0087](docs/specs/0087-v2-slice-9c-final-v1-cutover-and-48-table-schema.md) · code in `db/schema/`, `drizzle/0021_*`, `db/{seed,seed-v2,backfill-v2}.ts`, `lib/`, `app/`, `components/`, `trigger/`, `tests/`
+
+- [x] Design it (spec): `/architect v2 slice 9c final v1 cutover and 48 table schema` ([0087](docs/specs/0087-v2-slice-9c-final-v1-cutover-and-48-table-schema.md))
+- [x] Build it: `/develop v2 slice 9c final v1 cutover and 48 table schema`
+  - [x] Milestone 1: Wave 1 — `D-10` Rate Card Cutover (`visa_rates`, `transport_rates`, `vendor_catalog_rates` & 11 flat `hotels` tariffs → `*_rate_cards`) (`AC-1`)
+  - [x] Milestone 2: Wave 2 — V2 Umrah Matrix, Storefront, Bookings, Vendor Sync, Cron & Retired Studio Redirects (`AC-2`, `AC-3`)
+  - [x] Milestone 3: Wave 3 — Drop 5 legacy V1 tables, 2 enums, 4 FKs & 11 `hotels` cols + chained Migration `0021` (`48` tables) + `seed.ts` / `backfill-v2.ts` (`AC-4`)
+  - [x] Milestone 4: Test suite alignment & live `.env.audit` PG, `next build`, Playwright + Axe & `cdd:check` verification (`AC-4`, `AC-5`)
+- [x] Verify it: `/check verify v2 slice 9c final v1 cutover and 48 table schema` (in-place + fresh PG 16 exact `48` tables / `22` migrations, `2× db:seed`, `2× db/backfill-v2.ts`, standalone `next build` `157/157` pages, `j28` Playwright + Axe `3/3` PASS)
+- [x] Test it: `/test v2 slice 9c final v1 cutover and 48 table schema` (Node/W3 `224/224`, W6 `32/32`, Integration `11/11`, Gate B `5/5`, Unit suites, `j28` E2E `3/3`, `tsc` `0`, `eslint` `0`, `cdd:check` `9/9`)
 
 ## Deferred
 

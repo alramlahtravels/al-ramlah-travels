@@ -1,5 +1,5 @@
 import { cache } from "react"
-import { and, asc, desc, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
 import { createPublicCachedLoader } from "@/lib/cache/safe-unstable-cache"
@@ -228,23 +228,28 @@ async function fetchCanonicalIndexablePackagesRaw(): Promise<
 > {
   const pkgRows = await db
     .select({
-      id: schema.groupPackages.id,
-      slug: schema.groupPackages.slug,
-      updatedAt: schema.groupPackages.updatedAt,
+      id: schema.umrahPackageOptions.id,
+      slug: schema.umrahPackageOptions.slug,
+      updatedAt: schema.umrahPackageOptions.updatedAt,
+      fgUpdatedAt: schema.umrahFlightGroups.updatedAt,
     })
-    .from(schema.groupPackages)
+    .from(schema.umrahPackageOptions)
+    .innerJoin(
+      schema.umrahFlightGroups,
+      eq(schema.umrahPackageOptions.flightGroupId, schema.umrahFlightGroups.id)
+    )
     .where(
       and(
-        eq(schema.groupPackages.isActive, true),
-        or(
-          isNull(schema.groupPackages.supplierId),
-          eq(schema.groupPackages.isCuratedInStudio, true)
-        )
+        eq(schema.umrahPackageOptions.isPublished, true),
+        isNull(schema.umrahPackageOptions.archivedAt),
+        isNull(schema.umrahFlightGroups.archivedAt),
+        eq(schema.umrahPackageOptions.seoIndexable, true)
       )
     )
     .orderBy(
-      desc(schema.groupPackages.isFeatured),
-      asc(schema.groupPackages.sortOrder)
+      desc(schema.umrahPackageOptions.isFeatured),
+      asc(schema.umrahPackageOptions.leadPricePkr),
+      asc(schema.umrahPackageOptions.slug)
     )
 
   const curatedNonEphemeral = pkgRows.filter(
@@ -256,46 +261,19 @@ async function fetchCanonicalIndexablePackagesRaw(): Promise<
     return []
   }
 
-  const latestByPkgId = new Map<string, number>()
-  for (const row of curatedNonEphemeral) {
-    latestByPkgId.set(row.id, toSafeDate(row.updatedAt).getTime())
-  }
-
-  try {
-    const depRows = await db
-      .select({
-        packageId: schema.groupDepartures.packageId,
-        updatedAt: schema.groupDepartures.updatedAt,
-      })
-      .from(schema.groupDepartures)
-      .where(
-        inArray(
-          schema.groupDepartures.packageId,
-          curatedNonEphemeral.map((r) => r.id)
-        )
-      )
-    for (const dep of depRows) {
-      const ts = toSafeDate(dep.updatedAt).getTime()
-      const prev = latestByPkgId.get(dep.packageId) ?? 0
-      if (ts > prev) {
-        latestByPkgId.set(dep.packageId, ts)
-      }
+  return curatedNonEphemeral.map((row) => {
+    const optTs = toSafeDate(row.updatedAt).getTime()
+    const fgTs = toSafeDate(row.fgUpdatedAt).getTime()
+    return {
+      slug: row.slug.trim(),
+      lastModified: new Date(Math.max(optTs, fgTs)).toISOString(),
     }
-  } catch {
-    // Graceful fallback to package updatedAt when departures are unavailable
-  }
-
-  return curatedNonEphemeral.map((row) => ({
-    slug: row.slug.trim(),
-    lastModified: new Date(
-      latestByPkgId.get(row.id) || toSafeDate(row.updatedAt).getTime()
-    ).toISOString(),
-  }))
+  })
 }
 
 const loadCanonicalIndexablePackagesCached = createPublicCachedLoader(
   fetchCanonicalIndexablePackagesRaw,
-  ["public-canonical-indexable-packages-v2"],
+  ["public-canonical-indexable-packages-v3"],
   {
     revalidate: 1800,
     tags: [PUBLIC_CACHE_TAGS.packages],
@@ -304,7 +282,7 @@ const loadCanonicalIndexablePackagesCached = createPublicCachedLoader(
 
 /**
  * Returns curated & manual non-ephemeral Umrah package slugs safe for `sitemap.xml` (`E-053`).
- * Filters strictly to `isActive = true AND (supplierId IS NULL OR isCuratedInStudio = true)`
+ * Filters strictly to `isPublished = true AND archivedAt IS NULL AND seoIndexable = true`
  * and excludes all ephemeral date/flexible/scheduled hash slugs.
  */
 export const selectCanonicalIndexablePackages = cache(
@@ -373,21 +351,53 @@ export const resolveInactiveUmrahPackageRedirectBySlug = cache(
     try {
       const [pkgRow] = await db
         .select({
-          id: schema.groupPackages.id,
-          slug: schema.groupPackages.slug,
-          durationDays: schema.groupPackages.durationDays,
-          supplierId: schema.groupPackages.supplierId,
-          isActive: schema.groupPackages.isActive,
+          id: schema.umrahPackageOptions.id,
+          slug: schema.umrahPackageOptions.slug,
+          supplierId: schema.umrahPackageOptions.supplierId,
+          isPublished: schema.umrahPackageOptions.isPublished,
+          archivedAt: schema.umrahPackageOptions.archivedAt,
+          expiredRedirectSlug: schema.umrahPackageOptions.expiredRedirectSlug,
+          flightGroupId: schema.umrahPackageOptions.flightGroupId,
+          packageMode: schema.umrahFlightGroups.packageMode,
+          durationDays: schema.umrahFlightGroups.durationDays,
+          totalMakkahNights: schema.umrahPackageOptions.totalMakkahNights,
+          totalMadinahNights: schema.umrahPackageOptions.totalMadinahNights,
+          airportCode: schema.departureCities.airportCode,
+          canonicalFlightKey: schema.umrahFlightGroups.canonicalFlightKey,
+          status: schema.umrahFlightGroups.status,
+          departureDate: schema.umrahFlightGroups.departureDate,
+          totalSeats: schema.umrahFlightGroups.totalSeats,
+          bookedSeats: schema.umrahFlightGroups.bookedSeats,
+          localUnconfirmedHolds: schema.umrahFlightGroups.localUnconfirmedHolds,
+          fgArchivedAt: schema.umrahFlightGroups.archivedAt,
         })
-        .from(schema.groupPackages)
-        .where(eq(schema.groupPackages.slug, cleanSlug))
+        .from(schema.umrahPackageOptions)
+        .innerJoin(
+          schema.umrahFlightGroups,
+          eq(
+            schema.umrahPackageOptions.flightGroupId,
+            schema.umrahFlightGroups.id
+          )
+        )
+        .leftJoin(
+          schema.departureCities,
+          eq(
+            schema.umrahFlightGroups.departureCityId,
+            schema.departureCities.id
+          )
+        )
+        .where(eq(schema.umrahPackageOptions.slug, cleanSlug))
         .limit(1)
 
       if (!pkgRow) {
         return await resolveFallbackRedirect()
       }
 
-      const isActivePackage = pkgRow.isActive === true
+      const isActivePackage =
+        pkgRow.isPublished === true &&
+        pkgRow.archivedAt === null &&
+        pkgRow.fgArchivedAt === null &&
+        pkgRow.status !== "closed"
 
       if (!isActivePackage) {
         const retiredTarget = RETIRED_LEGACY_PACKAGE_REDIRECTS[cleanSlug]
@@ -396,85 +406,69 @@ export const resolveInactiveUmrahPackageRedirectBySlug = cache(
         }
       }
 
-      const depRows = await db
-        .select({
-          airportCode: schema.departureCities.airportCode,
-          canonicalFlightKey: schema.groupDepartures.canonicalFlightKey,
-          status: schema.groupDepartures.status,
-          departureDate: schema.groupDepartures.departureDate,
-          totalSeats: schema.groupDepartures.totalSeats,
-          bookedSeats: schema.groupDepartures.bookedSeats,
-        })
-        .from(schema.groupDepartures)
-        .leftJoin(
-          schema.departureCities,
-          eq(schema.groupDepartures.departureCityId, schema.departureCities.id)
-        )
-        .where(eq(schema.groupDepartures.packageId, pkgRow.id))
-        .orderBy(asc(schema.groupDepartures.departureDate))
-
       const todayPktIso = getTodayPktIsoDate()
+      const remaining = Math.max(
+        0,
+        Number(pkgRow.totalSeats ?? 0) -
+          Number(pkgRow.bookedSeats ?? 0) -
+          Number(pkgRow.localUnconfirmedHolds ?? 0)
+      )
 
       if (isActivePackage) {
-        if (depRows.length === 0) {
+        if (pkgRow.packageMode === "land_only") {
           return null
         }
-        const hasOpenUpcomingDeparture = depRows.some((dep) => {
-          const remaining =
-            Number(dep.totalSeats ?? 0) - Number(dep.bookedSeats ?? 0)
-          return (
-            (dep.status === "open" || dep.status === "filling_fast") &&
-            typeof dep.departureDate === "string" &&
-            dep.departureDate >= todayPktIso &&
-            remaining > 0
-          )
-        })
+        const hasOpenUpcomingDeparture =
+          (pkgRow.status === "open" || pkgRow.status === "filling_fast") &&
+          typeof pkgRow.departureDate === "string" &&
+          pkgRow.departureDate >= todayPktIso &&
+          remaining > 0
         if (hasOpenUpcomingDeparture) {
           return null
         }
       }
 
       // 1. Temporary 307 failover to an active open sibling sharing the same canonicalFlightKey
-      const canonicalFlightKeys = Array.from(
-        new Set(
-          depRows
-            .map((dep) =>
-              typeof dep.canonicalFlightKey === "string"
-                ? dep.canonicalFlightKey.trim()
-                : ""
-            )
-            .filter((key) => key.length > 0)
-        )
-      )
+      const rawCanonicalKey =
+        typeof pkgRow.canonicalFlightKey === "string"
+          ? pkgRow.canonicalFlightKey.trim()
+          : ""
+      const canonicalFlightKeys = rawCanonicalKey ? [rawCanonicalKey] : []
 
       if (canonicalFlightKeys.length > 0) {
         const siblingRows = await db
           .select({
-            packageId: schema.groupPackages.id,
-            slug: schema.groupPackages.slug,
+            packageId: schema.umrahPackageOptions.id,
+            slug: schema.umrahPackageOptions.slug,
           })
-          .from(schema.groupDepartures)
+          .from(schema.umrahPackageOptions)
           .innerJoin(
-            schema.groupPackages,
-            eq(schema.groupDepartures.packageId, schema.groupPackages.id)
+            schema.umrahFlightGroups,
+            eq(
+              schema.umrahPackageOptions.flightGroupId,
+              schema.umrahFlightGroups.id
+            )
           )
           .where(
             and(
-              eq(schema.groupPackages.isActive, true),
-              ne(schema.groupPackages.id, pkgRow.id),
+              eq(schema.umrahPackageOptions.isPublished, true),
+              isNull(schema.umrahPackageOptions.archivedAt),
+              isNull(schema.umrahFlightGroups.archivedAt),
+              ne(schema.umrahPackageOptions.id, pkgRow.id),
               inArray(
-                schema.groupDepartures.canonicalFlightKey,
+                schema.umrahFlightGroups.canonicalFlightKey,
                 canonicalFlightKeys
               ),
-              inArray(schema.groupDepartures.status, ["open", "filling_fast"]),
-              gte(schema.groupDepartures.departureDate, todayPktIso),
-              sql`${schema.groupDepartures.totalSeats} - ${schema.groupDepartures.bookedSeats} > 0`
+              inArray(schema.umrahFlightGroups.status, ["open", "filling_fast"]),
+              gte(schema.umrahFlightGroups.departureDate, todayPktIso),
+              sql`(${schema.umrahFlightGroups.totalSeats} - ${schema.umrahFlightGroups.bookedSeats} - ${schema.umrahFlightGroups.localUnconfirmedHolds}) > 0`
             )
           )
           .orderBy(
-            sql`CASE WHEN ${schema.groupPackages.visibilityMode} = 'live' THEN 0 ELSE 1 END`,
-            asc(schema.groupPackages.sortOrder),
-            desc(schema.groupPackages.updatedAt)
+            sql`CASE WHEN ${schema.umrahFlightGroups.visibilityMode} = 'live' AND ${schema.umrahPackageOptions.visibilityMode} = 'live' THEN 0 ELSE 1 END`,
+            desc(schema.umrahPackageOptions.isLeadOption),
+            asc(schema.umrahPackageOptions.leadPricePkr),
+            desc(schema.umrahPackageOptions.updatedAt)
           )
           .limit(1)
 
@@ -493,48 +487,46 @@ export const resolveInactiveUmrahPackageRedirectBySlug = cache(
         }
 
         // Broaden to departure-date stem candidates to fold unambiguous ":ANY:" return-flight keys
-        const targetDepartureDates = Array.from(
-          new Set(
-            depRows
-              .map((dep) =>
-                typeof dep.departureDate === "string"
-                  ? dep.departureDate.trim()
-                  : ""
-              )
-              .filter((d) => d.length > 0)
-          )
-        )
-        if (targetDepartureDates.length > 0) {
+        const targetDepartureDate =
+          typeof pkgRow.departureDate === "string"
+            ? pkgRow.departureDate.trim()
+            : ""
+        if (targetDepartureDate.length > 0) {
           const candidateRows = await db
             .select({
-              packageId: schema.groupPackages.id,
-              slug: schema.groupPackages.slug,
-              canonicalFlightKey: schema.groupDepartures.canonicalFlightKey,
-              status: schema.groupDepartures.status,
-              departureDate: schema.groupDepartures.departureDate,
-              totalSeats: schema.groupDepartures.totalSeats,
-              bookedSeats: schema.groupDepartures.bookedSeats,
+              packageId: schema.umrahPackageOptions.id,
+              slug: schema.umrahPackageOptions.slug,
+              canonicalFlightKey: schema.umrahFlightGroups.canonicalFlightKey,
+              status: schema.umrahFlightGroups.status,
+              departureDate: schema.umrahFlightGroups.departureDate,
+              totalSeats: schema.umrahFlightGroups.totalSeats,
+              bookedSeats: schema.umrahFlightGroups.bookedSeats,
+              localUnconfirmedHolds:
+                schema.umrahFlightGroups.localUnconfirmedHolds,
             })
-            .from(schema.groupDepartures)
+            .from(schema.umrahPackageOptions)
             .innerJoin(
-              schema.groupPackages,
-              eq(schema.groupDepartures.packageId, schema.groupPackages.id)
+              schema.umrahFlightGroups,
+              eq(
+                schema.umrahPackageOptions.flightGroupId,
+                schema.umrahFlightGroups.id
+              )
             )
             .where(
               and(
-                eq(schema.groupPackages.isActive, true),
-                ne(schema.groupPackages.id, pkgRow.id),
-                inArray(
-                  schema.groupDepartures.departureDate,
-                  targetDepartureDates
-                ),
-                ne(schema.groupDepartures.status, "closed")
+                eq(schema.umrahPackageOptions.isPublished, true),
+                isNull(schema.umrahPackageOptions.archivedAt),
+                isNull(schema.umrahFlightGroups.archivedAt),
+                ne(schema.umrahPackageOptions.id, pkgRow.id),
+                eq(schema.umrahFlightGroups.departureDate, targetDepartureDate),
+                ne(schema.umrahFlightGroups.status, "closed")
               )
             )
             .orderBy(
-              sql`CASE WHEN ${schema.groupPackages.visibilityMode} = 'live' THEN 0 ELSE 1 END`,
-              asc(schema.groupPackages.sortOrder),
-              desc(schema.groupPackages.updatedAt)
+              sql`CASE WHEN ${schema.umrahFlightGroups.visibilityMode} = 'live' AND ${schema.umrahPackageOptions.visibilityMode} = 'live' THEN 0 ELSE 1 END`,
+              desc(schema.umrahPackageOptions.isLeadOption),
+              asc(schema.umrahPackageOptions.leadPricePkr),
+              desc(schema.umrahPackageOptions.updatedAt)
             )
 
           if (Array.isArray(candidateRows) && candidateRows.length > 0) {
@@ -554,13 +546,17 @@ export const resolveInactiveUmrahPackageRedirectBySlug = cache(
               if (!rowKey) return false
               const rowClusterKey = clusterMap.get(rowKey) ?? rowKey
               if (!targetClusterKeys.has(rowClusterKey)) return false
-              const remaining =
-                Number(row.totalSeats ?? 0) - Number(row.bookedSeats ?? 0)
+              const sibRemaining = Math.max(
+                0,
+                Number(row.totalSeats ?? 0) -
+                  Number(row.bookedSeats ?? 0) -
+                  Number(row.localUnconfirmedHolds ?? 0)
+              )
               return (
                 (row.status === "open" || row.status === "filling_fast") &&
                 typeof row.departureDate === "string" &&
                 row.departureDate >= todayPktIso &&
-                remaining > 0 &&
+                sibRemaining > 0 &&
                 typeof row.slug === "string" &&
                 row.slug.trim().length > 0 &&
                 row.packageId !== pkgRow.id &&
@@ -584,15 +580,30 @@ export const resolveInactiveUmrahPackageRedirectBySlug = cache(
       }
 
       // 2. Permanent 308 evergreen spoke redirect for deactivated vendor, ephemeral, or curated/manual packages (PUB-15)
-      const primaryAirportCode = depRows[0]?.airportCode ?? null
+      const explicitExpiredSlug = pkgRow.expiredRedirectSlug?.trim()
+      if (explicitExpiredSlug) {
+        return {
+          targetPath: explicitExpiredSlug.startsWith("/")
+            ? explicitExpiredSlug
+            : `/umrah-packages/${explicitExpiredSlug}`,
+          statusCode: 308,
+        }
+      }
+
       const primaryGatewayCitySlug = inferGatewayCitySlugFromPackage(
-        primaryAirportCode,
+        pkgRow.airportCode ?? null,
         pkgRow.slug
       )
+      const effectiveDurationDays =
+        pkgRow.durationDays && pkgRow.durationDays > 0
+          ? pkgRow.durationDays
+          : pkgRow.totalMakkahNights + pkgRow.totalMadinahNights > 0
+            ? pkgRow.totalMakkahNights + pkgRow.totalMadinahNights + 1
+            : null
 
       const targetPath = await resolveEvergreenSpokeWithMatrixCheck(
         primaryGatewayCitySlug,
-        pkgRow.durationDays
+        effectiveDurationDays
       )
       return { targetPath, statusCode: 308 }
     } catch {

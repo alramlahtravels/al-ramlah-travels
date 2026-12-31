@@ -232,7 +232,7 @@ function extractLeadingIsoCalendarDate(
 /**
  * Resolves the authoritative KSA return anchor date (`YYYY-MM-DD`) in priority order:
  * 1. `applications.ksaDepartureDate`
- * 2. Linked `group_departures.returnDate`
+ * 2. Linked `umrah_flight_groups.returnDate`
  * 3. `ksaArrivalDate + max(0, (totalKsaDays ?? 1) - 1)` UTC days
  */
 export function resolveAnchorReturnDateIso(input: {

@@ -19,12 +19,9 @@ import {
 import {
   extractRetentionR2Key,
   piiAndMediaRetentionPurgeSchedule,
-  proactiveSocialTokenRefreshSchedule,
   runPiiAndMediaRetentionPurge,
-  runProactiveSocialTokenRefresh,
   runSlaOverdueQuoteMonitor,
   slaOverdueQuoteMonitorSchedule,
-  syncRecentSocialAnalyticsSchedule,
 } from "../../../trigger/schedules.task"
 
 assertAuditSafeEnvironment()
@@ -63,15 +60,7 @@ describe("F-JOBS T-074 (OD-06, OD-07 & OD-12): Cron Cadences, Direct SLA Escalat
     await closeDatabasePool()
   })
 
-  it("aligns schedules.task.ts & sweeper cron cadences with OD-07 + Neon scale-to-zero and delegates token refresh to lib/social/token-refresh.ts", async () => {
-    assert.equal(
-      proactiveSocialTokenRefreshSchedule.id,
-      "proactive-social-token-refresh"
-    )
-    assert.equal(
-      syncRecentSocialAnalyticsSchedule.id,
-      "sync-recent-social-analytics"
-    )
+  it("aligns schedules.task.ts cron cadences with OD-07 + Neon scale-to-zero", async () => {
     assert.equal(slaOverdueQuoteMonitorSchedule.id, "sla-overdue-quote-monitor")
     assert.equal(
       piiAndMediaRetentionPurgeSchedule.id,
@@ -82,36 +71,22 @@ describe("F-JOBS T-074 (OD-06, OD-07 & OD-12): Cron Cadences, Direct SLA Escalat
       path.join(process.cwd(), "trigger", "schedules.task.ts"),
       "utf8"
     )
-    const socialSweeperSource = await readFile(
-      path.join(process.cwd(), "trigger", "publish-social-post.task.ts"),
-      "utf8"
+
+    assert.equal(
+      /\*\/5 \* \* \* \*/.test(schedulesSource),
+      false,
+      "*/5 * * * * 24/7 polling cron prevents Neon scale-to-zero and violates OD-07"
     )
-
-    for (const src of [schedulesSource, socialSweeperSource]) {
-      assert.equal(
-        /\*\/5 \* \* \* \*/.test(src),
-        false,
-        "*/5 * * * * 24/7 polling cron prevents Neon scale-to-zero and violates OD-07"
-      )
-      assert.equal(
-        /\*\/30 \* \* \* \*/.test(src),
-        false,
-        "*/30 * * * * 24/7 polling cron prevents Neon overnight scale-to-zero"
-      )
-      assert.match(
-        src,
-        /environments:\s*\["PRODUCTION"\]/,
-        "Scheduled tasks must be restricted to PRODUCTION environment"
-      )
-    }
-
-    assert.match(schedulesSource, /refreshExpiringSocialTokens/)
-    const refreshSummary = await runProactiveSocialTokenRefresh({
-      withinHours: 1,
-    })
-    assert.equal(typeof refreshSummary.checked, "number")
-    assert.equal(typeof refreshSummary.refreshed, "number")
-    assert.ok(Array.isArray(refreshSummary.details))
+    assert.equal(
+      /\*\/30 \* \* \* \*/.test(schedulesSource),
+      false,
+      "*/30 * * * * 24/7 polling cron prevents Neon overnight scale-to-zero"
+    )
+    assert.match(
+      schedulesSource,
+      /environments:\s*\["PRODUCTION"\]/,
+      "Scheduled tasks must be restricted to PRODUCTION environment"
+    )
   })
 
   it("escalates overdue web leads (with agreedTotalPkr = 0 and quoteSentAt = null) via slaEscalatedAt with ZERO mutation to specialRequests", async () => {

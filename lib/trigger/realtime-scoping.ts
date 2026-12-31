@@ -1,7 +1,6 @@
 import { eq } from "drizzle-orm"
 import { z } from "zod"
 import { db } from "@/db"
-import { scheduledPosts } from "@/db/schema/social-scheduler"
 import { suppliers } from "@/db/schema/suppliers"
 import type { Session } from "@/lib/auth"
 
@@ -12,21 +11,16 @@ const STRICT_LOWERCASE_TAG_REGEX = /^[a-z0-9:_-]{3,120}$/
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-export const ALLOWED_REALTIME_TAG_PREFIXES = [
-  "social-post:",
-  "vendor-sync:",
-] as const
+export const ALLOWED_REALTIME_TAG_PREFIXES = ["vendor-sync:"] as const
 
 export const SUPER_ADMIN_ONLY_TAG_PREFIXES = ["vendor-sync:"] as const
 
 /**
  * Only UI-observable durable tasks may have Realtime tokens minted or run outputs read (`A02-012`).
- * Internal maintenance crons (`proactive-social-token-refresh`, `pii-and-media-retention-purge`, etc.)
+ * Internal maintenance crons (`pii-and-media-retention-purge`, `sla-overdue-quote-monitor`, etc.)
  * are blocked from client subscription.
  */
-export const ALLOWED_OBSERVABLE_TASK_IDS = new Set<string>([
-  "publish-social-post",
-])
+export const ALLOWED_OBSERVABLE_TASK_IDS = new Set<string>()
 
 export const realtimeRunIdSchema = z
   .string()
@@ -53,7 +47,7 @@ export const listActiveRunsInputSchema = z.union([
 
 /**
  * Validates that a Realtime tag matches `^[a-z0-9:_-]{3,120}$` AND begins with an
- * allowlisted entity prefix (`social-post:` or `vendor-sync:`) (`T-090`).
+ * allowlisted entity prefix (`vendor-sync:`) (`T-090`).
  */
 export function isValidRealtimeTagFormat(rawTag: string): boolean {
   const tag = rawTag.trim()
@@ -118,24 +112,6 @@ export async function verifyRealtimeTagAuthorization(
   }
 
   switch (matchedPrefix) {
-    case "social-post:": {
-      if (!isUuid(entityRef)) {
-        return { ok: false, error: "Invalid scheduled post UUID in tag" }
-      }
-      const [postRow] = await db
-        .select({ id: scheduledPosts.id })
-        .from(scheduledPosts)
-        .where(eq(scheduledPosts.id, entityRef))
-        .limit(1)
-      if (!postRow) {
-        return {
-          ok: false,
-          error: "Forbidden: Referenced scheduled post does not exist",
-        }
-      }
-      return { ok: true, normalizedTag: tag, prefix: matchedPrefix, entityRef }
-    }
-
     case "vendor-sync:": {
       if (entityRef === "all") {
         return {

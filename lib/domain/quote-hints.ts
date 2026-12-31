@@ -1,21 +1,13 @@
 import { calculateVisaTierAndCost } from "./visa-calc"
 import { addDays, getPktTodayIso, parseIsoCalendarDateUtc } from "./date-chaining"
+import type { HotelTariffHint, RateCardBenchmark } from "./v2-rate-helpers"
+
+export type { HotelTariffHint, RateCardBenchmark }
 
 export interface RateHintBreakdown {
   totalSar: number
   totalPkr: number
   breakdownLabel: string
-}
-
-export interface VendorCatalogRateBenchmark {
-  rateKind: "hotel_nightly" | "umrah_visa" | "transport_route"
-  hotelId?: string | null
-  city?: string | null
-  title: string
-  routeOrVehicle?: string | null
-  primaryNetPkr: number
-  secondaryNetPkr?: number | null
-  supplierName?: string | null
 }
 
 export interface WholesaleBenchmarkHint {
@@ -82,16 +74,8 @@ export interface RateHintCatalogInput {
     id: string
     name: string
     city: "makkah" | "madinah"
-    sharingPriceSar?: number
-    roomPriceSar?: number
-    quadPriceSar?: number
-    triplePriceSar?: number
-    doublePriceSar?: number
-    breakfastPriceSarPerPax?: number
-    lunchPriceSarPerPax?: number
-    dinnerPriceSarPerPax?: number
-    fullBoardPriceSarPerPax?: number
   }>
+  hotelTariffHints?: Readonly<Record<string, HotelTariffHint>>
   vehicles?: Array<{
     id: string
     name: string
@@ -107,13 +91,13 @@ export interface RateHintCatalogInput {
     isSharedBusEligible?: boolean
     terminalParkingFeeSar?: number
   }>
-  transportRates?: Array<{
+  transportRateCards?: Array<{
     sectorId: string
     vehicleId: string
     rateSar: number
     ratePkrOverride?: number | null
   }>
-  visaRates?: Array<{
+  visaRateCards?: Array<{
     tier: "short_term" | "long_term"
     priceSar?: number
     withoutMasarPriceSar?: number
@@ -125,7 +109,7 @@ export interface RateHintCatalogInput {
     pricePkr: number
   }>
   /** Strictly optional, populated for `super_admin` callers only (`T-061`, `Spec 0067 ADM-11`). */
-  vendorCatalogRates?: ReadonlyArray<VendorCatalogRateBenchmark>
+  rateCardBenchmarks?: ReadonlyArray<RateCardBenchmark>
 }
 
 /**
@@ -196,8 +180,12 @@ export function calculateApplicationRateHints(
     const totalDays = Math.max(1, days ?? 14)
     const withMasar = Boolean(application.includeHotels)
 
-    const shortTermRow = catalog.visaRates?.find((v) => v.tier === "short_term")
-    const longTermRow = catalog.visaRates?.find((v) => v.tier === "long_term")
+    const shortTermRow = catalog.visaRateCards?.find(
+      (v) => v.tier === "short_term"
+    )
+    const longTermRow = catalog.visaRateCards?.find(
+      (v) => v.tier === "long_term"
+    )
     const shortTermRatePkr = shortTermRow?.pricePkr ?? 42500
     const longTermRatePkr = longTermRow?.pricePkr ?? 68000
 
@@ -265,12 +253,23 @@ export function calculateApplicationRateHints(
 
     for (const stay of cityStays) {
       const hotel = catalog.hotels?.find((h) => h.id === stay.hotelId)
+      const tariff = hotel ? catalog.hotelTariffHints?.[hotel.id] : undefined
       const nights = Math.max(1, Math.round(stay.nights))
 
-      const bfRate = hotel?.breakfastPriceSarPerPax ?? 25
-      const lnRate = hotel?.lunchPriceSarPerPax ?? 35
-      const dnRate = hotel?.dinnerPriceSarPerPax ?? 35
-      const fbRate = hotel?.fullBoardPriceSarPerPax ?? 85
+      const bfRate =
+        tariff && tariff.breakfastPriceSarPerPax > 0
+          ? tariff.breakfastPriceSarPerPax
+          : 25
+      const hbRate =
+        tariff && tariff.halfBoardPriceSarPerPax > 0
+          ? tariff.halfBoardPriceSarPerPax
+          : bfRate + 35
+      const lnRate = 35
+      const dnRate = Math.max(0, hbRate - bfRate) || 35
+      const fbRate =
+        tariff && tariff.fullBoardPriceSarPerPax > 0
+          ? tariff.fullBoardPriceSarPerPax
+          : 85
 
       let mealSarPerPaxPerNight = 0
       let mealLabel = ""
@@ -294,7 +293,7 @@ export function calculateApplicationRateHints(
           mealSarPerPaxPerNight = bfRate
           mealLabel = ` + Breakfast (${mealSarPerPaxPerNight * beds * nights} SAR)`
         } else if (stay.mealPlan === "half_board") {
-          mealSarPerPaxPerNight = bfRate + dnRate
+          mealSarPerPaxPerNight = hbRate
           mealLabel = ` + Half Board (${mealSarPerPaxPerNight * beds * nights} SAR)`
         } else if (stay.mealPlan === "full_board") {
           mealSarPerPaxPerNight = fbRate
@@ -305,27 +304,27 @@ export function calculateApplicationRateHints(
 
       if (stay.roomCategory === "shared") {
         const fallbackSharing =
-          hotel?.sharingPriceSar && hotel.sharingPriceSar > 0
-            ? hotel.sharingPriceSar
-            : hotel?.quadPriceSar && hotel.quadPriceSar > 0
-              ? Math.round(hotel.quadPriceSar / 4)
+          tariff?.sharingPriceSar && tariff.sharingPriceSar > 0
+            ? tariff.sharingPriceSar
+            : tariff?.quadPriceSar && tariff.quadPriceSar > 0
+              ? Math.round(tariff.quadPriceSar / 4)
               : 40
 
         let sharingPrice: number
         if (stay.sharedRoomType === "double") {
           sharingPrice =
-            hotel?.doublePriceSar && hotel.doublePriceSar > 0
-              ? Math.round(hotel.doublePriceSar / 2)
+            tariff?.doublePriceSar && tariff.doublePriceSar > 0
+              ? Math.round(tariff.doublePriceSar / 2)
               : fallbackSharing
         } else if (stay.sharedRoomType === "triple") {
           sharingPrice =
-            hotel?.triplePriceSar && hotel.triplePriceSar > 0
-              ? Math.round(hotel.triplePriceSar / 3)
+            tariff?.triplePriceSar && tariff.triplePriceSar > 0
+              ? Math.round(tariff.triplePriceSar / 3)
               : fallbackSharing
         } else if (stay.sharedRoomType === "quad") {
           sharingPrice =
-            hotel?.quadPriceSar && hotel.quadPriceSar > 0
-              ? Math.round(hotel.quadPriceSar / 4)
+            tariff?.quadPriceSar && tariff.quadPriceSar > 0
+              ? Math.round(tariff.quadPriceSar / 4)
               : fallbackSharing
         } else {
           sharingPrice = fallbackSharing
@@ -341,9 +340,24 @@ export function calculateApplicationRateHints(
           triple: 0,
           quad: 0,
         }
-        const doubleRate = hotel?.doublePriceSar ?? 200
-        const tripleRate = hotel?.triplePriceSar ?? 250
-        const quadRate = hotel?.quadPriceSar ?? 300
+        const doubleRate =
+          tariff?.doublePriceSar && tariff.doublePriceSar > 0
+            ? tariff.doublePriceSar
+            : tariff?.roomPriceSar && tariff.roomPriceSar > 0
+              ? tariff.roomPriceSar
+              : 200
+        const tripleRate =
+          tariff?.triplePriceSar && tariff.triplePriceSar > 0
+            ? tariff.triplePriceSar
+            : tariff?.roomPriceSar && tariff.roomPriceSar > 0
+              ? tariff.roomPriceSar
+              : 250
+        const quadRate =
+          tariff?.quadPriceSar && tariff.quadPriceSar > 0
+            ? tariff.quadPriceSar
+            : tariff?.roomPriceSar && tariff.roomPriceSar > 0
+              ? tariff.roomPriceSar
+              : 300
 
         const doubleTotal = (alloc.double || 0) * doubleRate * nights
         const tripleTotal = (alloc.triple || 0) * tripleRate * nights
@@ -401,7 +415,7 @@ export function calculateApplicationRateHints(
           (s) => s.id === seg.sectorId || s.code === seg.sectorId
         )
         const vehicle = catalog.vehicles?.find((v) => v.id === seg.vehicleId)
-        const matrixEntry = catalog.transportRates?.find(
+        const matrixEntry = catalog.transportRateCards?.find(
           (r) =>
             (r.sectorId === seg.sectorId ||
               (sector && r.sectorId === sector.id)) &&
@@ -522,7 +536,7 @@ export function calculateApplicationRateHints(
   // 6. WHOLESALE BENCHMARKS (SUPER ADMIN ONLY)
   // ==========================================
   let wholesaleBenchmarks: WholesaleBenchmarkHint[] | undefined
-  if (catalog.vendorCatalogRates && catalog.vendorCatalogRates.length > 0) {
+  if (catalog.rateCardBenchmarks && catalog.rateCardBenchmarks.length > 0) {
     const selectedHotelIds = new Set(
       (application.hotelStays ?? []).map((s) => s.hotelId).filter(Boolean)
     )
@@ -548,9 +562,7 @@ export function calculateApplicationRateHints(
       transport_route: 2,
     }
 
-    const toHint = (
-      rate: VendorCatalogRateBenchmark
-    ): WholesaleBenchmarkHint => ({
+    const toHint = (rate: RateCardBenchmark): WholesaleBenchmarkHint => ({
       rateKind: rate.rateKind,
       title: rate.title,
       routeOrVehicle: rate.routeOrVehicle ?? null,
@@ -564,7 +576,7 @@ export function calculateApplicationRateHints(
       city: rate.city ?? null,
     })
 
-    for (const rate of catalog.vendorCatalogRates) {
+    for (const rate of catalog.rateCardBenchmarks) {
       if (!Number.isFinite(rate.primaryNetPkr) || rate.primaryNetPkr < 0) {
         continue
       }

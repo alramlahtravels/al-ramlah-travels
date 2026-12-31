@@ -4,16 +4,18 @@ import * as React from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useQuery } from "@tanstack/react-query"
 import {
+  Activity,
   ArrowRight,
   Boxes,
   Building2,
   Check,
   Copy,
+  Image as ImageIcon,
   Inbox,
+  Layers,
   LayoutDashboard,
   Plane,
   Settings,
-  Share2,
   Sparkles,
   UserPlus,
   X,
@@ -128,22 +130,29 @@ const QUICK_HUB_ROUTES: ReadonlyArray<{
     icon: LayoutDashboard,
   },
   {
-    label: "Packages & Vendor Sync",
-    href: "/admin/studio",
+    label: "Inventory & D-10 Rates",
+    href: "/admin/inventory",
     shortcut: "G S",
-    icon: Sparkles,
+    icon: Layers,
+  },
+  {
+    label: "Poster & PDF Studio",
+    href: "/admin/inventory/studio",
+    shortcut: "G P",
+    icon: ImageIcon,
+  },
+  {
+    label: "Sync Control Plane",
+    href: "/admin/sync",
+    shortcut: "G Y",
+    icon: Activity,
+    superAdminOnly: true,
   },
   {
     label: "Bookings & Quote Desk",
     href: "/admin/desk",
     shortcut: "G B",
     icon: Inbox,
-  },
-  {
-    label: "Social Scheduler",
-    href: "/admin/campaigns",
-    shortcut: "G C",
-    icon: Share2,
   },
   {
     label: "Catalog & Suppliers",

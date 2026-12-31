@@ -7,7 +7,6 @@ import {
   mapSyncStayLegToStayLeg,
   parseFlightSegmentsJsonb,
   parseStayLegsJsonb,
-  parseVendorCatalogRatesJsonb,
   parseVendorSyncRunWarningsJsonb,
 } from "../../db/schema/jsonb-parsers"
 import {
@@ -128,8 +127,8 @@ function buildMinimalTicket(overrides: Record<string, unknown> = {}) {
 }
 
 describe("Spec 0068 AC-6: Canonical v2/v2.1 Contract, 7-Vendor Registry, BUG-13 Defaults, CDD & Migration 0016 Safety", () => {
-  it("exposes all 7 canonical vendors in VENDOR_REGISTRY with exact governance defaults and SAER portal hashes", () => {
-    expect(VENDOR_REGISTRY).toHaveLength(8)
+  it("exposes all 12 canonical vendors in VENDOR_REGISTRY with exact governance defaults and SAER portal hashes", () => {
+    expect(VENDOR_REGISTRY).toHaveLength(12)
     expect(CANONICAL_VENDOR_KEYS).toEqual([
       "upsky",
       "travelnetwork",
@@ -137,6 +136,10 @@ describe("Spec 0068 AC-6: Canonical v2/v2.1 Contract, 7-Vendor Registry, BUG-13 
       "skypass",
       "kpttravels",
       "jinnah",
+      "alsaboor",
+      "mct",
+      "amaarshoaib",
+      "alhaider",
       "saer",
       "tfctours",
     ])
@@ -147,6 +150,10 @@ describe("Spec 0068 AC-6: Canonical v2/v2.1 Contract, 7-Vendor Registry, BUG-13 
       "skypass",
       "kpt",
       "jinnah",
+      "alsaboor",
+      "mct",
+      "amaarshoaib",
+      "alhaider",
       "saer",
       "tfc",
     ])
@@ -157,6 +164,10 @@ describe("Spec 0068 AC-6: Canonical v2/v2.1 Contract, 7-Vendor Registry, BUG-13 
       "skypass_mcp",
       "kpt_mcp",
       "jinnah_mcp",
+      "alsaboor_mcp",
+      "mct_mcp",
+      "amaarshoaib_mcp",
+      "alhaider_mcp",
       "saer_mcp",
       "tfc_mcp",
     ])
@@ -568,14 +579,6 @@ describe("Spec 0068 AC-6: Canonical v2/v2.1 Contract, 7-Vendor Registry, BUG-13 
       originCode: "MUX",
       destinationCode: "DXB",
     })
-
-    expect(
-      parseVendorCatalogRatesJsonb({
-        currency: "SAR",
-        roePkrPerSar: 75.5,
-        quad: 420,
-      })
-    ).toMatchObject({ currency: "SAR", roePkrPerSar: 75.5, quad: 420 })
 
     expect(
       parseVendorSyncRunWarningsJsonb(["discount_canary: expected 16000 observed 0"])

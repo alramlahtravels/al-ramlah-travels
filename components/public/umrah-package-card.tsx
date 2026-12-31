@@ -16,6 +16,7 @@ import {
   Star,
 } from "lucide-react"
 import { AirlineLogo } from "@/components/public/airline-logo"
+import { CompareToggleButton } from "@/components/public/compare/compare-toggle-button"
 import type {
   BookingModalHotelOption,
   GroupRoomOccupancyTier,
@@ -351,6 +352,13 @@ export function UmrahPackageCard<T extends UmrahPackageCardItem>({
   const detailHref = buildPackageDetailHref(pkg.slug, linkQuery)
 
   const tierPrices = resolveEffectivePackageTierPrices(pkg, primaryBatch)
+  const positiveCompareTiers = TIER_MATRIX_ORDER.map(
+    (tierKey) => tierPrices[tierKey]
+  ).filter(
+    (price) => typeof price === "number" && Number.isFinite(price) && price > 0
+  )
+  const compareLeadPricePkr =
+    positiveCompareTiers.length > 0 ? Math.min(...positiveCompareTiers) : null
   const activeFormatted = formatTierPriceOrOnRequest(
     tierPrices[activeOccupancy]
   )
@@ -967,6 +975,18 @@ export function UmrahPackageCard<T extends UmrahPackageCardItem>({
               )}
             </>
           )}
+          <CompareToggleButton
+            size="sm"
+            className="min-h-11 px-3 text-xs font-semibold"
+            item={{
+              id: pkg.id,
+              slug: pkg.slug,
+              title: pkg.title,
+              leadPricePkr: compareLeadPricePkr,
+              packageMode: pkg.packageMode ?? "with_flight",
+              durationDays: pkg.durationDays,
+            }}
+          />
         </div>
       </div>
     </article>

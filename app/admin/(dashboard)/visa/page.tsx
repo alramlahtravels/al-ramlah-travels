@@ -7,5 +7,5 @@ export const metadata: Metadata = {
 }
 
 export default function VisaRedirectPage() {
-  redirect("/admin/catalog?tab=visa")
+  redirect("/admin/inventory?tab=rates")
 }

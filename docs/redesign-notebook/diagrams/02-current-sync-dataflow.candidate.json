@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Al Ramlah Travels — Current Push-Only Sync Pipeline & Admin Dataflow",
+    "locale": "en",
+    "output": "docs/redesign-notebook/diagrams/02-current-sync-dataflow.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/alramlahtravels/al-ramlah-travels",
+      "provider": "github",
+      "revision": "387f1434c6bc4fe445f9e4df058e2de4ad17d2b8"
+    }
+  },
+  "stages": [
+    { "label": "8 Local MCPs" },
+    { "label": "Drip Runner" },
+    { "label": "Vercel Sync API" },
+    { "label": "Ingest & DB" },
+    { "label": "Consumers" }
+  ],
+  "nodes": [
+    {
+      "id": "http_mcps",
+      "type": "external",
+      "label": "6 Pure-HTTP MCPs",
+      "sublabel": "TN, RHM, SKY, KPT, JNH, SAR",
+      "stage": 0,
+      "tag": ":8789–:8795",
+      "sources": [{ "path": "lib/vendor-sync-runner/mcp-transport.ts", "line": 34, "end_line": 146 }],
+      "detail": "Six pure-HTTP MCP coordinators in C:\\dev: travelnetwork (:8795), rahimia (:8792), skypass (:8794), kpttravels (:8793, TOTP 2FA), jinnah (:8791), and saer (:8789, JWT v2.1)."
+    },
+    {
+      "id": "cdp_mcps",
+      "type": "external",
+      "label": "2 CDP MCPs",
+      "sublabel": "UpSky & TFC Chrome",
+      "stage": 0,
+      "tag": ":8788 / :8790",
+      "sources": [{ "path": "lib/vendor-sync-runner/mcp-transport.ts", "line": 34, "end_line": 38 }],
+      "detail": "Only upsky-mcp (:8788 / CDP :9334) and tfctours-mcp (:8790 / CDP :9336) still depend on Chrome CDP even though both portals are pure HTTP under the hood."
+    },
+    {
+      "id": "gds_unwired",
+      "type": "external",
+      "label": "Live GDS Code",
+      "sublabel": "TN, KPT, TFC flights",
+      "stage": 0,
+      "tag": "UNWIRED",
+      "detail": "travelnetwork-mcp (travelsnetwork-flights.ts), kpttravels-mcp (flights.ts), and tfctours-mcp (flights.ts) already contain live GDS search code, but push-only sync cannot expose it to Admin."
+    },
+    {
+      "id": "runner_orch",
+      "type": "backend",
+      "label": "Drip Orchestrator",
+      "sublabel": "5.7K LOC runner",
+      "stage": 1,
+      "tag": "concurrency=1",
+      "sources": [{ "path": "lib/vendor-sync-runner/orchestrator.ts", "line": 1, "end_line": 90 }],
+      "detail": "Single canonical runner (npm run vendor:sync) enforcing 09:00-23:00 PKT window, 3m jitter, 34m soft deadline, SHA-256 delta chunking (<=2.0MB, >=2.6s spacing), and 0-retry circuit breakers."
+    },
+    {
+      "id": "runner_state",
+      "type": "database",
+      "label": "Runner State",
+      "sublabel": "state.json + lock",
+      "stage": 1,
+      "tag": "local disk",
+      "sources": [{ "path": "lib/vendor-sync-runner/AGENTS.md", "line": 13, "end_line": 13 }],
+      "detail": "Stores mode-prefixed SHA-256 hashes (pub:/stg:), SAER/Jinnah phase-2 caches, per-vendor cooldown.json files, and heartbeat-renewed sync.lock."
+    },
+    {
+      "id": "config_api",
+      "type": "security",
+      "label": "Config Endpoint",
+      "sublabel": "/vendor-sync/config",
+      "stage": 2,
+      "tag": "Bearer auth",
+      "sources": [{ "path": "app/api/admin/vendor-sync/config/route.ts", "line": 44, "end_line": 195 }],
+      "detail": "Serves live suppliers rules, vendor_sync_settings (pause/resume/cadence), and inventory_revision over HTTPS using constant-time VENDOR_SYNC_TOKEN auth."
+    },
+    {
+      "id": "ingest_api",
+      "type": "security",
+      "label": "Ingest Endpoint",
+      "sublabel": "Zod + Quarantine",
+      "stage": 2,
+      "tag": "3.5MB / 60s",
+      "sources": [{ "path": "app/api/admin/vendor-sync/route.ts", "line": 81, "end_line": 195 }],
+      "detail": "Validates Bearer VENDOR_SYNC_TOKEN or super_admin session, enforces PG rate limits, runs envelope + per-row quarantine so 1 corrupt row never kills a batch."
+    },
+    {
+      "id": "sync_monolith",
+      "type": "backend",
+      "label": "Sync Engine",
+      "sublabel": "vendor-sync 335KB",
+      "stage": 3,
+      "tag": "monolith",
+      "sources": [{ "path": "lib/domain/vendor-registry.ts", "line": 1, "end_line": 45 }],
+      "detail": "Applies per-vendor commission normalization, markup math, 3-tier hotel_aliases matching, and E-111 backup_standby staging across packages, departures, tickets, and unused catalog rates."
+    },
+    {
+      "id": "pg_db",
+      "type": "database",
+      "label": "PostgreSQL 16",
+      "sublabel": "39 tables (Neon/PG)",
+      "stage": 3,
+      "tag": "3-way matrix",
+      "sources": [{ "path": "db/schema/suppliers.ts", "line": 164, "end_line": 316 }],
+      "detail": "Stores vendor_sync_items (compact #1..#512 JSONB), group_packages, group_departures, group_tickets, hotels, hotel_aliases, and disconnected vendor_catalog_rates."
+    },
+    {
+      "id": "matrix_engine",
+      "type": "backend",
+      "label": "Matrix Engine",
+      "sublabel": "flight-matrix 304KB",
+      "stage": 3,
+      "tag": "read dedup",
+      "detail": "Joins 4 tables at read time, unpacks compact hotel tuples, executes Direct-Beats-Reseller + Lowest-Net dedup, and scrubs vendor names into ART- codes."
+    },
+    {
+      "id": "public_site",
+      "type": "frontend",
+      "label": "Public Storefront",
+      "sublabel": "20 SEO routes",
+      "stage": 4,
+      "tag": "0 nets / ART-",
+      "detail": "Renders deduplicated Umrah packages, group tickets, and verified hotels with zero wholesale SAR/PKR leaks."
+    },
+    {
+      "id": "admin_hubs",
+      "type": "frontend",
+      "label": "Admin Hubs",
+      "sublabel": "Studio/Cat/Desk",
+      "stage": 4,
+      "tag": "fragmented",
+      "sources": [{ "path": "components/admin/hubs/studio-hub-client.tsx", "line": 79, "end_line": 108 }],
+      "detail": "Splits Packages/Tickets/Sync (/admin/studio 510KB) from Suppliers/Manual Rates/Benchmarks/CMS (/admin/catalog 620KB) and Bookings (/admin/desk 178KB dossier), with no live quote or poster studio."
+    }
+  ],
+  "flows": [
+    { "id": "f1", "from": "http_mcps", "to": "runner_orch", "label": "v2.1 JSON RPC", "variant": "emphasis" },
+    { "id": "f2", "from": "cdp_mcps", "to": "runner_orch", "label": "CDP scrape RPC", "variant": "dashed" },
+    { "id": "f3", "from": "runner_orch", "to": "runner_state", "label": "hashes & lock", "variant": "default" },
+    { "id": "f4", "from": "config_api", "to": "runner_orch", "label": "live rules", "variant": "security" },
+    { "id": "f5", "from": "runner_orch", "to": "ingest_api", "label": "delta chunks", "variant": "emphasis" },
+    { "id": "f6", "from": "ingest_api", "to": "sync_monolith", "label": "valid + quar.", "variant": "emphasis" },
+    { "id": "f7", "from": "sync_monolith", "to": "pg_db", "label": "tx upsert", "variant": "emphasis" },
+    { "id": "f8", "from": "pg_db", "to": "config_api", "label": "suppliers cfg", "variant": "default" },
+    { "id": "f9", "from": "pg_db", "to": "matrix_engine", "label": "4-table join", "variant": "emphasis" },
+    { "id": "f10", "from": "matrix_engine", "to": "public_site", "label": "ART- retail", "variant": "emphasis" },
+    { "id": "f11", "from": "matrix_engine", "to": "admin_hubs", "label": "studio / desk", "variant": "default" },
+    { "id": "f12", "from": "gds_unwired", "to": "admin_hubs", "label": "MISSING BRIDGE", "variant": "security" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Keep in V2 (Battle-Tested)",
+      "items": [
+        "concurrency=1 pacing, 0-retry cooldowns, PKT window, sync.lock heartbeats",
+        "VENDOR_REGISTRY single-source metadata + per-row quarantine + SHA-256 delta chunks",
+        "6 of 8 MCPs already pure HTTP (only upsky & tfc still use Chrome CDP)"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Fix in V2 (Root Pain Points)",
+      "items": [
+        "Monoliths: vendor-sync.ts (335KB), flight-matrix (304KB), orchestrator (5.7K LOC)",
+        "8 MCP repos duplicate pricing/formatting logic instead of thin raw fetchers",
+        "Push-only topology blocks Admin Live GDS Flight Search (requires on-demand bridge!)"
+      ]
+    }
+  ]
+}

@@ -105,6 +105,7 @@ import type {
 import {
   VENDOR_BY_ADAPTER,
   VENDOR_REGISTRY,
+  findVendorRegistryEntry,
   getSupplierCommissionScope,
   supportsSupplierCommission,
   supportsSupplierTicketCommission,
@@ -122,8 +123,8 @@ export interface VendorSyncItemRecord {
   payloadJson: Record<string, unknown>
   totalHotelOptionsCount?: number
   status: "staged" | "published" | "dismissed"
-  publishedPackageId: string | null
-  publishedDepartureId: string | null
+  publishedFlightGroupId: string | null
+  publishedOptionId: string | null
   publishedTicketId: string | null
   lastSyncedAt: Date | string
   supplier: {
@@ -1628,6 +1629,11 @@ const ADAPTER_BADGE_LABELS: Record<
   skypass_mcp: VENDOR_BY_ADAPTER.skypass_mcp.shortLabel,
   kpt_mcp: VENDOR_BY_ADAPTER.kpt_mcp.shortLabel,
   travelnetwork_mcp: VENDOR_BY_ADAPTER.travelnetwork_mcp.shortLabel,
+  travelsnetwork_gds: "TravelsNetwork GDS",
+  alhaider_mcp: "Al-Haider MCP",
+  alsaboor_mcp: "Al-Saboor MCP",
+  mct_mcp: "MCT Travels MCP",
+  amaarshoaib_mcp: "Amaar Shoaib MCP",
   manual: "Manual Feed",
 }
 
@@ -2052,7 +2058,7 @@ function SupplierMarkupCard({
   )
   const registryEntry =
     supplier.vendorAdapter !== "manual"
-      ? VENDOR_BY_ADAPTER[supplier.vendorAdapter]
+      ? (findVendorRegistryEntry(supplier.vendorAdapter) ?? undefined)
       : undefined
   const supplierTier = supplier.supplierTier ?? registryEntry?.supplierTier
   const seatFulfillmentMode =
@@ -2091,10 +2097,10 @@ function SupplierMarkupCard({
   const commissionAdapterLabel =
     supplier.vendorAdapter === "manual"
       ? supplier.name
-      : VENDOR_BY_ADAPTER[supplier.vendorAdapter].shortLabel.replace(
+      : (findVendorRegistryEntry(supplier.vendorAdapter)?.shortLabel.replace(
           /\s+MCP$/i,
           ""
-        )
+        ) ?? supplier.name)
   const isBusy = busyId === `save-${supplier.id}`
 
   function handleSubmit(e: React.FormEvent) {
@@ -2617,7 +2623,7 @@ export function VendorSyncInboxClient({
       const policy = policyById.get(sup.id)
       const registryEntry =
         sup.vendorAdapter !== "manual"
-          ? VENDOR_BY_ADAPTER[sup.vendorAdapter]
+          ? (findVendorRegistryEntry(sup.vendorAdapter) ?? undefined)
           : undefined
       return {
         ...sup,

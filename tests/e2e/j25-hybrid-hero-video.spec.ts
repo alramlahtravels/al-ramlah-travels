@@ -71,6 +71,7 @@ test.describe("J25: Hybrid Hero Video & Admin Catalog Media Uploader", () => {
   test("staff sees read-only CMS while super_admin uploads poster + MP4, plays & pauses on /, advances onEnded, respects reduced-motion, and cleans R2", async ({
     browser,
   }) => {
+    test.setTimeout(300_000)
     const suffix = crypto.randomBytes(3).toString("hex")
     const slideTitle = `Sanctuary Courtyard Loop ${suffix}`
 

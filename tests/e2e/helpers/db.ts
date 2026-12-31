@@ -3,7 +3,6 @@ import { eq, sql } from "drizzle-orm"
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres"
 import pg from "pg"
 import * as schema from "../../../db/schema"
-import { encryptVaultSecret } from "../../../lib/security/vault"
 import { assertAuditSafeEnvironment } from "../../helpers/audit-guard"
 import { applyHermeticAuditEnvToProcess } from "./env"
 
@@ -128,7 +127,6 @@ export interface E2eSeedFixturesSummary {
   soldOutDepartureId: string
   supplierId: string
   groupTicketId: string
-  instagramIntegrationId: string
 }
 
 export async function ensureE2eBaselineFixtures(): Promise<E2eSeedFixturesSummary> {
@@ -275,86 +273,6 @@ export async function ensureE2eBaselineFixtures(): Promise<E2eSeedFixturesSummar
     lheCity = createdCity!
   }
 
-  const existingOpenPkg = await db.query.groupPackages.findFirst({
-    where: eq(schema.groupPackages.slug, "e2e-december-gold-umrah"),
-  })
-
-  let openPkg = existingOpenPkg
-  if (openPkg) {
-    const [updatedPkg] = await db
-      .update(schema.groupPackages)
-      .set({
-        title: "December Signature 14-Day Gold Umrah",
-        isFeatured: true,
-        isActive: true,
-        sortOrder: 0,
-      })
-      .where(eq(schema.groupPackages.id, openPkg.id))
-      .returning()
-    openPkg = updatedPkg!
-  } else {
-    const [createdPkg] = await db
-      .insert(schema.groupPackages)
-      .values({
-        title: "December Signature 14-Day Gold Umrah",
-        slug: "e2e-december-gold-umrah",
-        tier: "gold",
-        durationDays: 14,
-        makkahNights: 7,
-        madinahNights: 7,
-        quadPricePkr: 315000,
-        triplePricePkr: 340000,
-        doublePricePkr: 385000,
-        sharingPricePkr: 290000,
-        infantPricePkr: 68000,
-        isFeatured: true,
-        isActive: true,
-        sortOrder: 0,
-      })
-      .returning()
-    openPkg = createdPkg!
-  }
-
-  const existingSecond = await db.query.groupPackages.findFirst({
-    where: eq(schema.groupPackages.slug, "e2e-secondary-silver-umrah"),
-  })
-
-  let otherPkg = existingSecond
-  if (otherPkg) {
-    const [updatedSecond] = await db
-      .update(schema.groupPackages)
-      .set({
-        title: "January Silver Haramain Group",
-        isFeatured: true,
-        isActive: true,
-        sortOrder: 1,
-      })
-      .where(eq(schema.groupPackages.id, otherPkg.id))
-      .returning()
-    otherPkg = updatedSecond!
-  } else {
-    const [createdSecond] = await db
-      .insert(schema.groupPackages)
-      .values({
-        title: "January Silver Haramain Group",
-        slug: "e2e-secondary-silver-umrah",
-        tier: "silver",
-        durationDays: 14,
-        makkahNights: 7,
-        madinahNights: 7,
-        quadPricePkr: 275000,
-        triplePricePkr: 295000,
-        doublePricePkr: 330000,
-        sharingPricePkr: 255000,
-        infantPricePkr: 65000,
-        isFeatured: true,
-        isActive: true,
-        sortOrder: 1,
-      })
-      .returning()
-    otherPkg = createdSecond!
-  }
-
   // Upcoming relative departure dates (PKT UTC+5) so E2E fixtures never expire in CI
   const addPktDaysIso = (days: number): string =>
     new Date(Date.now() + 5 * 3_600_000 + days * 86_400_000)
@@ -366,74 +284,304 @@ export async function ensureE2eBaselineFixtures(): Promise<E2eSeedFixturesSummar
   const soldOutRetDate = addPktDaysIso(49)
   const ticketOutboundDate = addPktDaysIso(32)
 
-  // Upcoming open departure batch (`+30d` -> `+44d` PKT)
-  let openDep = await db.query.groupDepartures.findFirst({
-    where: eq(schema.groupDepartures.batchCode, E2E_OPEN_BATCH_CODE),
+  // Ensure manual direct supplier exists for V2 flight groups, options & visa_rate_cards
+  let manualSupplier =
+    (await db.query.suppliers.findFirst({
+      where: eq(schema.suppliers.slug, "direct_adhoc"),
+    })) ??
+    (await db.query.suppliers.findFirst({
+      where: eq(schema.suppliers.vendorAdapter, "manual"),
+    }))
+  if (!manualSupplier) {
+    const [createdManualSupplier] = await db
+      .insert(schema.suppliers)
+      .values({
+        name: "Direct / Ad-Hoc Contracts",
+        slug: "direct_adhoc",
+        codePrefix: "ART",
+        vendorAdapter: "manual",
+        isActive: true,
+      })
+      .returning()
+    manualSupplier = createdManualSupplier!
+  }
+
+  // Ensure baseline visa_rate_cards (short_term_30d 42,500 / long_term_90d 68,000) exist for J1
+  for (const vc of [
+    {
+      vendorRateRef: "direct:visa:short_term_30d",
+      durationBand: "short_term_30d" as const,
+      adultPayable: 470,
+      retailStandalonePkr: 42500,
+    },
+    {
+      vendorRateRef: "direct:visa:long_term_90d",
+      durationBand: "long_term_90d" as const,
+      adultPayable: 750,
+      retailStandalonePkr: 68000,
+    },
+  ]) {
+    const existingVisaCard = await db.query.visaRateCards.findFirst({
+      where: eq(schema.visaRateCards.vendorRateRef, vc.vendorRateRef),
+    })
+    if (!existingVisaCard) {
+      await db
+        .insert(schema.visaRateCards)
+        .values({
+          supplierId: manualSupplier.id,
+          vendorRateRef: vc.vendorRateRef,
+          visaBundleType: "visa_only",
+          durationBand: vc.durationBand,
+          currency: "SAR",
+          adultPayable: vc.adultPayable,
+          childPayable: vc.adultPayable,
+          infantPayable: vc.adultPayable,
+          vendorRoePkrPerSar: 75,
+          retailStandalonePkr: vc.retailStandalonePkr,
+          dateScope: "unbounded_base",
+          hygieneStatus: "active",
+        })
+        .onConflictDoNothing()
+    }
+  }
+
+  // Upcoming open V2 flight group (`+30d` -> `+44d` PKT)
+  let openDep = await db.query.umrahFlightGroups.findFirst({
+    where: eq(schema.umrahFlightGroups.batchCode, E2E_OPEN_BATCH_CODE),
   })
   if (openDep) {
-    await db
-      .update(schema.groupDepartures)
+    const [updatedOpenFg] = await db
+      .update(schema.umrahFlightGroups)
       .set({
-        packageId: openPkg.id,
+        supplierId: manualSupplier.id,
         departureCityId: lheCity.id,
+        arrivalAirportCode: "JED",
         departureDate: openDepDate,
         returnDate: openRetDate,
+        durationDays: 14,
         totalSeats: 40,
         bookedSeats: 10,
         status: "open",
+        closedReason: null,
+        archivedAt: null,
+        visibilityMode: "live",
+        outboundFlightNo: "SV-739",
+        returnFlightNo: "SV-738",
       })
-      .where(eq(schema.groupDepartures.id, openDep.id))
+      .where(eq(schema.umrahFlightGroups.id, openDep.id))
+      .returning()
+    openDep = updatedOpenFg!
   } else {
     const [insertedDep] = await db
-      .insert(schema.groupDepartures)
+      .insert(schema.umrahFlightGroups)
       .values({
-        packageId: openPkg.id,
         batchCode: E2E_OPEN_BATCH_CODE,
+        supplierId: manualSupplier.id,
+        vendorExternalRef: "e2e-fg-dec26",
+        packageMode: "with_flight",
         departureCityId: lheCity.id,
+        arrivalAirportCode: "JED",
         departureDate: openDepDate,
         returnDate: openRetDate,
+        durationDays: 14,
         totalSeats: 40,
         bookedSeats: 10,
         status: "open",
-        outboundFlightNumber: "SV-739",
-        returnFlightNumber: "SV-738",
+        visibilityMode: "live",
+        outboundFlightNo: "SV-739",
+        returnFlightNo: "SV-738",
       })
       .returning()
     openDep = insertedDep!
   }
 
-  // Sold-out departure batch (`J3` sold-out guard)
-  let soldOutDep = await db.query.groupDepartures.findFirst({
-    where: eq(schema.groupDepartures.batchCode, E2E_SOLDOUT_BATCH_CODE),
+  // Sold-out V2 flight group (`J3` sold-out guard)
+  let soldOutDep = await db.query.umrahFlightGroups.findFirst({
+    where: eq(schema.umrahFlightGroups.batchCode, E2E_SOLDOUT_BATCH_CODE),
   })
   if (soldOutDep) {
-    await db
-      .update(schema.groupDepartures)
+    const [updatedSoldOutFg] = await db
+      .update(schema.umrahFlightGroups)
       .set({
-        packageId: otherPkg.id,
+        supplierId: manualSupplier.id,
         departureCityId: lheCity.id,
+        arrivalAirportCode: "JED",
         departureDate: soldOutDepDate,
         returnDate: soldOutRetDate,
+        durationDays: 14,
         totalSeats: 30,
         bookedSeats: 30,
         status: "sold_out",
+        closedReason: null,
+        archivedAt: null,
+        visibilityMode: "live",
       })
-      .where(eq(schema.groupDepartures.id, soldOutDep.id))
+      .where(eq(schema.umrahFlightGroups.id, soldOutDep.id))
+      .returning()
+    soldOutDep = updatedSoldOutFg!
   } else {
     const [insertedSoldOut] = await db
-      .insert(schema.groupDepartures)
+      .insert(schema.umrahFlightGroups)
       .values({
-        packageId: otherPkg.id,
         batchCode: E2E_SOLDOUT_BATCH_CODE,
+        supplierId: manualSupplier.id,
+        vendorExternalRef: "e2e-fg-soldout",
+        packageMode: "with_flight",
         departureCityId: lheCity.id,
+        arrivalAirportCode: "JED",
         departureDate: soldOutDepDate,
         returnDate: soldOutRetDate,
+        durationDays: 14,
         totalSeats: 30,
         bookedSeats: 30,
         status: "sold_out",
+        visibilityMode: "live",
       })
       .returning()
     soldOutDep = insertedSoldOut!
+  }
+
+  const existingOpenPkg = await db.query.umrahPackageOptions.findFirst({
+    where: eq(schema.umrahPackageOptions.slug, "e2e-december-gold-umrah"),
+  })
+
+  let openPkg = existingOpenPkg
+  if (openPkg) {
+    const [updatedPkg] = await db
+      .update(schema.umrahPackageOptions)
+      .set({
+        flightGroupId: openDep.id,
+        title: "December Signature 14-Day Gold Umrah",
+        isLeadOption: true,
+        isFeatured: true,
+        isPublished: true,
+        archivedAt: null,
+        visibilityMode: "live",
+      })
+      .where(eq(schema.umrahPackageOptions.id, openPkg.id))
+      .returning()
+    openPkg = updatedPkg!
+  } else {
+    const [createdPkg] = await db
+      .insert(schema.umrahPackageOptions)
+      .values({
+        flightGroupId: openDep.id,
+        title: "December Signature 14-Day Gold Umrah",
+        slug: "e2e-december-gold-umrah",
+        optionCode: "E2E-GOLD-01",
+        tier: "4_star",
+        supplierId: manualSupplier.id,
+        vendorExternalRef: "e2e-opt-gold-01",
+        totalMakkahNights: 7,
+        totalMadinahNights: 7,
+        quadPkr: 315000,
+        triplePkr: 340000,
+        doublePkr: 385000,
+        sharingPkr: 290000,
+        infantPkr: 68000,
+        leadPricePkr: 290000,
+        isLeadOption: true,
+        isFeatured: true,
+        isPublished: true,
+        visibilityMode: "live",
+      })
+      .returning()
+    openPkg = createdPkg!
+  }
+
+  const existingSecond = await db.query.umrahPackageOptions.findFirst({
+    where: eq(schema.umrahPackageOptions.slug, "e2e-secondary-silver-umrah"),
+  })
+
+  let otherPkg = existingSecond
+  if (otherPkg) {
+    const [updatedSecond] = await db
+      .update(schema.umrahPackageOptions)
+      .set({
+        flightGroupId: soldOutDep.id,
+        title: "January Silver Haramain Group",
+        isLeadOption: true,
+        isFeatured: true,
+        isPublished: true,
+        archivedAt: null,
+        visibilityMode: "live",
+      })
+      .where(eq(schema.umrahPackageOptions.id, otherPkg.id))
+      .returning()
+    otherPkg = updatedSecond!
+  } else {
+    const [createdSecond] = await db
+      .insert(schema.umrahPackageOptions)
+      .values({
+        flightGroupId: soldOutDep.id,
+        title: "January Silver Haramain Group",
+        slug: "e2e-secondary-silver-umrah",
+        optionCode: "E2E-SLV-01",
+        tier: "3_star",
+        supplierId: manualSupplier.id,
+        vendorExternalRef: "e2e-opt-slv-01",
+        totalMakkahNights: 7,
+        totalMadinahNights: 7,
+        quadPkr: 275000,
+        triplePkr: 295000,
+        doublePkr: 330000,
+        sharingPkr: 255000,
+        infantPkr: 65000,
+        leadPricePkr: 255000,
+        isLeadOption: true,
+        isFeatured: true,
+        isPublished: true,
+        visibilityMode: "live",
+      })
+      .returning()
+    otherPkg = createdSecond!
+  }
+
+  // Ensure baseline stay legs exist for both V2 package options
+  const makkahHotel = await db.query.hotels.findFirst({
+    where: eq(schema.hotels.city, "makkah"),
+  })
+  const madinahHotel = await db.query.hotels.findFirst({
+    where: eq(schema.hotels.city, "madinah"),
+  })
+  for (const optId of [openPkg.id, otherPkg.id]) {
+    for (const leg of [
+      {
+        packageOptionId: optId,
+        legOrder: 1,
+        city: "makkah" as const,
+        hotelId: makkahHotel?.id ?? null,
+        hotelNameSnapshot: makkahHotel?.name ?? "E2E Makkah Sanctuary Hotel",
+        starsSnapshot: makkahHotel?.starRating ?? 4,
+        distanceMetersSnapshot:
+          makkahHotel?.distanceMeters && makkahHotel.distanceMeters > 0
+            ? makkahHotel.distanceMeters
+            : 450,
+        isShuttle: makkahHotel?.accessType === "shuttle",
+        propertyGuarantee: "exact" as const,
+        nights: 7,
+      },
+      {
+        packageOptionId: optId,
+        legOrder: 2,
+        city: "madinah" as const,
+        hotelId: madinahHotel?.id ?? null,
+        hotelNameSnapshot: madinahHotel?.name ?? "E2E Madinah Markazia Hotel",
+        starsSnapshot: madinahHotel?.starRating ?? 4,
+        distanceMetersSnapshot:
+          madinahHotel?.distanceMeters && madinahHotel.distanceMeters > 0
+            ? madinahHotel.distanceMeters
+            : 250,
+        isShuttle: madinahHotel?.accessType === "shuttle",
+        propertyGuarantee: "exact" as const,
+        nights: 7,
+      },
+    ]) {
+      await db
+        .insert(schema.umrahPackageStayLegs)
+        .values(leg)
+        .onConflictDoNothing()
+    }
   }
 
   // Ensure B2B Vendor Sync Supplier & Active Group Ticket Fixture (`OD-12`)
@@ -512,40 +660,6 @@ export async function ensureE2eBaselineFixtures(): Promise<E2eSeedFixturesSummar
     groupTicket = createdTicket!
   }
 
-  // Ensure Active Instagram Integration (`J20`)
-  const encryptedIgToken = encryptVaultSecret("IGMockAccessTokenE2e_201")
-  let igIntegration = await db.query.socialIntegrations.findFirst({
-    where: eq(schema.socialIntegrations.internalAccountId, "ig_biz_e2e_201"),
-  })
-  if (igIntegration) {
-    await db
-      .update(schema.socialIntegrations)
-      .set({
-        encryptedAccessToken: encryptedIgToken,
-        status: "ACTIVE",
-        isActive: true,
-        tokenExpiresAt: new Date(Date.now() + 30 * 86_400_000),
-      })
-      .where(eq(schema.socialIntegrations.id, igIntegration.id))
-  } else {
-    const [insertedIg] = await db
-      .insert(schema.socialIntegrations)
-      .values({
-        provider: "instagram",
-        name: "Al Ramlah Travels Instagram",
-        handle: "@alramlahtravels",
-        internalAccountId: "ig_biz_e2e_201",
-        encryptedAccessToken: encryptedIgToken,
-        status: "ACTIVE",
-        isActive: true,
-        tokenExpiresAt: new Date(Date.now() + 30 * 86_400_000),
-        scopes: ["instagram_basic", "instagram_content_publish"],
-        metadata: { pageId: "fb_page_e2e_101" },
-      })
-      .returning()
-    igIntegration = insertedIg!
-  }
-
   return {
     openGroupPackageId: openPkg.id,
     otherGroupPackageId: otherPkg.id,
@@ -553,6 +667,5 @@ export async function ensureE2eBaselineFixtures(): Promise<E2eSeedFixturesSummar
     soldOutDepartureId: soldOutDep.id,
     supplierId: supplier.id,
     groupTicketId: groupTicket.id,
-    instagramIntegrationId: igIntegration.id,
   }
 }

@@ -1,0 +1,160 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Al Ramlah V2 — Same-Droplet Zero-Chrome Sync, D-17 Guard & Admin Live GDS Architecture",
+    "locale": "en",
+    "output": "docs/redesign-notebook/diagrams/05-v2-sync-and-gds-architecture.html",
+    "quality_profile": "showcase"
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "ext_direct",
+      "type": "external",
+      "label": "9 Direct Portals",
+      "sublabel": "TN · JNH · KPT · UPS · RHM · SKY · ASB · AST · MCT/ALH",
+      "icon": "globe",
+      "detail": "Direct B2B wholesalers for Umrah packages, group tickets, and KSA rates. Zero Chrome browsers required; all accessed via Pure-HTTP with optional per-vendor VENDOR_PROXY_<SLUG>."
+    },
+    {
+      "id": "ext_hybrid",
+      "type": "external",
+      "label": "SAER & TFC Rates",
+      "sublabel": "40 SAR + 207 Land + 62 Trans",
+      "icon": "globe",
+      "detail": "Re-scoped ultra-light feeds: SAER (3-5 calls/cycle for 40 SAR hotels, 207 Land-Only, 83 unsolved gap tickets #3/#7) and TFC (3 GETs/day for 62 Basma Emaar transport/Ziyarat, 24 hotels, 2 visas)."
+    },
+    {
+      "id": "ext_gds",
+      "type": "external",
+      "label": "3+1 Live GDS APIs",
+      "sublabel": "TWN -3% · ASB Sabre · TFC IATI",
+      "icon": "search",
+      "detail": "Admin-only on-demand Live GDS/NDC engines: TravelsNetwork (6-provider -3% SV/PK + 10m SITO), Al-Saboor (Sabre GDS+NDC + 31d cal + Fare Rules), TFC (IATI 8 PCCs), plus KPT Travelport TOTP backup. Amaar NDC skipped."
+    },
+    {
+      "id": "proxy_gate",
+      "type": "security",
+      "label": "Optional PK Proxy",
+      "sublabel": "Per-Vendor HTTPS_PROXY",
+      "icon": "gateway",
+      "detail": "D-12 Guardrail #3: zero-code VENDOR_PROXY_<SLUG> escape hatch in case Cloudflare, Sucuri, or Bluehost ever challenges DigitalOcean datacenter IPs."
+    },
+    {
+      "id": "mcps_pool",
+      "type": "cloud",
+      "label": "12 Pure-HTTP MCPs",
+      "sublabel": "127.0.0.1:8788-8799 · ~25MB",
+      "icon": "server",
+      "detail": "12 thin systemd units (MemoryMax=96M each, ~180-280MB total RAM, zero Chromium). Own ONLY auth/token vault, read-only URL allowlist, RAM BOLA PII stripping (P-24), and raw normalized DTOs."
+    },
+    {
+      "id": "sync_runner",
+      "type": "backend",
+      "label": "Drip Sync Runner",
+      "sublabel": "npm run vendor:sync · 09-23 PKT",
+      "icon": "sync",
+      "detail": "Single canonical systemd runner (MemoryMax=256M, paused default). Yields immediately whenever Admin Live GDS or Local AI Agent holds an active lease."
+    },
+    {
+      "id": "d17_guard",
+      "type": "security",
+      "label": "D-17 Rate Guard",
+      "sublabel": "FOR UPDATE 90s · <=6-25/hr",
+      "icon": "lock",
+      "detail": "Shared PostgreSQL transactional rate-limit and cooldown ledger: concurrency=1, 8-15s randomized delay, hourly cap <=6-25/hr, SAER :59-:03 skip, 0 retries + 60m+ cooldown on 403/429/5xx/CF."
+    },
+    {
+      "id": "v2_engine",
+      "type": "backend",
+      "label": "web/ Business Engine",
+      "sublabel": "P-01..39 · Comm · E-111 · Delta",
+      "icon": "brain",
+      "detail": "Single source of truth inside web/lib/v2-engine/: 39 hygiene/quarantine rules, vendor commission math (incl. UpSky comtype=1 vs 0), E-111 per-vertical dedup + failover, SHA-256 delta upsert, >50% 2-scan drop breaker."
+    },
+    {
+      "id": "gds_orch",
+      "type": "backend",
+      "label": "GDS Orchestrator",
+      "sublabel": "18s Timeout · 90s Cache · T-061",
+      "icon": "search",
+      "detail": "Admin-only parallel fan-out across TravelsNetwork, Al-Saboor, and TFC IATI over 127.0.0.1 (<6s typical). Sets 30s active_gds_lock_until, masks wholesale net from staff, read-only (no automated ticketing)."
+    },
+    {
+      "id": "pg_db",
+      "type": "database",
+      "label": "PostgreSQL 16 (47t)",
+      "sublabel": "Packages · D-10 · CRM · Payables",
+      "icon": "database",
+      "detail": "47 hardened Drizzle tables: umrah_flight_groups -> options -> stay_legs, 9-law D-10 rate cards, vendor_rate_limit_state, customers CRM, multi-option quotes, live_gds_quotes, booking_fulfillment_lines & supplier_payments."
+    },
+    {
+      "id": "next_app",
+      "type": "frontend",
+      "label": "Next.js 16 App",
+      "sublabel": "Storefront + 5-Hub Admin OS",
+      "icon": "frontend",
+      "detail": "alramlah-web.service (MemoryMax=1536M): English-only public storefront (Umrah, Land-Only, Tickets, Family Compare) + 5-Workspace Admin OS (Command, CRM/Quotes/GDS, Inventory/Poster Studio, Sync, Settings)."
+    },
+    {
+      "id": "local_agent",
+      "type": "frontend",
+      "label": "Local AI Agent",
+      "sublabel": "Ad-Hoc MCP Queries (D-11)",
+      "icon": "bot",
+      "detail": "Owner's local agent queries the exact same 12 thin Pure-HTTP MCP tools over loopback/tunnel, sharing the D-17 rate-limit ledger so ad-hoc lookups never collide with scheduled sync."
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "External B2B Portals (13 Audited)",
+      "wraps": ["ext_direct", "ext_hybrid", "ext_gds"]
+    },
+    {
+      "kind": "security-group",
+      "label": "DigitalOcean Droplet — 127.0.0.1 Loopback Only (Zero Chrome)",
+      "wraps": ["mcps_pool", "sync_runner", "d17_guard", "v2_engine", "gds_orch", "pg_db", "next_app"]
+    }
+  ],
+  "connections": [
+    { "from": "mcps_pool", "to": "proxy_gate", "label": "Optional Egress", "variant": "dashed" },
+    { "from": "proxy_gate", "to": "ext_direct", "label": "1-15/hr HTTP", "variant": "emphasis" },
+    { "from": "proxy_gate", "to": "ext_hybrid", "label": "3-5/cyc & 3/day", "variant": "default" },
+    { "from": "proxy_gate", "to": "ext_gds", "label": "On-Demand GDS", "variant": "security" },
+    { "from": "sync_runner", "to": "d17_guard", "label": "Check Lease", "variant": "security" },
+    { "from": "sync_runner", "to": "mcps_pool", "label": "Raw Pull", "variant": "emphasis" },
+    { "from": "mcps_pool", "to": "v2_engine", "label": "Raw DTOs", "variant": "emphasis" },
+    { "from": "v2_engine", "to": "pg_db", "label": "Delta Upsert", "variant": "emphasis" },
+    { "from": "next_app", "to": "gds_orch", "label": "Admin Search", "variant": "security" },
+    { "from": "gds_orch", "to": "d17_guard", "label": "30s Priority Lock", "variant": "security" },
+    { "from": "gds_orch", "to": "mcps_pool", "label": "Parallel 3x GDS", "variant": "emphasis" },
+    { "from": "gds_orch", "to": "pg_db", "label": "Save Offer", "variant": "default" },
+    { "from": "next_app", "to": "pg_db", "label": "Indexed Reads", "variant": "emphasis" },
+    { "from": "d17_guard", "to": "pg_db", "label": "FOR UPDATE State", "variant": "security" },
+    { "from": "local_agent", "to": "mcps_pool", "label": "MCP Tools", "variant": "dashed" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "D-11 + D-12 Thin-MCP & Droplet Isolation",
+      "items": [
+        "12 Pure-HTTP daemons (~25MB each, MemoryMax=96M) replace Chrome CDP — total daemon RAM ~180-280MB",
+        "100% of pricing, commissions, P-01..39 quarantine, E-111 dedup & Poster/PDF logic lives inside web/",
+        "Strict read-only allowlists + RAM-boundary BOLA PII scrubbing (P-24) before data ever leaves a daemon"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "D-17 Anti-Ban & Zero-Collision Priority",
+      "items": [
+        "PG FOR UPDATE 90s crash-safe lease enforces concurrency=1 per vendor across Sync, Admin GDS & Local Agent",
+        "Admin Live GDS sets active_gds_lock_until (+30s) so background sync yields instantly with zero race",
+        "0 retries + 60m+ cooldown on 403/429/5xx/CF; 2-scan >50% drop-ratio breaker prevents mass closure"
+      ]
+    }
+  ]
+}

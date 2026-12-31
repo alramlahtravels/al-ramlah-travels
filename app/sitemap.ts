@@ -1,5 +1,5 @@
 import type { MetadataRoute } from "next"
-import { and, eq, sql } from "drizzle-orm"
+import { and, eq, isNull, sql } from "drizzle-orm"
 import { db } from "@/db"
 import * as schema from "@/db/schema"
 import { getPopularPublicTicketCorridors } from "@/lib/seo/corridor-queries"
@@ -68,7 +68,7 @@ async function loadSitemapFreshness(): Promise<SitemapFreshnessSnapshot> {
   try {
     const [
       agencyRows,
-      groupPackagesMaxRows,
+      umrahOptionsMaxRows,
       groupTicketsMaxRows,
       hajjMaxRows,
       visaMaxRows,
@@ -84,10 +84,15 @@ async function loadSitemapFreshness(): Promise<SitemapFreshnessSnapshot> {
         .limit(1),
       db
         .select({
-          latest: sql<Date | null>`MAX(${schema.groupPackages.updatedAt})`,
+          latest: sql<Date | null>`MAX(${schema.umrahPackageOptions.updatedAt})`,
         })
-        .from(schema.groupPackages)
-        .where(eq(schema.groupPackages.isActive, true)),
+        .from(schema.umrahPackageOptions)
+        .where(
+          and(
+            eq(schema.umrahPackageOptions.isPublished, true),
+            isNull(schema.umrahPackageOptions.archivedAt)
+          )
+        ),
       db
         .select({
           latest: sql<Date | null>`MAX(${schema.groupTickets.updatedAt})`,
@@ -102,9 +107,10 @@ async function loadSitemapFreshness(): Promise<SitemapFreshnessSnapshot> {
         .where(eq(schema.hajjPackages.isActive, true)),
       db
         .select({
-          latest: sql<Date | null>`MAX(${schema.visaRates.updatedAt})`,
+          latest: sql<Date | null>`MAX(${schema.visaRateCards.updatedAt})`,
         })
-        .from(schema.visaRates),
+        .from(schema.visaRateCards)
+        .where(eq(schema.visaRateCards.hygieneStatus, "active")),
       db
         .select({
           city: schema.hotels.city,
@@ -150,9 +156,9 @@ async function loadSitemapFreshness(): Promise<SitemapFreshnessSnapshot> {
     const umrahLastModCandidates: Date[] = activePackages.map(
       (p) => p.lastModified
     )
-    if (groupPackagesMaxRows[0]?.latest) {
+    if (umrahOptionsMaxRows[0]?.latest) {
       umrahLastModCandidates.push(
-        toSafeDate(groupPackagesMaxRows[0].latest, agencyUpdatedAt)
+        toSafeDate(umrahOptionsMaxRows[0].latest, agencyUpdatedAt)
       )
     }
     const umrahUpdatedAt =
@@ -261,6 +267,12 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       lastModified: snap.umrahUpdatedAt,
       changeFrequency: "daily",
       priority: 0.95,
+    },
+    {
+      url: `${CANONICAL_ORIGIN}/umrah-packages/land-only`,
+      lastModified: snap.umrahUpdatedAt,
+      changeFrequency: "daily",
+      priority: 0.9,
     },
     {
       url: `${CANONICAL_ORIGIN}/ramadan-umrah-2027`,

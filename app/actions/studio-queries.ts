@@ -20,9 +20,10 @@ import * as schema from "@/db/schema"
 import type { VendorSyncRunWarningsJson } from "@/db/schema/jsonb-parsers"
 import type {
   GroupTicketCategory,
-  PackageTier,
   UmrahPackageMode,
 } from "@/db/schema/packages"
+
+type PackageTier = "economy" | "bronze" | "silver" | "gold" | "vip_5star"
 import type {
   MarkupMode,
   SeatFulfillmentMode,
@@ -435,27 +436,44 @@ async function loadStudioPackagesPageInternal(
   input: z.infer<typeof studioPackagesQuerySchema>,
   isSuperAdmin: boolean
 ): Promise<StudioPackagesPageResult> {
-  const conditions: SQL[] = []
+  const conditions: SQL[] = [
+    isNull(schema.umrahPackageOptions.archivedAt),
+    isNull(schema.umrahFlightGroups.archivedAt),
+  ]
 
   if (input.statusFilter === "active") {
-    conditions.push(eq(schema.groupPackages.isActive, true))
+    conditions.push(eq(schema.umrahPackageOptions.isPublished, true))
   } else if (input.statusFilter === "inactive") {
-    conditions.push(eq(schema.groupPackages.isActive, false))
+    conditions.push(eq(schema.umrahPackageOptions.isPublished, false))
   }
 
   if (input.modeFilter !== "all") {
-    conditions.push(eq(schema.groupPackages.packageMode, input.modeFilter))
+    conditions.push(eq(schema.umrahFlightGroups.packageMode, input.modeFilter))
   }
 
   if (input.airlineId !== "all") {
-    conditions.push(eq(schema.groupPackages.airlineId, input.airlineId))
+    conditions.push(eq(schema.umrahFlightGroups.airlineId, input.airlineId))
   }
 
   const effectiveSupplierId = isSuperAdmin ? input.supplierId : "all"
   if (effectiveSupplierId === "manual") {
-    conditions.push(isNull(schema.groupPackages.supplierId))
+    conditions.push(
+      exists(
+        db
+          .select({ one: sql`1` })
+          .from(schema.suppliers)
+          .where(
+            and(
+              eq(schema.suppliers.id, schema.umrahPackageOptions.supplierId),
+              eq(schema.suppliers.vendorAdapter, "manual")
+            )
+          )
+      )
+    )
   } else if (effectiveSupplierId !== "all") {
-    conditions.push(eq(schema.groupPackages.supplierId, effectiveSupplierId))
+    conditions.push(
+      eq(schema.umrahPackageOptions.supplierId, effectiveSupplierId)
+    )
   }
 
   const normalizedGateway = input.gateway.trim().toUpperCase()
@@ -464,14 +482,13 @@ async function loadStudioPackagesPageInternal(
       exists(
         db
           .select({ one: sql`1` })
-          .from(schema.groupDepartures)
-          .innerJoin(
-            schema.departureCities,
-            eq(schema.groupDepartures.departureCityId, schema.departureCities.id)
-          )
+          .from(schema.departureCities)
           .where(
             and(
-              eq(schema.groupDepartures.packageId, schema.groupPackages.id),
+              eq(
+                schema.departureCities.id,
+                schema.umrahFlightGroups.departureCityId
+              ),
               sql`UPPER(${schema.departureCities.airportCode}) = ${normalizedGateway}`
             )
           )
@@ -482,17 +499,35 @@ async function loadStudioPackagesPageInternal(
   if (input.search.length > 0) {
     const pattern = `%${escapeIlikePattern(input.search)}%`
     const searchClauses: SQL[] = [
-      sql`${schema.groupPackages.title} ILIKE ${pattern} ESCAPE '\\'`,
-      sql`${schema.groupPackages.slug} ILIKE ${pattern} ESCAPE '\\'`,
-      sql`${schema.groupPackages.makkahHotelNameSnapshot} ILIKE ${pattern} ESCAPE '\\'`,
-      sql`${schema.groupPackages.madinahHotelNameSnapshot} ILIKE ${pattern} ESCAPE '\\'`,
+      sql`${schema.umrahPackageOptions.title} ILIKE ${pattern} ESCAPE '\\'`,
+      sql`${schema.umrahPackageOptions.slug} ILIKE ${pattern} ESCAPE '\\'`,
+      sql`${schema.umrahPackageOptions.optionCode} ILIKE ${pattern} ESCAPE '\\'`,
+      isSuperAdmin
+        ? sql`${schema.umrahFlightGroups.batchCode} ILIKE ${pattern} ESCAPE '\\'`
+        : sql`REGEXP_REPLACE(${schema.umrahFlightGroups.batchCode}, '${sql.raw(VENDOR_SQL_PREFIX_PATTERN)}', 'ART-', 'i') ILIKE ${pattern} ESCAPE '\\'`,
+      sql`${schema.umrahFlightGroups.outboundFlightNo} ILIKE ${pattern} ESCAPE '\\'`,
+      sql`${schema.umrahFlightGroups.returnFlightNo} ILIKE ${pattern} ESCAPE '\\'`,
+      exists(
+        db
+          .select({ one: sql`1` })
+          .from(schema.umrahPackageStayLegs)
+          .where(
+            and(
+              eq(
+                schema.umrahPackageStayLegs.packageOptionId,
+                schema.umrahPackageOptions.id
+              ),
+              sql`${schema.umrahPackageStayLegs.hotelNameSnapshot} ILIKE ${pattern} ESCAPE '\\'`
+            )
+          )
+      ),
       exists(
         db
           .select({ one: sql`1` })
           .from(schema.airlines)
           .where(
             and(
-              eq(schema.airlines.id, schema.groupPackages.airlineId),
+              eq(schema.airlines.id, schema.umrahFlightGroups.airlineId),
               or(
                 sql`${schema.airlines.name} ILIKE ${pattern} ESCAPE '\\'`,
                 sql`${schema.airlines.iataCode} ILIKE ${pattern} ESCAPE '\\'`
@@ -503,34 +538,14 @@ async function loadStudioPackagesPageInternal(
       exists(
         db
           .select({ one: sql`1` })
-          .from(schema.hotels)
+          .from(schema.departureCities)
           .where(
             and(
+              eq(
+                schema.departureCities.id,
+                schema.umrahFlightGroups.departureCityId
+              ),
               or(
-                eq(schema.hotels.id, schema.groupPackages.makkahHotelId),
-                eq(schema.hotels.id, schema.groupPackages.madinahHotelId)
-              )!,
-              sql`${schema.hotels.name} ILIKE ${pattern} ESCAPE '\\'`
-            )
-          )
-      ),
-      exists(
-        db
-          .select({ one: sql`1` })
-          .from(schema.groupDepartures)
-          .leftJoin(
-            schema.departureCities,
-            eq(schema.groupDepartures.departureCityId, schema.departureCities.id)
-          )
-          .where(
-            and(
-              eq(schema.groupDepartures.packageId, schema.groupPackages.id),
-              or(
-                isSuperAdmin
-                  ? sql`${schema.groupDepartures.batchCode} ILIKE ${pattern} ESCAPE '\\'`
-                  : sql`REGEXP_REPLACE(${schema.groupDepartures.batchCode}, '${sql.raw(VENDOR_SQL_PREFIX_PATTERN)}', 'ART-', 'i') ILIKE ${pattern} ESCAPE '\\'`,
-                sql`${schema.groupDepartures.outboundFlightNumber} ILIKE ${pattern} ESCAPE '\\'`,
-                sql`${schema.groupDepartures.returnFlightNumber} ILIKE ${pattern} ESCAPE '\\'`,
                 sql`${schema.departureCities.cityName} ILIKE ${pattern} ESCAPE '\\'`,
                 sql`${schema.departureCities.airportCode} ILIKE ${pattern} ESCAPE '\\'`
               )!
@@ -547,7 +562,7 @@ async function loadStudioPackagesPageInternal(
             .from(schema.suppliers)
             .where(
               and(
-                eq(schema.suppliers.id, schema.groupPackages.supplierId),
+                eq(schema.suppliers.id, schema.umrahPackageOptions.supplierId),
                 sql`${schema.suppliers.name} ILIKE ${pattern} ESCAPE '\\'`
               )
             )
@@ -558,19 +573,27 @@ async function loadStudioPackagesPageInternal(
     conditions.push(or(...searchClauses)!)
   }
 
-  const whereClause = conditions.length > 0 ? and(...conditions) : undefined
+  const whereClause = and(...conditions)
 
   const [filteredCountRows, overallAggRows] = await Promise.all([
     db
       .select({ count: sql<number>`COUNT(*)::int` })
-      .from(schema.groupPackages)
+      .from(schema.umrahPackageOptions)
+      .innerJoin(
+        schema.umrahFlightGroups,
+        eq(
+          schema.umrahPackageOptions.flightGroupId,
+          schema.umrahFlightGroups.id
+        )
+      )
       .where(whereClause),
     db
       .select({
         totalPackages: sql<number>`COUNT(*)::int`,
-        activeCount: sql<number>`COUNT(*) FILTER (WHERE ${schema.groupPackages.isActive} = true)::int`,
+        activeCount: sql<number>`COUNT(*) FILTER (WHERE ${schema.umrahPackageOptions.isPublished} = true)::int`,
       })
-      .from(schema.groupPackages),
+      .from(schema.umrahPackageOptions)
+      .where(isNull(schema.umrahPackageOptions.archivedAt)),
   ])
 
   const totalCount = filteredCountRows[0]?.count ?? 0
@@ -580,253 +603,238 @@ async function loadStudioPackagesPageInternal(
   const safePage = Math.min(input.page, totalPages)
   const offset = (safePage - 1) * input.pageSize
 
-  const rows =
+  const joinedRows =
     totalCount > 0
-      ? await db.query.groupPackages.findMany({
-          where: whereClause,
-          orderBy: (table, { asc: ascCol, desc: descCol }) => [
-            descCol(table.isActive),
-            ascCol(table.sortOrder),
-            descCol(table.updatedAt),
-          ],
-          limit: input.pageSize,
-          offset,
-          columns: {
-            multiHotelOptions: false,
-          },
-          extras: {
-            slimMultiHotelOptions: sql<
-              typeof schema.groupPackages.$inferSelect.multiHotelOptions
-            >`CASE WHEN ${schema.groupPackages.vendorExternalRef} IS NOT NULL AND ${schema.groupPackages.isCuratedInStudio} = false THEN '[]'::jsonb ELSE ${schema.groupPackages.multiHotelOptions} END`.as(
-              "slim_multi_hotel_options"
-            ),
-            multiOptionsDbCount:
-              sql<number>`CASE WHEN jsonb_typeof(${schema.groupPackages.multiHotelOptions}) = 'array' THEN jsonb_array_length(${schema.groupPackages.multiHotelOptions})::int ELSE 0 END`.as(
-                "multi_options_db_count"
-              ),
-          },
-          with: {
+      ? await db
+          .select({
+            opt: schema.umrahPackageOptions,
+            fg: schema.umrahFlightGroups,
             airline: {
-              columns: {
-                id: true,
-                name: true,
-                iataCode: true,
-              },
+              id: schema.airlines.id,
+              name: schema.airlines.name,
+              iataCode: schema.airlines.iataCode,
             },
-            ...(isSuperAdmin
-              ? {
-                  supplier: {
-                    columns: {
-                      id: true,
-                      name: true,
-                      codePrefix: true,
-                      vendorAdapter: true,
-                    },
-                  },
-                }
-              : {}),
-            makkahHotel: {
-              columns: {
-                id: true,
-                name: true,
-                city: true,
-                starRating: true,
-                distanceMeters: true,
-                distanceLabel: true,
-                accessType: true,
-              },
+            departureCity: {
+              id: schema.departureCities.id,
+              cityName: schema.departureCities.cityName,
+              airportCode: schema.departureCities.airportCode,
             },
-            madinahHotel: {
-              columns: {
-                id: true,
-                name: true,
-                city: true,
-                starRating: true,
-                distanceMeters: true,
-                distanceLabel: true,
-                accessType: true,
-              },
+            supplier: {
+              id: schema.suppliers.id,
+              name: schema.suppliers.name,
+              codePrefix: schema.suppliers.codePrefix,
+              vendorAdapter: schema.suppliers.vendorAdapter,
             },
-            departures: {
-              orderBy: (dep, { asc: ascCol }) => [ascCol(dep.departureDate)],
-              with: {
-                departureCity: {
-                  columns: {
-                    id: true,
-                    cityName: true,
-                    airportCode: true,
-                  },
-                },
-              },
-            },
-          },
-        })
+          })
+          .from(schema.umrahPackageOptions)
+          .innerJoin(
+            schema.umrahFlightGroups,
+            eq(
+              schema.umrahPackageOptions.flightGroupId,
+              schema.umrahFlightGroups.id
+            )
+          )
+          .leftJoin(
+            schema.airlines,
+            eq(schema.umrahFlightGroups.airlineId, schema.airlines.id)
+          )
+          .leftJoin(
+            schema.departureCities,
+            eq(
+              schema.umrahFlightGroups.departureCityId,
+              schema.departureCities.id
+            )
+          )
+          .leftJoin(
+            schema.suppliers,
+            eq(schema.umrahPackageOptions.supplierId, schema.suppliers.id)
+          )
+          .where(whereClause)
+          .orderBy(
+            desc(schema.umrahPackageOptions.isPublished),
+            desc(schema.umrahPackageOptions.isLeadOption),
+            desc(schema.umrahPackageOptions.updatedAt)
+          )
+          .limit(input.pageSize)
+          .offset(offset)
       : []
 
-  const optionCountByPackageId = new Map<string, number>()
-  const pagePackageIds = rows.map((r) => r.id)
-  if (pagePackageIds.length > 0) {
-    const pageIdsSql = sql.join(
-      pagePackageIds.map((id) => sql`${id}::uuid`),
+  const pageOptionIds = joinedRows.map((r) => r.opt.id)
+  const pageFgIds = Array.from(new Set(joinedRows.map((r) => r.fg.id)))
+
+  const stayLegsByOptionId = new Map<
+    string,
+    Array<typeof schema.umrahPackageStayLegs.$inferSelect>
+  >()
+  const optionCountByFgId = new Map<string, number>()
+
+  if (pageOptionIds.length > 0) {
+    const legRows = await db
+      .select()
+      .from(schema.umrahPackageStayLegs)
+      .where(
+        sql`${schema.umrahPackageStayLegs.packageOptionId} IN (${sql.join(
+          pageOptionIds.map((id) => sql`${id}::uuid`),
+          sql`, `
+        )})`
+      )
+      .orderBy(asc(schema.umrahPackageStayLegs.legOrder))
+
+    for (const leg of legRows) {
+      const list = stayLegsByOptionId.get(leg.packageOptionId) ?? []
+      list.push(leg)
+      stayLegsByOptionId.set(leg.packageOptionId, list)
+    }
+  }
+
+  if (pageFgIds.length > 0) {
+    const fgIdsSql = sql.join(
+      pageFgIds.map((id) => sql`${id}::uuid`),
       sql`, `
     )
     const optionCountsRaw = await db.execute(sql`
-      SELECT
-        published_package_id,
-        COALESCE(
-          SUM(
-            CASE
-              WHEN jsonb_typeof(payload_json->'compactOptions') = 'array'
-                AND jsonb_array_length(payload_json->'compactOptions') > 0
-              THEN jsonb_array_length(payload_json->'compactOptions')
-              WHEN jsonb_typeof(payload_json->'hotelOptions') = 'array'
-                AND jsonb_array_length(payload_json->'hotelOptions') > 0
-              THEN jsonb_array_length(payload_json->'hotelOptions')
-              ELSE 1
-            END
-          ),
-          1
-        )::int AS options_count
-      FROM vendor_sync_items
-      WHERE item_kind = 'umrah_package'
-        AND published_package_id IN (${pageIdsSql})
-      GROUP BY published_package_id
+      SELECT flight_group_id, COUNT(*)::int AS options_count
+      FROM umrah_package_options
+      WHERE archived_at IS NULL
+        AND flight_group_id IN (${fgIdsSql})
+      GROUP BY flight_group_id
     `)
     for (const row of extractSqlRows<{
-      published_package_id: string
+      flight_group_id: string
       options_count: unknown
     }>(optionCountsRaw)) {
-      if (row.published_package_id) {
-        optionCountByPackageId.set(
-          row.published_package_id,
+      if (row.flight_group_id) {
+        optionCountByFgId.set(
+          row.flight_group_id,
           Math.max(1, toInt(row.options_count))
         )
       }
     }
   }
 
-  const items: StudioPackageItemDto[] = rows.map((row) => {
-    const { slimMultiHotelOptions, multiOptionsDbCount, ...pkg } = row
-    const safeSlimOptions = Array.isArray(slimMultiHotelOptions)
-      ? slimMultiHotelOptions
-      : []
-    const safeMultiOptionsDbCount = toInt(multiOptionsDbCount)
-    const dbOptionsCount =
-      safeMultiOptionsDbCount > 0 ? 1 + safeMultiOptionsDbCount : 1
-    const syncOptionsCount = optionCountByPackageId.get(pkg.id) ?? 1
-    const optionsCount = Math.max(syncOptionsCount, dbOptionsCount)
+  const mapV2TierToPackageTier = (
+    tier: typeof schema.umrahPackageOptions.$inferSelect.tier
+  ): PackageTier => {
+    if (tier === "5_star") return "vip_5star"
+    if (tier === "4_star") return "gold"
+    if (tier === "3_star") return "silver"
+    return "economy"
+  }
 
-    const rowSupplier =
-      "supplier" in pkg && pkg.supplier && typeof pkg.supplier === "object"
-        ? (pkg.supplier as {
-            id: string
-            name: string
-            codePrefix: string
-            vendorAdapter: string
-          })
-        : null
+  const items: StudioPackageItemDto[] = joinedRows.map(
+    ({ opt, fg, airline, departureCity, supplier }) => {
+      const legs = stayLegsByOptionId.get(opt.id) ?? []
+      const makkahLeg = legs.find((l) => l.city === "makkah") ?? null
+      const madinahLeg = legs.find((l) => l.city === "madinah") ?? null
+      const optionsCount = optionCountByFgId.get(fg.id) ?? 1
 
-    const mappedDepartures: StudioPackageDepartureItem[] = (
-      pkg.departures ?? []
-    ).map((dep) => ({
-      id: dep.id,
-      packageId: dep.packageId,
-      batchCode: isSuperAdmin
-        ? dep.batchCode
-        : maskPublicVendorCode(dep.batchCode),
-      departureCityId: dep.departureCityId,
-      departureDate: dep.departureDate,
-      returnDate: dep.returnDate,
-      totalSeats: dep.totalSeats,
-      bookedSeats: dep.bookedSeats,
-      status: dep.status,
-      sharingPriceOverridePkr: dep.sharingPriceOverridePkr,
-      quintPriceOverridePkr: dep.quintPriceOverridePkr,
-      quadPriceOverridePkr: dep.quadPriceOverridePkr,
-      triplePriceOverridePkr: dep.triplePriceOverridePkr,
-      doublePriceOverridePkr: dep.doublePriceOverridePkr,
-      vendorExternalRef: isSuperAdmin ? dep.vendorExternalRef : null,
-      lastSyncedAt: isSuperAdmin ? dep.lastSyncedAt : null,
-      outboundFlightNumber: dep.outboundFlightNumber,
-      returnFlightNumber: dep.returnFlightNumber,
-      flightScheduleSummary: dep.flightScheduleSummary,
-      routingNote: dep.routingNote,
-      baggageAllowance: dep.baggageAllowance,
-      departureCity: dep.departureCity ?? null,
-    }))
+      const mappedDepartures: StudioPackageDepartureItem[] =
+        fg.packageMode === "with_flight" && fg.departureDate && fg.returnDate
+          ? [
+              {
+                id: fg.id,
+                packageId: opt.id,
+                batchCode: isSuperAdmin
+                  ? fg.batchCode
+                  : maskPublicVendorCode(fg.batchCode),
+                departureCityId: fg.departureCityId ?? "",
+                departureDate: fg.departureDate,
+                returnDate: fg.returnDate,
+                totalSeats: fg.totalSeats,
+                bookedSeats: fg.bookedSeats,
+                status: fg.status,
+                sharingPriceOverridePkr: null,
+                quintPriceOverridePkr: null,
+                quadPriceOverridePkr: null,
+                triplePriceOverridePkr: null,
+                doublePriceOverridePkr: null,
+                vendorExternalRef: isSuperAdmin ? fg.vendorExternalRef : null,
+                lastSyncedAt: isSuperAdmin ? fg.lastSyncedAt : null,
+                outboundFlightNumber: fg.outboundFlightNo,
+                returnFlightNumber: fg.returnFlightNo,
+                flightScheduleSummary: [
+                  fg.outboundFlightNo,
+                  fg.returnFlightNo,
+                ]
+                  .filter(Boolean)
+                  .join(" / ") || null,
+                routingNote: fg.viaAirportCode
+                  ? `Via ${fg.viaAirportCode}`
+                  : null,
+                baggageAllowance: fg.baggageLabel,
+                departureCity: departureCity?.id ? departureCity : null,
+              },
+            ]
+          : []
 
-    return {
-      id: pkg.id,
-      title: pkg.title,
-      slug: pkg.slug,
-      tier: pkg.tier,
-      packageMode: pkg.packageMode,
-      durationDays: pkg.durationDays,
-      makkahNights: pkg.makkahNights,
-      madinahNights: pkg.madinahNights,
-      airlineId: pkg.airlineId,
-      makkahHotelId: pkg.makkahHotelId,
-      madinahHotelId: pkg.madinahHotelId,
-      makkahHotelNameSnapshot: pkg.makkahHotelNameSnapshot,
-      makkahDistanceMeters: pkg.makkahDistanceMeters,
-      makkahStars: pkg.makkahStars,
-      makkahIsShuttle: pkg.makkahIsShuttle,
-      madinahHotelNameSnapshot: pkg.madinahHotelNameSnapshot,
-      madinahDistanceMeters: pkg.madinahDistanceMeters,
-      madinahStars: pkg.madinahStars,
-      madinahIsShuttle: pkg.madinahIsShuttle,
-      includesVisa: pkg.includesVisa,
-      includesTransport: pkg.includesTransport,
-      includesZiyarat: pkg.includesZiyarat,
-      sharingPricePkr: pkg.sharingPricePkr,
-      quintPricePkr: pkg.quintPricePkr,
-      quadPricePkr: pkg.quadPricePkr,
-      triplePricePkr: pkg.triplePricePkr,
-      doublePricePkr: pkg.doublePricePkr,
-      childWithoutBedPricePkr: pkg.childWithoutBedPricePkr,
-      infantPricePkr: pkg.infantPricePkr,
-      supplierId: isSuperAdmin ? pkg.supplierId : null,
-      vendorExternalRef: isSuperAdmin ? pkg.vendorExternalRef : null,
-      netSharingPkr: isSuperAdmin ? pkg.netSharingPkr : null,
-      netQuintPkr: isSuperAdmin ? pkg.netQuintPkr : null,
-      netQuadPkr: isSuperAdmin ? pkg.netQuadPkr : null,
-      netTriplePkr: isSuperAdmin ? pkg.netTriplePkr : null,
-      netDoublePkr: isSuperAdmin ? pkg.netDoublePkr : null,
-      netChildWithoutBedPkr: isSuperAdmin ? pkg.netChildWithoutBedPkr : null,
-      netInfantPkr: isSuperAdmin ? pkg.netInfantPkr : null,
-      markupMode: isSuperAdmin ? pkg.markupMode : null,
-      markupValue: isSuperAdmin ? pkg.markupValue : null,
-      hasCustomMarkup: isSuperAdmin ? Boolean(pkg.hasCustomMarkup) : false,
-      isCuratedInStudio: Boolean(pkg.isCuratedInStudio),
-      lastSyncedAt: isSuperAdmin ? pkg.lastSyncedAt : null,
-      giftedInclusions: Array.isArray(pkg.giftedInclusions)
-        ? pkg.giftedInclusions
-        : [],
-      multiHotelOptions: isSuperAdmin
-        ? safeSlimOptions
-        : safeSlimOptions.map((opt) => ({
-            ...opt,
-            pkgCode: maskPublicVendorCode(opt.pkgCode),
-            vendorExternalRef: undefined,
-            netSharingPkr: null,
-            netQuintPkr: null,
-            netQuadPkr: null,
-            netTriplePkr: null,
-            netDoublePkr: null,
-          })),
-      highlights: Array.isArray(pkg.highlights) ? pkg.highlights : [],
-      isFeatured: pkg.isFeatured,
-      isActive: pkg.isActive,
-      sortOrder: pkg.sortOrder,
-      optionsCount,
-      multiOptionsDbCount: safeMultiOptionsDbCount,
-      airline: pkg.airline ?? null,
-      supplier: isSuperAdmin ? rowSupplier : null,
-      makkahHotel: pkg.makkahHotel ?? null,
-      madinahHotel: pkg.madinahHotel ?? null,
-      departures: mappedDepartures,
+      return {
+        id: opt.id,
+        title: opt.title,
+        slug: opt.slug,
+        tier: mapV2TierToPackageTier(opt.tier),
+        packageMode: fg.packageMode,
+        durationDays:
+          fg.durationDays ??
+          Math.max(1, opt.totalMakkahNights + opt.totalMadinahNights + 1),
+        makkahNights: opt.totalMakkahNights,
+        madinahNights: opt.totalMadinahNights,
+        airlineId: fg.airlineId,
+        makkahHotelId: makkahLeg?.hotelId ?? null,
+        madinahHotelId: madinahLeg?.hotelId ?? null,
+        makkahHotelNameSnapshot: makkahLeg?.hotelNameSnapshot ?? null,
+        makkahDistanceMeters: makkahLeg?.distanceMetersSnapshot ?? null,
+        makkahStars: makkahLeg?.starsSnapshot ?? null,
+        makkahIsShuttle: makkahLeg?.isShuttle ?? false,
+        madinahHotelNameSnapshot: madinahLeg?.hotelNameSnapshot ?? null,
+        madinahDistanceMeters: madinahLeg?.distanceMetersSnapshot ?? null,
+        madinahStars: madinahLeg?.starsSnapshot ?? null,
+        madinahIsShuttle: madinahLeg?.isShuttle ?? false,
+        includesVisa: opt.includesVisa,
+        includesTransport: opt.includesTransport,
+        includesZiyarat: opt.includesZiyarat,
+        sharingPricePkr: opt.sharingPkr ?? 0,
+        quintPricePkr: opt.quintPkr ?? 0,
+        quadPricePkr: opt.quadPkr ?? 0,
+        triplePricePkr: opt.triplePkr ?? 0,
+        doublePricePkr: opt.doublePkr ?? 0,
+        childWithoutBedPricePkr: opt.cwbPkr ?? 0,
+        infantPricePkr: opt.infantPkr ?? 0,
+        supplierId: isSuperAdmin ? opt.supplierId : null,
+        vendorExternalRef: isSuperAdmin ? opt.vendorExternalRef : null,
+        netSharingPkr: isSuperAdmin ? opt.netSharingPkr : null,
+        netQuintPkr: isSuperAdmin ? opt.netQuintPkr : null,
+        netQuadPkr: isSuperAdmin ? opt.netQuadPkr : null,
+        netTriplePkr: isSuperAdmin ? opt.netTriplePkr : null,
+        netDoublePkr: isSuperAdmin ? opt.netDoublePkr : null,
+        netChildWithoutBedPkr: isSuperAdmin ? opt.netCwbPkr : null,
+        netInfantPkr: isSuperAdmin ? opt.netInfantPkr : null,
+        markupMode: isSuperAdmin ? opt.customMarkupMode : null,
+        markupValue: isSuperAdmin ? opt.customMarkupValue : null,
+        hasCustomMarkup: isSuperAdmin
+          ? Boolean(opt.customMarkupMode !== null || opt.lockRetailPrices)
+          : false,
+        isCuratedInStudio: Boolean(
+          opt.lockRetailPrices || opt.lockCuratedHotels
+        ),
+        lastSyncedAt: isSuperAdmin ? opt.lastSyncedAt : null,
+        giftedInclusions: Array.isArray(opt.giftedInclusions)
+          ? opt.giftedInclusions
+          : [],
+        multiHotelOptions: [],
+        highlights: [],
+        isFeatured: opt.isFeatured,
+        isActive: opt.isPublished,
+        sortOrder: 0,
+        optionsCount,
+        multiOptionsDbCount: Math.max(0, optionsCount - 1),
+        airline: airline?.id ? airline : null,
+        supplier: isSuperAdmin && supplier?.id ? supplier : null,
+        makkahHotel: null,
+        madinahHotel: null,
+        departures: mappedDepartures,
+      }
     }
-  })
+  )
 
   return {
     items,

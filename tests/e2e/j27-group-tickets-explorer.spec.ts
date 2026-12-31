@@ -373,7 +373,11 @@ test.describe("J27: Group Tickets Emirates-Style Search & Results Redesign (Spec
       .click()
     await expect(page.getByRole("tab", { name: "Itinerary" })).toBeVisible()
     await page.getByRole("tab", { name: "Fare Breakdown" }).click()
-    await expect(page.getByText("ART-J27-FAMILY")).toBeVisible()
+    await expect(
+      page
+        .getByRole("tabpanel", { name: "Fare Breakdown" })
+        .getByText("ART-J27-FAMILY")
+    ).toBeVisible()
     await page.getByRole("tab", { name: "Baggage & Rules" }).click()
     await expect(
       page.getByText(/5L sealed Zamzam water allowance/i)

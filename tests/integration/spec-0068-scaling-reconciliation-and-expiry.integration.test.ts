@@ -15,10 +15,11 @@ describe("Spec 0068 AC-4 Integration: Retention, Expiry Sweep, Keyset Publish, P
   const suffix = crypto.randomBytes(4).toString("hex")
   const createdSupplierIds: string[] = []
   const createdHotelIds: string[] = []
-  const createdPackageIds: string[] = []
+  const createdOptionIds: string[] = []
+  const createdFlightGroupIds: string[] = []
   const createdSyncItemIds: string[] = []
   const createdSyncRunIds: string[] = []
-  const createdCatalogRateIds: string[] = []
+  const createdVisaRateCardIds: string[] = []
   let departureCityId = ""
   let airlineId = ""
 
@@ -45,23 +46,25 @@ describe("Spec 0068 AC-4 Integration: Retention, Expiry Sweep, Keyset Publish, P
         .delete(schema.vendorSyncRuns)
         .where(inArray(schema.vendorSyncRuns.id, createdSyncRunIds))
     }
-    if (createdCatalogRateIds.length > 0) {
+    if (createdVisaRateCardIds.length > 0) {
       await db
-        .delete(schema.vendorCatalogRates)
-        .where(inArray(schema.vendorCatalogRates.id, createdCatalogRateIds))
+        .delete(schema.visaRateCards)
+        .where(inArray(schema.visaRateCards.id, createdVisaRateCardIds))
     }
     if (createdSyncItemIds.length > 0) {
       await db
         .delete(schema.vendorSyncItems)
         .where(inArray(schema.vendorSyncItems.id, createdSyncItemIds))
     }
-    if (createdPackageIds.length > 0) {
+    if (createdOptionIds.length > 0) {
       await db
-        .delete(schema.groupDepartures)
-        .where(inArray(schema.groupDepartures.packageId, createdPackageIds))
+        .delete(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, createdOptionIds))
+    }
+    if (createdFlightGroupIds.length > 0) {
       await db
-        .delete(schema.groupPackages)
-        .where(inArray(schema.groupPackages.id, createdPackageIds))
+        .delete(schema.umrahFlightGroups)
+        .where(inArray(schema.umrahFlightGroups.id, createdFlightGroupIds))
     }
     if (createdSupplierIds.length > 0) {
       await db
@@ -71,11 +74,17 @@ describe("Spec 0068 AC-4 Integration: Retention, Expiry Sweep, Keyset Publish, P
         .delete(schema.vendorSyncItems)
         .where(inArray(schema.vendorSyncItems.supplierId, createdSupplierIds))
       await db
-        .delete(schema.groupPackages)
-        .where(inArray(schema.groupPackages.supplierId, createdSupplierIds))
+        .delete(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.supplierId, createdSupplierIds))
+      await db
+        .delete(schema.umrahFlightGroups)
+        .where(inArray(schema.umrahFlightGroups.supplierId, createdSupplierIds))
       await db
         .delete(schema.groupTickets)
         .where(inArray(schema.groupTickets.supplierId, createdSupplierIds))
+      await db
+        .delete(schema.visaRateCards)
+        .where(inArray(schema.visaRateCards.supplierId, createdSupplierIds))
       await db
         .delete(schema.suppliers)
         .where(inArray(schema.suppliers.id, createdSupplierIds))
@@ -91,7 +100,7 @@ describe("Spec 0068 AC-4 Integration: Retention, Expiry Sweep, Keyset Publish, P
   }, 30_000)
 
   it(
-    "preserves active staged/standby sync items, nulls 30d removed_upstream payload_json, protects land_only vs with_flight deactivation, and soft-expires vendor_catalog_rates",
+    "preserves active staged/standby sync items, nulls 30d removed_upstream payload_json, protects land_only vs with_flight deactivation, and soft-expires visa_rate_cards",
     async () => {
       const [sup] = await db
         .insert(schema.suppliers)
@@ -200,112 +209,148 @@ describe("Spec 0068 AC-4 Integration: Retention, Expiry Sweep, Keyset Publish, P
         .where(eq(schema.vendorSyncItems.id, quarantinedId))
       expect(quarantinedAfter).toBeUndefined()
 
-      // 2. Nightly expiry sweep: land_only preserved, childless with_flight deactivated, past sold_out closed, vendor_catalog_rates soft-expired
-      const [landPkg, flightPkg] = await db
-        .insert(schema.groupPackages)
+      // 2. Nightly expiry sweep: land_only preserved, past with_flight flight group closed & option unpublished, dated_slab visa_rate_cards soft-expired
+      const [landFg, flightFg] = await db
+        .insert(schema.umrahFlightGroups)
         .values([
           {
-            title: `Spec68 Land Only ${suffix}`,
-            slug: `s68-land-only-${suffix}`,
-            tier: "gold",
+            batchCode: `S68-LAND-${suffix.toUpperCase()}`,
+            supplierId: supId,
+            vendorExternalRef: `s68-land-fg-${suffix}`,
             packageMode: "land_only",
             durationDays: 10,
-            makkahNights: 5,
-            madinahNights: 5,
-            quadPricePkr: 150_000,
-            triplePricePkr: 170_000,
-            doublePricePkr: 195_000,
-            supplierId: supId,
-            isActive: true,
+            totalSeats: 0,
+            bookedSeats: 0,
+            status: "open",
           },
           {
-            title: `Spec68 With Flight Past ${suffix}`,
-            slug: `s68-with-flight-${suffix}`,
-            tier: "gold",
-            packageMode: "with_flight",
-            durationDays: 14,
-            makkahNights: 7,
-            madinahNights: 6,
-            airlineId: airlineId || null,
-            quadPricePkr: 250_000,
-            triplePricePkr: 270_000,
-            doublePricePkr: 300_000,
+            batchCode: `S68-PAST-${suffix.toUpperCase()}`,
             supplierId: supId,
-            isActive: true,
+            vendorExternalRef: `s68-past-fg-${suffix}`,
+            packageMode: "with_flight",
+            departureCityId: departureCityId || null,
+            arrivalAirportCode: "JED",
+            airlineId: airlineId || null,
+            departureDate: "2027-01-10",
+            returnDate: "2027-01-24",
+            durationDays: 14,
+            totalSeats: 20,
+            bookedSeats: 20,
+            status: "sold_out",
           },
         ])
-        .returning({ id: schema.groupPackages.id })
-      createdPackageIds.push(landPkg!.id, flightPkg!.id)
+        .returning({ id: schema.umrahFlightGroups.id })
+      createdFlightGroupIds.push(landFg!.id, flightFg!.id)
 
-      if (departureCityId) {
-        await db.insert(schema.groupDepartures).values({
-          packageId: flightPkg!.id,
-          batchCode: `S68-PAST-${suffix}`,
-          departureCityId,
-          departureDate: "2027-01-10",
-          returnDate: "2027-01-24",
-          totalSeats: 20,
-          bookedSeats: 20,
-          status: "sold_out",
-        })
-      }
+      const [landOpt, flightOpt] = await db
+        .insert(schema.umrahPackageOptions)
+        .values([
+          {
+            flightGroupId: landFg!.id,
+            title: `Spec68 Land Only ${suffix}`,
+            slug: `s68-land-only-${suffix}`,
+            optionCode: `S68L-${suffix.toUpperCase()}`,
+            tier: "4_star",
+            supplierId: supId,
+            vendorExternalRef: `s68-land-opt-${suffix}`,
+            totalMakkahNights: 5,
+            totalMadinahNights: 5,
+            quadPkr: 150_000,
+            triplePkr: 170_000,
+            doublePkr: 195_000,
+            leadPricePkr: 150_000,
+            isLeadOption: true,
+            isPublished: true,
+          },
+          {
+            flightGroupId: flightFg!.id,
+            title: `Spec68 With Flight Past ${suffix}`,
+            slug: `s68-with-flight-${suffix}`,
+            optionCode: `S68F-${suffix.toUpperCase()}`,
+            tier: "4_star",
+            supplierId: supId,
+            vendorExternalRef: `s68-past-opt-${suffix}`,
+            totalMakkahNights: 7,
+            totalMadinahNights: 6,
+            quadPkr: 250_000,
+            triplePkr: 270_000,
+            doublePkr: 300_000,
+            leadPricePkr: 250_000,
+            isLeadOption: true,
+            isPublished: true,
+          },
+        ])
+        .returning({ id: schema.umrahPackageOptions.id })
+      createdOptionIds.push(landOpt!.id, flightOpt!.id)
 
       const [expiredRate, activeRate] = await db
-        .insert(schema.vendorCatalogRates)
+        .insert(schema.visaRateCards)
         .values([
           {
             supplierId: supId,
-            rateKind: "umrah_visa",
-            vendorRef: `s68-visa-exp-${suffix}`,
-            title: "Expired SAR Visa Rate",
+            vendorRateRef: `s68-visa-exp-${suffix}`,
+            visaBundleType: "visa_only",
+            durationBand: "short_term_30d",
             currency: "SAR",
-            roePkrPerSar: 75.5,
+            adultPayable: 500,
+            vendorRoePkrPerSar: 75.5,
+            dateScope: "dated_slab",
             validFrom: "2026-12-01",
             validUntil: "2027-01-10",
-            primaryNetPkr: 38_000,
-            isActive: true,
+            hygieneStatus: "active",
           },
           {
             supplierId: supId,
-            rateKind: "umrah_visa",
-            vendorRef: `s68-visa-ok-${suffix}`,
-            title: "Active SAR Visa Rate",
+            vendorRateRef: `s68-visa-ok-${suffix}`,
+            visaBundleType: "visa_only",
+            durationBand: "short_term_30d",
             currency: "SAR",
-            roePkrPerSar: 75.5,
+            adultPayable: 515,
+            vendorRoePkrPerSar: 75.5,
+            dateScope: "dated_slab",
             validFrom: "2027-01-01",
             validUntil: "2027-03-01",
-            primaryNetPkr: 39_000,
-            isActive: true,
+            hygieneStatus: "active",
           },
         ])
-        .returning({ id: schema.vendorCatalogRates.id })
-      createdCatalogRateIds.push(expiredRate!.id, activeRate!.id)
+        .returning({ id: schema.visaRateCards.id })
+      createdVisaRateCardIds.push(expiredRate!.id, activeRate!.id)
 
       const sweep = await runNightlyExpiredInventorySweep(db, now)
       expect(sweep.bumpedRevision).not.toBeNull()
 
       const [landAfter] = await db
-        .select({ isActive: schema.groupPackages.isActive })
-        .from(schema.groupPackages)
-        .where(eq(schema.groupPackages.id, landPkg!.id))
-      expect(landAfter?.isActive).toBe(true)
+        .select({ isPublished: schema.umrahPackageOptions.isPublished })
+        .from(schema.umrahPackageOptions)
+        .where(eq(schema.umrahPackageOptions.id, landOpt!.id))
+      expect(landAfter?.isPublished).toBe(true)
+
+      const [flightFgAfter] = await db
+        .select({
+          status: schema.umrahFlightGroups.status,
+          closedReason: schema.umrahFlightGroups.closedReason,
+        })
+        .from(schema.umrahFlightGroups)
+        .where(eq(schema.umrahFlightGroups.id, flightFg!.id))
+      expect(flightFgAfter?.status).toBe("closed")
+      expect(flightFgAfter?.closedReason).toBe("expired")
 
       const [flightAfter] = await db
-        .select({ isActive: schema.groupPackages.isActive })
-        .from(schema.groupPackages)
-        .where(eq(schema.groupPackages.id, flightPkg!.id))
-      expect(flightAfter?.isActive).toBe(false)
+        .select({ isPublished: schema.umrahPackageOptions.isPublished })
+        .from(schema.umrahPackageOptions)
+        .where(eq(schema.umrahPackageOptions.id, flightOpt!.id))
+      expect(flightAfter?.isPublished).toBe(false)
 
       const [expRateAfter] = await db
-        .select({ isActive: schema.vendorCatalogRates.isActive })
-        .from(schema.vendorCatalogRates)
-        .where(eq(schema.vendorCatalogRates.id, expiredRate!.id))
+        .select({ hygieneStatus: schema.visaRateCards.hygieneStatus })
+        .from(schema.visaRateCards)
+        .where(eq(schema.visaRateCards.id, expiredRate!.id))
       const [okRateAfter] = await db
-        .select({ isActive: schema.vendorCatalogRates.isActive })
-        .from(schema.vendorCatalogRates)
-        .where(eq(schema.vendorCatalogRates.id, activeRate!.id))
-      expect(expRateAfter?.isActive).toBe(false)
-      expect(okRateAfter?.isActive).toBe(true)
+        .select({ hygieneStatus: schema.visaRateCards.hygieneStatus })
+        .from(schema.visaRateCards)
+        .where(eq(schema.visaRateCards.id, activeRate!.id))
+      expect(expRateAfter?.hygieneStatus).toBe("ignored")
+      expect(okRateAfter?.hygieneStatus).toBe("active")
     },
     60_000
   )

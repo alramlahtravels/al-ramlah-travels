@@ -1,0 +1,33 @@
+[Unit]
+Description=Al Ramlah Travels Al-Saboor Travels MCP Coordinator (127.0.0.1:8797, Pure HTTP)
+After=network-online.target
+PartOf=alramlah-mcp-coordinators.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/alramlah/alsaboor-mcp
+Environment=NODE_ENV=production
+Environment=ALSABOOR_MCP_PORT=8797
+Environment=ALSABOOR_MCP_HOME=/var/lib/alramlah/mcp/alsaboor
+Environment=ALSABOOR_MCP_ENV_FILE=/etc/alramlah/env/mcp-alsaboor.env
+EnvironmentFile=/etc/alramlah/env/mcp-alsaboor.env
+Environment=ALSABOOR_MCP_HOST=127.0.0.1
+# Canonical non-symlinked entrypoint for pure-HTTP Dual-PHP + Sabre GDS/NDC coordinator.
+ExecStart=/usr/bin/node /opt/alramlah/alsaboor-mcp/dist/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+UMask=0077
+MemoryHigh=96M
+MemoryMax=128M
+CPUQuota=50%
+TasksMax=64
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=alramlah-mcp-alsaboor
+
+[Install]
+WantedBy=alramlah-mcp-coordinators.target

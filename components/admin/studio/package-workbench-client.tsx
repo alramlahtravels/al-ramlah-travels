@@ -490,9 +490,22 @@ function CloneBatchDialogBody({
       }
 
       const hydrated = res.clonedBatches.map((b) => {
-        const city = cityById.get(b.departureCityId)
+        const city = b.departureCityId
+          ? cityById.get(b.departureCityId)
+          : undefined
         return {
-          ...b,
+          id: b.id,
+          packageId: pkg.id ?? "",
+          batchCode: b.batchCode,
+          departureCityId: b.departureCityId ?? "",
+          departureDate: b.departureDate ?? "",
+          returnDate: b.returnDate ?? "",
+          totalSeats: b.totalSeats,
+          bookedSeats: b.bookedSeats,
+          status: b.status,
+          outboundFlightNumber: b.outboundFlightNo,
+          returnFlightNumber: b.returnFlightNo,
+          baggageAllowance: b.baggageLabel,
           departureCity: city
             ? {
                 id: city.id,

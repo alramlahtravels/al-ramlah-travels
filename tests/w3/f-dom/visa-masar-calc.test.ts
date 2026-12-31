@@ -181,7 +181,7 @@ describe("T-010 (OD-09a): Unified Visa & Nusuk Masar Duration/Tariff Calculator"
 
   it("aligns calculateApplicationRateHints visaHint between Visa Only fixed PKR and Visa+Hotels Masar FX", () => {
     const catalog = {
-      visaRates: [
+      visaRateCards: [
         {
           tier: "short_term" as const,
           pricePkr: 42_500,

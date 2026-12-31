@@ -1,8 +1,7 @@
-import { relations, sql } from "drizzle-orm"
+import { sql } from "drizzle-orm"
 import {
   boolean,
   check,
-  date,
   doublePrecision,
   index,
   integer,
@@ -15,7 +14,6 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core"
-import { user } from "./auth"
 
 // ==========================================
 // CATALOG ENUM DEFINITIONS
@@ -66,51 +64,6 @@ export const sectorPointTypeEnum = pgEnum("sector_point_type", [
   "airport",
   "hotel",
 ])
-
-// ==========================================
-// DYNAMIC VISA PRICING
-// ==========================================
-
-export const visaRates = pgTable(
-  "visa_rates",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    tier: visaTierEnum("tier").notNull().unique(),
-    label: text("label").notNull(),
-    maxDays: integer("max_days").notNull(),
-    pricePkr: integer("price_pkr").notNull(),
-    priceSar: integer("price_sar").notNull().default(470),
-    withoutMasarPriceSar: integer("without_masar_price_sar")
-      .notNull()
-      .default(470),
-    withMasar10DaysSar: integer("with_masar_10_days_sar")
-      .notNull()
-      .default(500),
-    withMasar15DaysSar: integer("with_masar_15_days_sar")
-      .notNull()
-      .default(515),
-    withMasar21DaysSar: integer("with_masar_21_days_sar")
-      .notNull()
-      .default(530),
-    withMasar28DaysSar: integer("with_masar_28_days_sar")
-      .notNull()
-      .default(545),
-    notes: text("notes"),
-    updatedByUserId: text("updated_by_user_id").references(() => user.id, {
-      onDelete: "set null",
-    }),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-  },
-  (table) => [
-    check(
-      "chk_visa_rates_positive",
-      sql`${table.maxDays} > 0 AND ${table.pricePkr} >= 0 AND ${table.priceSar} >= 0`
-    ),
-  ]
-)
 
 // ==========================================
 // FLIGHTS REFERENCE CATALOG
@@ -195,25 +148,6 @@ export const hotels = pgTable(
       .$type<("room_only" | "breakfast" | "half_board" | "full_board")[]>()
       .notNull()
       .default(["room_only", "breakfast", "half_board", "full_board"]),
-    breakfastPriceSarPerPax: integer("breakfast_price_sar_per_pax")
-      .notNull()
-      .default(25),
-    lunchPriceSarPerPax: integer("lunch_price_sar_per_pax")
-      .notNull()
-      .default(35),
-    dinnerPriceSarPerPax: integer("dinner_price_sar_per_pax")
-      .notNull()
-      .default(35),
-    fullBoardPriceSarPerPax: integer("full_board_price_sar_per_pax")
-      .notNull()
-      .default(85),
-    sharingPriceSar: integer("sharing_price_sar").notNull().default(0),
-    roomPriceSar: integer("room_price_sar").notNull().default(0),
-    quadPriceSar: integer("quad_price_sar").notNull().default(0),
-    triplePriceSar: integer("triple_price_sar").notNull().default(0),
-    doublePriceSar: integer("double_price_sar").notNull().default(0),
-    validFrom: date("valid_from"),
-    validUntil: date("valid_until"),
     locationNotes: text("location_notes"),
     googleMapsUrl: text("google_maps_url"),
     latitude: doublePrecision("latitude"),
@@ -329,60 +263,6 @@ export const transportSectors = pgTable(
   },
   (table) => [index("idx_sector_active").on(table.isActive)]
 )
-
-// ==========================================
-// 2D ROUTE SECTOR × VEHICLE RATE MATRIX
-// ==========================================
-
-export const transportRates = pgTable(
-  "transport_rates",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    sectorId: uuid("sector_id")
-      .notNull()
-      .references(() => transportSectors.id, { onDelete: "restrict" }),
-    vehicleId: uuid("vehicle_id")
-      .notNull()
-      .references(() => vehicles.id, { onDelete: "restrict" }),
-    rateSar: integer("rate_sar").notNull(),
-    ratePkrOverride: integer("rate_pkr_override"),
-    notes: text("notes"),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-  },
-  (table) => [
-    uniqueIndex("idx_transport_rate_sector_vehicle").on(
-      table.sectorId,
-      table.vehicleId
-    ),
-    index("idx_transport_rate_vehicle").on(table.vehicleId),
-    check("chk_transport_rates_non_negative", sql`${table.rateSar} >= 0`),
-  ]
-)
-
-export const transportRatesRelations = relations(transportRates, ({ one }) => ({
-  sector: one(transportSectors, {
-    fields: [transportRates.sectorId],
-    references: [transportSectors.id],
-  }),
-  vehicle: one(vehicles, {
-    fields: [transportRates.vehicleId],
-    references: [vehicles.id],
-  }),
-}))
-
-export const transportSectorsRelations = relations(
-  transportSectors,
-  ({ many }) => ({
-    rates: many(transportRates),
-  })
-)
-
-export const vehiclesRelations = relations(vehicles, ({ many }) => ({
-  rates: many(transportRates),
-}))
 
 // ==========================================
 // SACRED ZIYARAT SITES

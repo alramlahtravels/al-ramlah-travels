@@ -150,20 +150,6 @@ const rawEnvSchema = z.object({
     .min(24, "VENDOR_SYNC_TOKEN must be at least 24 characters long")
     .optional(),
 
-  // Native Social Publishing OAuth & App-Review Feature Flags (OD-11)
-  FACEBOOK_CLIENT_ID: z.string().optional(),
-  FACEBOOK_CLIENT_SECRET: z.string().optional(),
-  TIKTOK_CLIENT_KEY: z.string().optional(),
-  TIKTOK_CLIENT_SECRET: z.string().optional(),
-  TIKTOK_REDIRECT_BASE_URL: z.string().optional(),
-  TIKTOK_DIRECT_POST_APPROVED: z.string().optional(),
-  GOOGLE_OAUTH_CLIENT_ID: z.string().optional(),
-  GOOGLE_OAUTH_CLIENT_SECRET: z.string().optional(),
-  GBP_API_APPROVED: z.string().optional(),
-
-  // Composio Managed OAuth Bridge
-  COMPOSIO_API_KEY: z.string().optional(),
-
   // Optional Production Observability & Funnel Analytics (`Spec 0037`)
   NEXT_PUBLIC_POSTHOG_KEY: z.string().optional(),
   NEXT_PUBLIC_POSTHOG_REGION: z.enum(["us", "eu"]).optional(),
@@ -184,10 +170,6 @@ const rawEnvSchema = z.object({
       "INDEXNOW_KEY must be 8–128 alphanumeric or hyphen characters"
     )
     .optional(),
-
-  // Legacy Optional Social Bridge Keys (kept optional for backward type compatibility)
-  POSTIZ_API_URL: z.string().optional(),
-  POSTIZ_API_KEY: z.string().optional(),
 })
 
 export type ParsedEnv = Omit<
@@ -197,8 +179,6 @@ export type ParsedEnv = Omit<
   BETTER_AUTH_URL: string
   NEXT_PUBLIC_APP_URL: string
   EMAIL_FROM: string
-  TIKTOK_DIRECT_POST_ENABLED: boolean
-  GBP_API_ENABLED: boolean
 }
 
 function isTruthyFlag(val?: string): boolean {
@@ -378,8 +358,6 @@ export function parseEnv(
     EMAIL_FROM:
       data.EMAIL_FROM?.trim() ||
       "Al Ramlah Travels <concierge@alramlahtravels.com>",
-    TIKTOK_DIRECT_POST_ENABLED: isTruthyFlag(data.TIKTOK_DIRECT_POST_APPROVED),
-    GBP_API_ENABLED: isTruthyFlag(data.GBP_API_APPROVED),
   }
 }
 

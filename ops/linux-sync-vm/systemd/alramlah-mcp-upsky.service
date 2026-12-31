@@ -1,7 +1,6 @@
 [Unit]
-Description=Al Ramlah Travels UpSky MCP Coordinator (127.0.0.1:8788, CDP-backed)
-After=network-online.target alramlah-cdp-upsky.service
-Wants=alramlah-cdp-upsky.service
+Description=Al Ramlah Travels UpSky MCP Coordinator (127.0.0.1:8788, Pure HTTP)
+After=network-online.target
 PartOf=alramlah-mcp-coordinators.target
 
 [Service]
@@ -9,7 +8,6 @@ Type=simple
 WorkingDirectory=/opt/alramlah/upsky-mcp
 Environment=NODE_ENV=production
 Environment=UPSKY_MCP_PORT=8788
-Environment=UPSKY_MCP_CDP_PORT=9334
 Environment=UPSKY_MCP_HOME=/var/lib/alramlah/mcp/upsky
 Environment=UPSKY_MCP_CREDENTIALS_FILE=/etc/alramlah/env/mcp-upsky.env
 EnvironmentFile=/etc/alramlah/env/mcp-upsky.env
@@ -22,8 +20,8 @@ TimeoutStopSec=15
 KillSignal=SIGTERM
 NoNewPrivileges=yes
 UMask=0077
-MemoryHigh=256M
-MemoryMax=384M
+MemoryHigh=128M
+MemoryMax=192M
 CPUQuota=50%
 TasksMax=64
 StandardInput=null

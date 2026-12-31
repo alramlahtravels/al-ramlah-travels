@@ -486,28 +486,45 @@ export const customJourneyApplicationSchema = z
  */
 export const customUmrahApplicationSchema = customJourneyApplicationSchema
 
-export const groupBookingSchema = z.object({
-  groupPackageId: z.string().uuid(),
-  groupDepartureId: z.string().uuid().optional().nullable().or(z.literal("")),
-  selectedRoomType: z.enum(["sharing", "quint", "double", "triple", "quad"]),
-  selectedMultiHotelOptionCode: z.string().trim().max(160).optional(),
-  preferredArrivalDate: isoDateFieldSchema.optional().nullable().or(z.literal("")),
-  ownFlightDetails: z
-    .string()
-    .trim()
-    .max(300, "Own flight details cannot exceed 300 characters")
-    .optional()
-    .nullable(),
-  passengers: passengerCountsSchema.and(
-    z.object({
-      childrenWithoutBed: z.number().int().min(0).max(20).default(0).optional(),
-    })
-  ),
-  contact: customerContactSchema,
-  clientSubmissionId: z.string().trim().min(8).max(64).optional(),
-  honeypot: z.string().max(0, "Automated submission rejected").optional(),
-  attribution: strictAttributionSchema.optional(),
-})
+export const groupBookingSchema = z
+  .object({
+    packageOptionId: z.string().uuid().optional().nullable().or(z.literal("")),
+    flightGroupId: z.string().uuid().optional().nullable().or(z.literal("")),
+    groupPackageId: z.string().uuid().optional().nullable().or(z.literal("")),
+    groupDepartureId: z.string().uuid().optional().nullable().or(z.literal("")),
+    selectedRoomType: z.enum(["sharing", "quint", "double", "triple", "quad"]),
+    selectedMultiHotelOptionCode: z.string().trim().max(160).optional(),
+    preferredArrivalDate: isoDateFieldSchema.optional().nullable().or(z.literal("")),
+    ownFlightDetails: z
+      .string()
+      .trim()
+      .max(300, "Own flight details cannot exceed 300 characters")
+      .optional()
+      .nullable(),
+    passengers: passengerCountsSchema.and(
+      z.object({
+        childrenWithoutBed: z.number().int().min(0).max(20).default(0).optional(),
+      })
+    ),
+    contact: customerContactSchema,
+    clientSubmissionId: z.string().trim().min(8).max(64).optional(),
+    honeypot: z.string().max(0, "Automated submission rejected").optional(),
+    attribution: strictAttributionSchema.optional(),
+  })
+  .superRefine((data, ctx) => {
+    const resolvedOptionId = (
+      data.packageOptionId ||
+      data.groupPackageId ||
+      ""
+    ).trim()
+    if (!resolvedOptionId) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["packageOptionId"],
+        message: "A valid Umrah package option ID is required",
+      })
+    }
+  })
 
 /**
  * Signature compatibility alias (`T-012`).

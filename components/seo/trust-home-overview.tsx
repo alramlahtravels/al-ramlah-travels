@@ -94,11 +94,9 @@ export interface SanitizedHomePlannerCatalog {
 
 /**
  * Projects strictly public-safe fields for `CustomJourneyBuilder` (`SEO-002`, `SEO-023`, `CONST-SEO-03`, `PUB-05`).
- * Explicitly omits wholesale supplier SAR columns (`priceSar`, `withoutMasarPriceSar`, `withMasar10DaysSar`,
- * `withMasar15DaysSar`, `withMasar21DaysSar`, `withMasar28DaysSar`, `sharingPriceSar`, `roomPriceSar`,
- * `quadPriceSar`, `triplePriceSar`, `doublePriceSar`, `breakfastPriceSarPerPax`, `lunchPriceSarPerPax`,
- * `dinnerPriceSarPerPax`, `fullBoardPriceSarPerPax`, `defaultRateSar`, `ziyaratRateSar`,
- * `sharedBusRateSarPerPax`, `terminalParkingFeeSar`) and staff audit columns (`updatedByUserId`)
+ * Explicitly omits all wholesale supplier SAR columns (`priceSar`, `withoutMasarPriceSar`, `withMasar*Sar`,
+ * hotel nightly/meal SAR rates, `defaultRateSar`, `ziyaratRateSar`, `sharedBusRateSarPerPax`,
+ * `terminalParkingFeeSar`) and staff audit columns (`updatedByUserId`)
  * so they are never serialized into RSC Flight HTML.
  */
 export function sanitizeHomePlannerCatalog<
@@ -144,8 +142,6 @@ export function sanitizeHomePlannerCatalog<
       availableMealPlans: Array.isArray(hotel.availableMealPlans)
         ? hotel.availableMealPlans
         : ["room_only", "breakfast", "half_board", "full_board"],
-      validFrom: hotel.validFrom ?? null,
-      validUntil: hotel.validUntil ?? null,
       locationNotes: hotel.locationNotes ?? null,
       isFeatured: hotel.isFeatured,
       isActive: true,

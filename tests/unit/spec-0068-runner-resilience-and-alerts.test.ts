@@ -179,9 +179,6 @@ vi.mock("@/db", () => {
         if (table === schema.suppliers) {
           return makeChain(mockRouteState.suppliers)
         }
-        if (table === schema.socialIntegrations) {
-          return makeChain([{ value: 2 }])
-        }
         if (table === schema.agencySettings) {
           return makeChain([{ ibanVerified: true }])
         }
@@ -1002,10 +999,11 @@ describe("Spec 0068 AC-4 & AC-5: OS-Agnostic Runner Resilience, Structured Alert
       departureDateFrom: "2026-12-23",
     })
 
-    // CDP LocalCore blocked on scheduled runs (including ECONNREFUSED)
+    // CDP LocalCore guard remains enforced if any endpoint config marks usesCdp: true
+    expect(cfg.upsky.usesCdp).toBe(false)
     const loaderSpy = vi.fn(async () => ({ exportAlramlah: async () => ({}) }))
     await expect(
-      invokeMcpEndpoint(cfg.upsky, "exportAlramlah", {}, {
+      invokeMcpEndpoint({ ...cfg.upsky, usesCdp: true }, "exportAlramlah", {}, {
         isScheduledRun: true,
         fetchImpl: async () => {
           throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:8788"), {

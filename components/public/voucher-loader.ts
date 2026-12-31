@@ -220,16 +220,17 @@ export async function resolvePublicVoucherByToken(
         },
         departureCity: true,
         preferredAirline: true,
-        groupPackage: {
+        packageOption: {
           with: {
-            makkahHotel: true,
-            madinahHotel: true,
-            airline: true,
+            stayLegs: {
+              orderBy: (legs, { asc }) => [asc(legs.legOrder)],
+            },
           },
         },
-        groupDeparture: {
+        flightGroup: {
           with: {
             departureCity: true,
+            airline: true,
           },
         },
         groupTicket: true,
@@ -341,10 +342,52 @@ export async function resolvePublicVoucherByToken(
     })(),
     resolveGroupBookingItineraryWithSync({
       inquirySnapshotJson: publicSnapshot,
-      groupPackage: app.groupPackage,
+      groupPackage: app.packageOption
+        ? {
+            id: app.packageOption.id,
+            title: app.packageOption.title,
+            packageMode: app.flightGroup?.packageMode ?? null,
+            makkahNights: app.packageOption.totalMakkahNights,
+            madinahNights: app.packageOption.totalMadinahNights,
+            stayLegs: app.packageOption.stayLegs,
+            airline: app.flightGroup?.airline
+              ? {
+                  name: app.flightGroup.airline.name,
+                  iataCode: app.flightGroup.airline.iataCode,
+                }
+              : app.flightGroup?.airlineNameSnapshot
+                ? { name: app.flightGroup.airlineNameSnapshot }
+                : null,
+          }
+        : null,
       selectedHotelOptionCode: app.selectedHotelOptionCode,
       selectedRoomType: app.selectedRoomType,
-      groupDeparture: app.groupDeparture,
+      groupDeparture: app.flightGroup
+        ? {
+            batchCode: app.flightGroup.batchCode,
+            departureDate: app.flightGroup.departureDate,
+            returnDate: app.flightGroup.returnDate,
+            arrivalAirportCode: app.flightGroup.arrivalAirportCode,
+            outboundFlightNumber: app.flightGroup.outboundFlightNo,
+            returnFlightNumber: app.flightGroup.returnFlightNo,
+            flightScheduleSummary: null,
+            routingNote:
+              !app.flightGroup.isDirect && app.flightGroup.viaAirportCode
+                ? `1-Stop via ${app.flightGroup.viaAirportCode}`
+                : null,
+            baggageAllowance: app.flightGroup.baggageLabel,
+            isDirect: app.flightGroup.isDirect,
+            stopsCount: app.flightGroup.stopsCount,
+            viaAirportCode: app.flightGroup.viaAirportCode,
+            segmentsJson: app.flightGroup.segmentsJson,
+            departureCity: app.flightGroup.departureCity
+              ? {
+                  cityName: app.flightGroup.departureCity.cityName,
+                  airportCode: app.flightGroup.departureCity.airportCode,
+                }
+              : null,
+          }
+        : null,
       groupTicket: app.groupTicket,
       customerPriceNotes: app.customerPriceNotes,
       departureCity: app.departureCity,
@@ -368,7 +411,7 @@ export async function resolvePublicVoucherByToken(
   const resolvedPackageMode: "with_flight" | "land_only" | null =
     groupItinerary.packageMode ??
     publicSnapshot?.packageMode ??
-    app.groupPackage?.packageMode ??
+    app.flightGroup?.packageMode ??
     null
   const resolvedLandOnly =
     groupItinerary.landOnly ?? publicSnapshot?.landOnly ?? null
@@ -451,11 +494,11 @@ export async function resolvePublicVoucherByToken(
             : (app.groupTicket?.airlineNameSnapshot ??
               groupItinerary.flight?.airlineLabel ??
               null),
-      groupPackageTitle: app.groupPackage?.title ?? null,
+      groupPackageTitle: app.packageOption?.title ?? null,
       groupDepartureCode:
         publicSnapshot?.flight?.batchCode ??
-        (app.groupDeparture?.batchCode
-          ? maskPublicVendorCode(app.groupDeparture.batchCode) || null
+        (app.flightGroup?.batchCode
+          ? maskPublicVendorCode(app.flightGroup.batchCode) || null
           : null),
       selectedRoomType: groupItinerary.selectedRoomType,
       selectedHotelOptionCode: app.selectedHotelOptionCode ?? null,

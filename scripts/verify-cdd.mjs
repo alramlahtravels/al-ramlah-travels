@@ -396,6 +396,10 @@ function checkMultiHarnessMcpParity() {
     { key: "skypass", dirName: "skypass-mcp" },
     { key: "kpttravels", dirName: "kpttravels-mcp" },
     { key: "travelnetwork", dirName: "travelnetwork-mcp" },
+    { key: "alhaider", dirName: "alhaider-mcp" },
+    { key: "alsaboor", dirName: "alsaboor-mcp" },
+    { key: "mct", dirName: "mct-mcp" },
+    { key: "amaarshoaib", dirName: "amaarshoaib-mcp" },
   ]
   const vendorFingerprints = new Map(
     expectedVendorMcps.map((v) => [v.key, []])

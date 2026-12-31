@@ -3,7 +3,6 @@ import type { DbOrTx } from "@/db"
 import * as schema from "@/db/schema"
 import {
   parseInquirySnapshotJsonb,
-  parseMultiHotelOptionsJsonb,
   type FlightSegmentsJson,
   type InquirySnapshot,
   type InquirySnapshotBackupVendor,
@@ -12,8 +11,6 @@ import {
   type StayLeg,
 } from "@/db/schema/jsonb-parsers"
 import { getPktTodayIso, type CitySequence } from "@/lib/domain/date-chaining"
-import { buildMatrixOptionCode } from "@/lib/domain/inquiry-snapshot"
-import { expandVendorPayloadHotelOptions } from "@/lib/domain/vendor-sync-compact"
 import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
 
 export type ApplicationDriftSeverity = "none" | "info" | "warning" | "blocking"
@@ -727,8 +724,8 @@ export function evaluateApplicationVendorDriftPure(
   }
 }
 
-function pickPackageNetByRoom(
-  pkg: {
+function pickV2OptionNetByRoom(
+  opt: {
     netSharingPkr: number | null
     netQuintPkr: number | null
     netQuadPkr: number | null
@@ -737,79 +734,28 @@ function pickPackageNetByRoom(
   },
   roomType: InquirySnapshotPricing["selectedRoomType"]
 ): number | null {
-  if (roomType === "sharing") return pkg.netSharingPkr
-  if (roomType === "quint") return pkg.netQuintPkr
-  if (roomType === "triple") return pkg.netTriplePkr
-  if (roomType === "double") return pkg.netDoublePkr
-  return pkg.netQuadPkr
+  if (roomType === "sharing") return opt.netSharingPkr
+  if (roomType === "quint") return opt.netQuintPkr
+  if (roomType === "triple") return opt.netTriplePkr
+  if (roomType === "double") return opt.netDoublePkr
+  return opt.netQuadPkr
 }
 
-function pickPackageRetailByRoom(
-  pkg: {
-    sharingPricePkr: number
-    quintPricePkr: number
-    quadPricePkr: number
-    triplePricePkr: number
-    doublePricePkr: number
-  },
-  dep: {
-    sharingPriceOverridePkr: number | null
-    quintPriceOverridePkr: number | null
-    quadPriceOverridePkr: number | null
-    triplePriceOverridePkr: number | null
-    doublePriceOverridePkr: number | null
-  } | null,
-  roomType: InquirySnapshotPricing["selectedRoomType"]
-): number | null {
-  if (roomType === "sharing") {
-    return dep?.sharingPriceOverridePkr ?? pkg.sharingPricePkr ?? null
-  }
-  if (roomType === "quint") {
-    return dep?.quintPriceOverridePkr ?? pkg.quintPricePkr ?? null
-  }
-  if (roomType === "triple") {
-    return dep?.triplePriceOverridePkr ?? pkg.triplePricePkr ?? null
-  }
-  if (roomType === "double") {
-    return dep?.doublePriceOverridePkr ?? pkg.doublePricePkr ?? null
-  }
-  return dep?.quadPriceOverridePkr ?? pkg.quadPricePkr ?? null
-}
-
-function pickMultiOptionNetByRoom(
+function pickV2OptionRetailByRoom(
   opt: {
-    netSharingPkr?: number | null
-    netQuintPkr?: number | null
-    netQuadPkr?: number | null
-    netTriplePkr?: number | null
-    netDoublePkr?: number | null
+    sharingPkr: number | null
+    quintPkr: number | null
+    quadPkr: number | null
+    triplePkr: number | null
+    doublePkr: number | null
   },
   roomType: InquirySnapshotPricing["selectedRoomType"]
 ): number | null {
-  if (roomType === "sharing") return opt.netSharingPkr ?? null
-  if (roomType === "quint") return opt.netQuintPkr ?? null
-  if (roomType === "triple") return opt.netTriplePkr ?? null
-  if (roomType === "double") return opt.netDoublePkr ?? null
-  return opt.netQuadPkr ?? null
-}
-
-function pickExpandedNetByRoom(
-  opt: {
-    trueNetPkr: {
-      sharing: number | null
-      quint: number | null
-      quad: number | null
-      triple: number | null
-      double: number | null
-    }
-  },
-  roomType: InquirySnapshotPricing["selectedRoomType"]
-): number | null {
-  if (roomType === "sharing") return opt.trueNetPkr.sharing ?? null
-  if (roomType === "quint") return opt.trueNetPkr.quint ?? null
-  if (roomType === "triple") return opt.trueNetPkr.triple ?? null
-  if (roomType === "double") return opt.trueNetPkr.double ?? null
-  return opt.trueNetPkr.quad ?? null
+  if (roomType === "sharing") return opt.sharingPkr
+  if (roomType === "quint") return opt.quintPkr
+  if (roomType === "triple") return opt.triplePkr
+  if (roomType === "double") return opt.doublePkr
+  return opt.quadPkr
 }
 
 function deriveBookingKind(
@@ -912,8 +858,8 @@ function buildEmptyDriftReport(now: Date): ApplicationVendorDriftReport {
 
 /**
  * Evaluates live vendor pricing/availability drift for an application against current
- * `group_packages`, `group_departures`, `group_tickets`, `vendor_sync_items`, and competing
- * backup offers matching `canonicalFlightKey` / `canonicalTicketKey` (`Spec 0067`).
+ * V2 `umrah_package_options`, `umrah_flight_groups`, `group_tickets`, `vendor_sync_items`,
+ * and competing backup offers matching `canonicalFlightKey` / `canonicalTicketKey` (`Spec 0067`, `0087`).
  * Strictly intended for server-side drift gating & `super_admin` inspection (`T-061`).
  */
 export async function evaluateApplicationVendorDrift(
@@ -933,8 +879,8 @@ export async function evaluateApplicationVendorDrift(
       childrenWithoutBed: schema.applications.childrenWithoutBed,
       infants: schema.applications.infants,
       bedAndSeatCount: schema.applications.bedAndSeatCount,
-      groupPackageId: schema.applications.groupPackageId,
-      groupDepartureId: schema.applications.groupDepartureId,
+      packageOptionId: schema.applications.packageOptionId,
+      flightGroupId: schema.applications.flightGroupId,
       groupTicketId: schema.applications.groupTicketId,
       selectedRoomType: schema.applications.selectedRoomType,
       selectedHotelOptionCode: schema.applications.selectedHotelOptionCode,
@@ -957,7 +903,7 @@ export async function evaluateApplicationVendorDrift(
   const bookingKind = deriveBookingKind(
     snapshot,
     appRow.source,
-    Boolean(appRow.groupPackageId || appRow.groupDepartureId),
+    Boolean(appRow.packageOptionId || appRow.flightGroupId),
     Boolean(appRow.groupTicketId)
   )
 
@@ -995,276 +941,192 @@ export async function evaluateApplicationVendorDrift(
   const liveOffers: LiveBackupVendorOffer[] = []
   const supplierNameById = new Map<string, string>()
 
-  if (bookingKind === "group_package" && (appRow.groupPackageId || appRow.groupDepartureId)) {
-    const depRow = appRow.groupDepartureId
+  if (
+    bookingKind === "group_package" &&
+    (appRow.packageOptionId || appRow.flightGroupId)
+  ) {
+    const fgRow = appRow.flightGroupId
       ? (
           await dbOrTx
             .select({
-              id: schema.groupDepartures.id,
-              packageId: schema.groupDepartures.packageId,
-              status: schema.groupDepartures.status,
-              departureDate: schema.groupDepartures.departureDate,
-              totalSeats: schema.groupDepartures.totalSeats,
-              bookedSeats: schema.groupDepartures.bookedSeats,
-              canonicalFlightKey: schema.groupDepartures.canonicalFlightKey,
-              vendorExternalRef: schema.groupDepartures.vendorExternalRef,
+              id: schema.umrahFlightGroups.id,
+              status: schema.umrahFlightGroups.status,
+              departureDate: schema.umrahFlightGroups.departureDate,
+              totalSeats: schema.umrahFlightGroups.totalSeats,
+              bookedSeats: schema.umrahFlightGroups.bookedSeats,
+              canonicalFlightKey: schema.umrahFlightGroups.canonicalFlightKey,
+              vendorExternalRef: schema.umrahFlightGroups.vendorExternalRef,
+              archivedAt: schema.umrahFlightGroups.archivedAt,
             })
-            .from(schema.groupDepartures)
-            .where(eq(schema.groupDepartures.id, appRow.groupDepartureId))
+            .from(schema.umrahFlightGroups)
+            .where(eq(schema.umrahFlightGroups.id, appRow.flightGroupId))
             .limit(1)
-        ).find((d) => d && d.id === appRow.groupDepartureId) ?? null
+        ).find((g) => g && g.id === appRow.flightGroupId) ?? null
       : null
 
-    const targetPackageId = appRow.groupPackageId ?? depRow?.packageId ?? null
-    const pkgRow = targetPackageId
+    const optRow = appRow.packageOptionId
       ? (
           await dbOrTx
             .select({
-              id: schema.groupPackages.id,
-              isActive: schema.groupPackages.isActive,
-              supplierId: schema.groupPackages.supplierId,
-              vendorExternalRef: schema.groupPackages.vendorExternalRef,
-              multiHotelOptions: schema.groupPackages.multiHotelOptions,
-              netSharingPkr: schema.groupPackages.netSharingPkr,
-              netQuintPkr: schema.groupPackages.netQuintPkr,
-              netQuadPkr: schema.groupPackages.netQuadPkr,
-              netTriplePkr: schema.groupPackages.netTriplePkr,
-              netDoublePkr: schema.groupPackages.netDoublePkr,
-              netChildWithoutBedPkr: schema.groupPackages.netChildWithoutBedPkr,
-              netInfantPkr: schema.groupPackages.netInfantPkr,
+              id: schema.umrahPackageOptions.id,
+              flightGroupId: schema.umrahPackageOptions.flightGroupId,
+              isPublished: schema.umrahPackageOptions.isPublished,
+              archivedAt: schema.umrahPackageOptions.archivedAt,
+              supplierId: schema.umrahPackageOptions.supplierId,
+              vendorExternalRef: schema.umrahPackageOptions.vendorExternalRef,
+              sharingPkr: schema.umrahPackageOptions.sharingPkr,
+              quintPkr: schema.umrahPackageOptions.quintPkr,
+              quadPkr: schema.umrahPackageOptions.quadPkr,
+              triplePkr: schema.umrahPackageOptions.triplePkr,
+              doublePkr: schema.umrahPackageOptions.doublePkr,
+              netSharingPkr: schema.umrahPackageOptions.netSharingPkr,
+              netQuintPkr: schema.umrahPackageOptions.netQuintPkr,
+              netQuadPkr: schema.umrahPackageOptions.netQuadPkr,
+              netTriplePkr: schema.umrahPackageOptions.netTriplePkr,
+              netDoublePkr: schema.umrahPackageOptions.netDoublePkr,
+              netCwbPkr: schema.umrahPackageOptions.netCwbPkr,
+              netInfantPkr: schema.umrahPackageOptions.netInfantPkr,
             })
-            .from(schema.groupPackages)
-            .where(eq(schema.groupPackages.id, targetPackageId))
+            .from(schema.umrahPackageOptions)
+            .where(eq(schema.umrahPackageOptions.id, appRow.packageOptionId))
             .limit(1)
-        ).find((p) => p && p.id === targetPackageId) ?? null
+        ).find((o) => o && o.id === appRow.packageOptionId) ?? null
       : null
 
-    const syncRows = targetPackageId
-      ? (
-          await dbOrTx
-            .select({
-              vendorExternalRef: schema.vendorSyncItems.vendorExternalRef,
-              status: schema.vendorSyncItems.status,
-              publishedPackageId: schema.vendorSyncItems.publishedPackageId,
-              payloadJson: schema.vendorSyncItems.payloadJson,
-            })
-            .from(schema.vendorSyncItems)
-            .where(
-              and(
-                eq(schema.vendorSyncItems.publishedPackageId, targetPackageId),
-                eq(schema.vendorSyncItems.itemKind, "umrah_package")
-              )
-            )
-            .limit(30)
-        ).filter((r) => r && r.publishedPackageId === targetPackageId)
-      : []
+    const resolvedFgRow =
+      fgRow ??
+      (optRow?.flightGroupId
+        ? (
+            await dbOrTx
+              .select({
+                id: schema.umrahFlightGroups.id,
+                status: schema.umrahFlightGroups.status,
+                departureDate: schema.umrahFlightGroups.departureDate,
+                totalSeats: schema.umrahFlightGroups.totalSeats,
+                bookedSeats: schema.umrahFlightGroups.bookedSeats,
+                canonicalFlightKey: schema.umrahFlightGroups.canonicalFlightKey,
+                vendorExternalRef: schema.umrahFlightGroups.vendorExternalRef,
+                archivedAt: schema.umrahFlightGroups.archivedAt,
+              })
+              .from(schema.umrahFlightGroups)
+              .where(eq(schema.umrahFlightGroups.id, optRow.flightGroupId))
+              .limit(1)
+          ).find((g) => g && g.id === optRow.flightGroupId) ?? null
+        : null)
 
-    const activeSyncRows = syncRows.filter(
-      (r) => r.status === "published" || r.status === "staged"
-    )
     const removedMatchingRef = Boolean(
-      vendorExternalRefSnapshot &&
-        syncRows.some(
-          (r) =>
-            r.vendorExternalRef === vendorExternalRefSnapshot &&
-            r.status === "removed_upstream"
-        )
+      optRow && (optRow.archivedAt !== null || !optRow.isPublished)
+    )
+    const candidateUnitNet = optRow
+      ? pickV2OptionNetByRoom(optRow, roomType)
+      : null
+    const candidateUnitRetail = optRow
+      ? pickV2OptionRetailByRoom(optRow, roomType)
+      : null
+    const liveRoomTierDropped = Boolean(
+      optRow &&
+        !(typeof candidateUnitNet === "number" && candidateUnitNet > 0) &&
+        !(typeof candidateUnitRetail === "number" && candidateUnitRetail > 0)
     )
 
-    let liveOptionMatched: boolean | null = null
-    let liveRoomTierDropped = false
-    let liveUnitNetPkr: number | null = pkgRow
-      ? pickPackageNetByRoom(pkgRow, roomType)
-      : null
-    let liveCwbNetPkr: number | null = pkgRow?.netChildWithoutBedPkr ?? null
-    let liveInfantNetPkr: number | null = pkgRow?.netInfantPkr ?? null
-
-    const multiOptions = pkgRow
-      ? parseMultiHotelOptionsJsonb(pkgRow.multiHotelOptions)
-      : []
-    const optionTargetLower = selectedOptionRef?.toLowerCase() ?? null
-
-    if (optionTargetLower && pkgRow) {
-      let found = false
-      for (const syncRow of activeSyncRows) {
-        const expanded = expandVendorPayloadHotelOptions(syncRow.payloadJson)
-        for (let optIdx = 0; optIdx < expanded.length; optIdx++) {
-          const opt = expanded[optIdx]!
-          const rawRef = opt.optionRef.trim() || `opt-${optIdx}`
-          const hashed = buildMatrixOptionCode(pkgRow.id, rawRef).toLowerCase()
-          if (
-            rawRef.toLowerCase() === optionTargetLower ||
-            hashed === optionTargetLower ||
-            opt.title.trim().toLowerCase() === optionTargetLower
-          ) {
-            found = true
-            const candidateNet = pickExpandedNetByRoom(opt, roomType)
-            // FLOW-07: Dropped room tier on a matched hotel option MUST NOT fall back to lead package net!
-            if (typeof candidateNet === "number" && candidateNet > 0) {
-              liveUnitNetPkr = candidateNet
-            } else {
-              liveUnitNetPkr = null
-              liveRoomTierDropped = true
-            }
-            if (typeof opt.trueNetPkr.childWithoutBed === "number") {
-              liveCwbNetPkr = opt.trueNetPkr.childWithoutBed
-            }
-            if (typeof opt.trueNetPkr.infant === "number") {
-              liveInfantNetPkr = opt.trueNetPkr.infant
-            }
-            break
-          }
-        }
-        if (found) break
-      }
-
-      if (!found && multiOptions.length > 0) {
-        const multiHit = multiOptions.find(
-          (opt, idx) =>
-            opt.pkgCode.trim().toLowerCase() === optionTargetLower ||
-            (opt.vendorExternalRef ?? "").trim().toLowerCase() ===
-              optionTargetLower ||
-            opt.label.trim().toLowerCase() === optionTargetLower ||
-            buildMatrixOptionCode(pkgRow.id, opt.pkgCode.trim()).toLowerCase() ===
-              optionTargetLower ||
-            buildMatrixOptionCode(pkgRow.id, `multi-${idx}`).toLowerCase() ===
-              optionTargetLower
-        )
-        if (multiHit) {
-          found = true
-          const candidateNet = pickMultiOptionNetByRoom(multiHit, roomType)
-          if (typeof candidateNet === "number" && candidateNet > 0) {
-            liveUnitNetPkr = candidateNet
-          } else {
-            const retailForTier =
-              roomType === "sharing"
-                ? multiHit.sharingPricePkr
-                : roomType === "quint"
-                  ? (multiHit.quintPricePkr ?? 0)
-                  : roomType === "triple"
-                    ? multiHit.triplePricePkr
-                    : roomType === "double"
-                      ? multiHit.doublePricePkr
-                      : multiHit.quadPricePkr
-            liveUnitNetPkr = null
-            if (retailForTier <= 0) {
-              liveRoomTierDropped = true
-            }
-          }
-          if (typeof multiHit.netChildWithoutBedPkr === "number") {
-            liveCwbNetPkr = multiHit.netChildWithoutBedPkr
-          }
-          if (typeof multiHit.netInfantPkr === "number") {
-            liveInfantNetPkr = multiHit.netInfantPkr
-          }
-        }
-      }
-
-      if (!found) {
-        const pkgRefLower = (pkgRow.vendorExternalRef ?? "").trim().toLowerCase()
-        const depRefLower = (depRow?.vendorExternalRef ?? "").trim().toLowerCase()
-        if (
-          (pkgRefLower && pkgRefLower === optionTargetLower) ||
-          (depRefLower && depRefLower === optionTargetLower)
-        ) {
-          found = !removedMatchingRef
-        }
-      }
-
-      if (activeSyncRows.length > 0 || multiOptions.length > 0) {
-        liveOptionMatched = found
-      } else if (syncRows.length > 0 && removedMatchingRef) {
-        liveOptionMatched = false
-      }
-    } else if (removedMatchingRef) {
-      liveOptionMatched = false
-    }
+    const liveOptionMatched: boolean | null = optRow ? !removedMatchingRef : null
+    const liveUnitNetPkr =
+      typeof candidateUnitNet === "number" && candidateUnitNet > 0
+        ? candidateUnitNet
+        : null
+    const liveCwbNetPkr = optRow?.netCwbPkr ?? null
+    const liveInfantNetPkr = optRow?.netInfantPkr ?? null
 
     const canonicalFlightKey =
-      depRow?.canonicalFlightKey?.trim() ||
+      resolvedFgRow?.canonicalFlightKey?.trim() ||
       snapshot?.flight?.canonicalFlightKey?.trim() ||
       null
 
     if (canonicalFlightKey) {
-      const competingDeps = (
+      const competingGroups = (
         await dbOrTx
           .select({
-            id: schema.groupDepartures.id,
-            packageId: schema.groupDepartures.packageId,
-            canonicalFlightKey: schema.groupDepartures.canonicalFlightKey,
-            status: schema.groupDepartures.status,
-            departureDate: schema.groupDepartures.departureDate,
-            totalSeats: schema.groupDepartures.totalSeats,
-            bookedSeats: schema.groupDepartures.bookedSeats,
-            vendorExternalRef: schema.groupDepartures.vendorExternalRef,
-            sharingPriceOverridePkr:
-              schema.groupDepartures.sharingPriceOverridePkr,
-            quintPriceOverridePkr: schema.groupDepartures.quintPriceOverridePkr,
-            quadPriceOverridePkr: schema.groupDepartures.quadPriceOverridePkr,
-            triplePriceOverridePkr:
-              schema.groupDepartures.triplePriceOverridePkr,
-            doublePriceOverridePkr:
-              schema.groupDepartures.doublePriceOverridePkr,
+            id: schema.umrahFlightGroups.id,
+            canonicalFlightKey: schema.umrahFlightGroups.canonicalFlightKey,
+            status: schema.umrahFlightGroups.status,
+            departureDate: schema.umrahFlightGroups.departureDate,
+            totalSeats: schema.umrahFlightGroups.totalSeats,
+            bookedSeats: schema.umrahFlightGroups.bookedSeats,
+            vendorExternalRef: schema.umrahFlightGroups.vendorExternalRef,
+            archivedAt: schema.umrahFlightGroups.archivedAt,
           })
-          .from(schema.groupDepartures)
+          .from(schema.umrahFlightGroups)
           .where(
             and(
-              eq(schema.groupDepartures.canonicalFlightKey, canonicalFlightKey),
-              depRow
-                ? ne(schema.groupDepartures.id, depRow.id)
-                : targetPackageId
-                  ? ne(schema.groupDepartures.packageId, targetPackageId)
-                  : undefined,
-              inArray(schema.groupDepartures.status, ["open", "filling_fast"]),
-              gte(schema.groupDepartures.departureDate, todayPkt),
-              sql`${schema.groupDepartures.totalSeats} > ${schema.groupDepartures.bookedSeats}`
+              eq(schema.umrahFlightGroups.canonicalFlightKey, canonicalFlightKey),
+              resolvedFgRow
+                ? ne(schema.umrahFlightGroups.id, resolvedFgRow.id)
+                : undefined,
+              inArray(schema.umrahFlightGroups.status, [
+                "open",
+                "filling_fast",
+              ]),
+              gte(schema.umrahFlightGroups.departureDate, todayPkt),
+              sql`${schema.umrahFlightGroups.archivedAt} IS NULL`,
+              sql`${schema.umrahFlightGroups.totalSeats} > ${schema.umrahFlightGroups.bookedSeats}`
             )
           )
           .orderBy(
-            asc(schema.groupDepartures.departureDate),
-            asc(schema.groupDepartures.id)
+            asc(schema.umrahFlightGroups.departureDate),
+            asc(schema.umrahFlightGroups.id)
           )
           .limit(50)
       ).filter(
-        (d) =>
-          d &&
-          d.id !== depRow?.id &&
-          (d.status === "open" || d.status === "filling_fast") &&
-          d.departureDate >= todayPkt &&
-          d.totalSeats - d.bookedSeats > 0
+        (g) =>
+          g &&
+          g.id !== resolvedFgRow?.id &&
+          g.archivedAt === null &&
+          (g.status === "open" || g.status === "filling_fast") &&
+          Boolean(g.departureDate && g.departureDate >= todayPkt) &&
+          g.totalSeats - g.bookedSeats > 0
       )
 
-      const compPkgIds = Array.from(new Set(competingDeps.map((d) => d.packageId)))
-      if (compPkgIds.length > 0) {
-        const compPkgs = (
+      const compGroupIds = competingGroups.map((g) => g.id)
+      if (compGroupIds.length > 0) {
+        const compOpts = (
           await dbOrTx
             .select({
-              id: schema.groupPackages.id,
-              supplierId: schema.groupPackages.supplierId,
-              vendorExternalRef: schema.groupPackages.vendorExternalRef,
-              isActive: schema.groupPackages.isActive,
-              sharingPricePkr: schema.groupPackages.sharingPricePkr,
-              quintPricePkr: schema.groupPackages.quintPricePkr,
-              quadPricePkr: schema.groupPackages.quadPricePkr,
-              triplePricePkr: schema.groupPackages.triplePricePkr,
-              doublePricePkr: schema.groupPackages.doublePricePkr,
-              netSharingPkr: schema.groupPackages.netSharingPkr,
-              netQuintPkr: schema.groupPackages.netQuintPkr,
-              netQuadPkr: schema.groupPackages.netQuadPkr,
-              netTriplePkr: schema.groupPackages.netTriplePkr,
-              netDoublePkr: schema.groupPackages.netDoublePkr,
-              netChildWithoutBedPkr: schema.groupPackages.netChildWithoutBedPkr,
-              netInfantPkr: schema.groupPackages.netInfantPkr,
+              id: schema.umrahPackageOptions.id,
+              flightGroupId: schema.umrahPackageOptions.flightGroupId,
+              supplierId: schema.umrahPackageOptions.supplierId,
+              vendorExternalRef: schema.umrahPackageOptions.vendorExternalRef,
+              rawOptionRef: schema.umrahPackageOptions.rawOptionRef,
+              optionCode: schema.umrahPackageOptions.optionCode,
+              isPublished: schema.umrahPackageOptions.isPublished,
+              archivedAt: schema.umrahPackageOptions.archivedAt,
+              sharingPkr: schema.umrahPackageOptions.sharingPkr,
+              quintPkr: schema.umrahPackageOptions.quintPkr,
+              quadPkr: schema.umrahPackageOptions.quadPkr,
+              triplePkr: schema.umrahPackageOptions.triplePkr,
+              doublePkr: schema.umrahPackageOptions.doublePkr,
+              netSharingPkr: schema.umrahPackageOptions.netSharingPkr,
+              netQuintPkr: schema.umrahPackageOptions.netQuintPkr,
+              netQuadPkr: schema.umrahPackageOptions.netQuadPkr,
+              netTriplePkr: schema.umrahPackageOptions.netTriplePkr,
+              netDoublePkr: schema.umrahPackageOptions.netDoublePkr,
+              netCwbPkr: schema.umrahPackageOptions.netCwbPkr,
+              netInfantPkr: schema.umrahPackageOptions.netInfantPkr,
             })
-            .from(schema.groupPackages)
-            .where(inArray(schema.groupPackages.id, compPkgIds))
-        ).filter((p) => p && p.isActive && typeof p.supplierId === "string")
+            .from(schema.umrahPackageOptions)
+            .where(
+              inArray(schema.umrahPackageOptions.flightGroupId, compGroupIds)
+            )
+        ).filter(
+          (o) =>
+            o &&
+            o.isPublished &&
+            o.archivedAt === null &&
+            typeof o.supplierId === "string"
+        )
 
         const supIds = Array.from(
           new Set([
-            ...compPkgs
-              .map((p) => p.supplierId)
-              .filter((id): id is string => Boolean(id)),
+            ...compOpts.map((o) => o.supplierId),
             ...(snapshot?.backupVendors ?? []).map((b) => b.supplierId),
           ])
         )
@@ -1284,41 +1146,45 @@ export async function evaluateApplicationVendorDrift(
               ).filter((s) => s && typeof s.id === "string")
             : []
 
-        const pkgById = new Map(compPkgs.map((p) => [p.id, p]))
+        const groupById = new Map(competingGroups.map((g) => [g.id, g]))
         const supById = new Map(supRows.map((s) => [s.id, s]))
         for (const s of supRows) {
           supplierNameById.set(s.id, s.name)
         }
 
-        for (const dep of competingDeps) {
-          const compPkg = pkgById.get(dep.packageId)
-          if (!compPkg || !compPkg.supplierId) continue
-          const compSup = supById.get(compPkg.supplierId)
+        for (const compOpt of compOpts) {
+          const compGroup = groupById.get(compOpt.flightGroupId)
+          if (!compGroup) continue
+          const compSup = supById.get(compOpt.supplierId)
           if (!compSup || compSup.isActive === false) continue
-          const unitNet = pickPackageNetByRoom(compPkg, roomType)
-          const unitRetail = pickPackageRetailByRoom(compPkg, dep, roomType)
+          const unitNet = pickV2OptionNetByRoom(compOpt, roomType)
+          const unitRetail = pickV2OptionRetailByRoom(compOpt, roomType)
           liveOffers.push({
             supplierId: compSup.id,
             supplierName: compSup.name,
             vendorKey: compSup.slug,
             supplierTier: normalizeOfferTier(compSup.supplierTier),
             kind: "group_package",
-            packageId: compPkg.id,
-            departureId: dep.id,
+            packageId: compOpt.id,
+            departureId: compGroup.id,
             ticketId: null,
-            optionCode: null,
-            vendorExternalRef: compPkg.vendorExternalRef ?? dep.vendorExternalRef,
-            rawOptionRef: null,
+            optionCode: compOpt.optionCode,
+            vendorExternalRef:
+              compOpt.vendorExternalRef ?? compGroup.vendorExternalRef,
+            rawOptionRef: compOpt.rawOptionRef,
             unitNetPkr: unitNet,
             unitRetailPkr: unitRetail,
             totalNetPkr: computePackageLiveTotalNetPkr({
               unitNetPkr: unitNet,
-              cwbNetPkr: compPkg.netChildWithoutBedPkr,
-              infantNetPkr: compPkg.netInfantPkr,
+              cwbNetPkr: compOpt.netCwbPkr,
+              infantNetPkr: compOpt.netInfantPkr,
               pax,
             }),
-            seatsRemaining: Math.max(0, dep.totalSeats - dep.bookedSeats),
-            departureDate: dep.departureDate,
+            seatsRemaining: Math.max(
+              0,
+              compGroup.totalSeats - compGroup.bookedSeats
+            ),
+            departureDate: compGroup.departureDate,
             source: "live_db",
           })
         }
@@ -1371,11 +1237,11 @@ export async function evaluateApplicationVendorDrift(
       recordedSupplierNetCostPkr: appRow.supplierNetCostPkr ?? null,
       selectedOptionRef,
       vendorExternalRefSnapshot,
-      packageState: pkgRow
+      packageState: optRow
         ? {
-            id: pkgRow.id,
-            isActive: pkgRow.isActive,
-            vendorExternalRef: pkgRow.vendorExternalRef,
+            id: optRow.id,
+            isActive: optRow.isPublished && optRow.archivedAt === null,
+            vendorExternalRef: optRow.vendorExternalRef,
             liveOptionMatched,
             liveOptionRemovedUpstream: removedMatchingRef,
             liveRoomTierDropped,
@@ -1384,15 +1250,19 @@ export async function evaluateApplicationVendorDrift(
             liveInfantNetPkr,
           }
         : null,
-      departureState: depRow
-        ? {
-            id: depRow.id,
-            status: depRow.status,
-            departureDate: depRow.departureDate,
-            totalSeats: depRow.totalSeats,
-            bookedSeats: depRow.bookedSeats,
-          }
-        : null,
+      departureState:
+        resolvedFgRow && resolvedFgRow.departureDate
+          ? {
+              id: resolvedFgRow.id,
+              status:
+                resolvedFgRow.archivedAt !== null
+                  ? "closed"
+                  : resolvedFgRow.status,
+              departureDate: resolvedFgRow.departureDate,
+              totalSeats: resolvedFgRow.totalSeats,
+              bookedSeats: resolvedFgRow.bookedSeats,
+            }
+          : null,
       backupVendors: mergeAndDedupeBackupVendors(liveOffers, snapOffers),
       todayPktIso: todayPkt,
       now,

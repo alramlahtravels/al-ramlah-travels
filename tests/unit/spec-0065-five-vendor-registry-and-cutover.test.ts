@@ -227,11 +227,16 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
           (idx) => idx.config.name === "idx_vsi_supplier_status_kind_upstream"
         )
       ).toBe(true)
-      const pubDepIdx = itemsCfg.indexes.find(
-        (idx) => idx.config.name === "idx_vsi_published_departure"
+      const pubFgIdx = itemsCfg.indexes.find(
+        (idx) => idx.config.name === "idx_vsi_published_flight_group"
       )
-      expect(pubDepIdx).toBeDefined()
-      expect(pubDepIdx?.config.where).toBeDefined()
+      expect(pubFgIdx).toBeDefined()
+      expect(pubFgIdx?.config.where).toBeDefined()
+      const pubOptIdx = itemsCfg.indexes.find(
+        (idx) => idx.config.name === "idx_vsi_published_option"
+      )
+      expect(pubOptIdx).toBeDefined()
+      expect(pubOptIdx?.config.where).toBeDefined()
     })
 
     it("exports exactly 12 unique valid UUID Rahimia HotelOid seeds (6 Makkah + 6 Madinah)", () => {
@@ -298,8 +303,8 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
 
   // covers: AC-2
   describe("AC-2: VENDOR_REGISTRY, Masking, hotel-canonical.ts & E-111 Cutover/Failover", () => {
-    it("exposes all 5 canonical vendors, commission gates, adapter labels, and resale mappings from VENDOR_REGISTRY", () => {
-      expect(VENDOR_REGISTRY).toHaveLength(8)
+    it("exposes all 12 canonical vendors, commission gates, adapter labels, and resale mappings from VENDOR_REGISTRY", () => {
+      expect(VENDOR_REGISTRY).toHaveLength(12)
       expect(CANONICAL_VENDOR_KEYS).toEqual([
         "upsky",
         "travelnetwork",
@@ -307,6 +312,10 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
         "skypass",
         "kpttravels",
         "jinnah",
+        "alsaboor",
+        "mct",
+        "amaarshoaib",
+        "alhaider",
         "saer",
         "tfctours",
       ])
@@ -317,6 +326,10 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
         "skypass",
         "kpt",
         "jinnah",
+        "alsaboor",
+        "mct",
+        "amaarshoaib",
+        "alhaider",
         "saer",
         "tfc",
       ])
@@ -439,10 +452,15 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
         const allSuppliers = [tfcSupplier, rahimiaSupplier]
         const supplierQueries: Array<{ sql: string; params: unknown[] }> = []
         const upsertedSyncItems: Array<Record<string, unknown>> = []
-        const insertedPackages: Array<Record<string, unknown>> = []
+        const insertedFlightGroups: Array<Record<string, unknown>> = []
+        const insertedOptions: Array<Record<string, unknown>> = []
+        const updatedFlightGroups: Array<Record<string, unknown>> = []
+        const updatedOptions: Array<Record<string, unknown>> = []
+        let seq = 1
 
         const fakeTx = {
           execute: async () => ({ rows: [] }),
+          delete: () => ({ where: async () => [] }),
           select: () => ({
             from: (table: unknown) => {
               if (table === schema.suppliers) {
@@ -503,8 +521,12 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
               const batch = (
                 Array.isArray(vals) ? vals : [vals]
               ) as Array<Record<string, unknown>>
-              if (table === schema.groupPackages) {
-                insertedPackages.push(...batch)
+              const withIds = batch.map((r) => ({ id: `ins-${seq++}`, ...r }))
+              if (table === schema.umrahFlightGroups) {
+                insertedFlightGroups.push(...withIds)
+              }
+              if (table === schema.umrahPackageOptions) {
+                insertedOptions.push(...withIds)
               }
               return {
                 onConflictDoNothing: async () => [],
@@ -515,16 +537,24 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
                   return []
                 },
                 returning: async () =>
-                  table === schema.suppliers ? [tfcSupplier] : batch,
+                  table === schema.suppliers ? [tfcSupplier] : withIds,
                 then: (resolve: (val: unknown[]) => void) => resolve([]),
               }
             },
           }),
-          update: () => ({
-            set: () => ({
-              where: () => ({
-                returning: async () => [{ inventoryRevision: 11 }],
-              }),
+          update: (table: unknown) => ({
+            set: (patch: Record<string, unknown>) => ({
+              where: () => {
+                if (table === schema.umrahFlightGroups) {
+                  updatedFlightGroups.push(patch)
+                }
+                if (table === schema.umrahPackageOptions) {
+                  updatedOptions.push(patch)
+                }
+                return {
+                  returning: async () => [{ inventoryRevision: 11 }],
+                }
+              },
             }),
           }),
         }
@@ -604,7 +634,15 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
           payload,
           { autoPublish: true, todayPktIso: "2026-12-21" }
         )
-        return { summary, supplierQueries, upsertedSyncItems, insertedPackages }
+        return {
+          summary,
+          supplierQueries,
+          upsertedSyncItems,
+          insertedFlightGroups,
+          insertedOptions,
+          updatedFlightGroups,
+          updatedOptions,
+        }
       }
 
       const activeRes = await runScenario(true)
@@ -618,11 +656,18 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
       expect(activeRes.summary.stagedPackages).toBe(0)
       expect(activeRes.summary.autoPublishedPackages).toBe(1)
       expect(activeRes.upsertedSyncItems[0]?.status).toBe("published")
-      expect(activeRes.upsertedSyncItems[0]?.publishedPackageId).toEqual(
+      expect(activeRes.upsertedSyncItems[0]?.publishedFlightGroupId).toEqual(
         expect.any(String)
       )
-      expect(activeRes.insertedPackages).toHaveLength(1)
-      expect(activeRes.insertedPackages[0]?.visibilityMode).toBe(
+      expect(activeRes.upsertedSyncItems[0]?.publishedOptionId).toEqual(
+        expect.any(String)
+      )
+      expect(activeRes.insertedFlightGroups).toHaveLength(1)
+      expect(activeRes.insertedOptions).toHaveLength(1)
+      expect(activeRes.updatedFlightGroups.at(-1)?.visibilityMode).toBe(
+        "backup_standby"
+      )
+      expect(activeRes.updatedOptions.at(-1)?.visibilityMode).toBe(
         "backup_standby"
       )
 
@@ -630,11 +675,16 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
       expect(failoverRes.summary.stagedPackages).toBe(0)
       expect(failoverRes.summary.autoPublishedPackages).toBe(1)
       expect(failoverRes.upsertedSyncItems[0]?.status).toBe("published")
-      expect(failoverRes.upsertedSyncItems[0]?.publishedPackageId).toEqual(
+      expect(failoverRes.upsertedSyncItems[0]?.publishedFlightGroupId).toEqual(
         expect.any(String)
       )
-      expect(failoverRes.insertedPackages).toHaveLength(1)
-      expect(failoverRes.insertedPackages[0]?.visibilityMode).toBe("live")
+      expect(failoverRes.upsertedSyncItems[0]?.publishedOptionId).toEqual(
+        expect.any(String)
+      )
+      expect(failoverRes.insertedFlightGroups).toHaveLength(1)
+      expect(failoverRes.insertedOptions).toHaveLength(1)
+      expect(failoverRes.updatedFlightGroups.at(-1)?.visibilityMode).toBe("live")
+      expect(failoverRes.updatedOptions.at(-1)?.visibilityMode).toBe("live")
     })
 
     it.each([true, false])(
@@ -670,44 +720,62 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
           upstreamSource: "ecrm",
           payloadJson: {},
           status: "published" as const,
-          publishedPackageId: "pkg-existing-ecrm-0065",
-          publishedDepartureId: "dep-existing-ecrm-0065",
+          publishedFlightGroupId: "fg-existing-ecrm-0065",
+          publishedOptionId: "opt-existing-ecrm-0065",
           publishedTicketId: null,
           lastSyncedAt: new Date("2026-12-20T00:00:00.000Z"),
           createdAt: new Date("2026-12-20T00:00:00.000Z"),
           updatedAt: new Date("2026-12-20T00:00:00.000Z"),
         }
-        const existingPackageRow = {
-          id: "pkg-existing-ecrm-0065",
+        const existingFgRow = {
+          id: "fg-existing-ecrm-0065",
           supplierId: tfcSupplier.id,
           vendorExternalRef: "tfc:ecrm:UG-100908",
-          isCuratedInStudio: false,
-          multiHotelOptions: [],
-          isActive: true,
-          slug: "art-existing-ecrm-0065",
-          title: "14 Days Umrah Package from Lahore",
-          tier: "economy_3star" as const,
           packageMode: "with_flight" as const,
-          durationDays: 14,
-          makkahNights: 7,
-          madinahNights: 6,
-          sharingPricePkr: 255_000,
-          quintPricePkr: 262_000,
-          quadPricePkr: 270_000,
-          triplePricePkr: 288_000,
-          doublePricePkr: 315_000,
-          childWithoutBedPricePkr: 140_000,
-          infantPricePkr: 55_000,
-          markupMode: "fixed_pkr" as const,
-          markupValue: 20_000,
-          hasCustomMarkup: false,
+          departureDate: "2027-02-10",
+          returnDate: "2027-02-23",
+          outboundFlightNo: "SV-739",
+          outboundDepTime: "04:00",
+          outboundArrTime: "08:00",
+          outboundArrivesNextDay: false,
+          returnFlightNo: "SV-738",
+          returnDepTime: "14:00",
+          returnArrTime: "21:00",
+          returnArrivesNextDay: false,
+          viaAirportCode: null,
+          bookedSeats: 0,
+          localUnconfirmedHolds: 0,
+          status: "open" as const,
+          closedReason: null,
+        }
+        const existingOptionRow = {
+          id: "opt-existing-ecrm-0065",
+          flightGroupId: "fg-existing-ecrm-0065",
+          supplierId: tfcSupplier.id,
+          vendorExternalRef: "tfc:ecrm:UG-100908",
+          lockRetailPrices: false,
+          lockCuratedHotels: false,
+          isFeatured: false,
+          seoIndexable: false,
+          customMarkupMode: null,
+          customMarkupValue: null,
+          promoDiscountPkr: null,
+          promoEndsAt: null,
+          sharingPkr: 255_000,
+          quintPkr: 262_000,
+          quadPkr: 270_000,
+          triplePkr: 288_000,
+          doublePkr: 315_000,
+          cwbPkr: 140_000,
+          infantPkr: 55_000,
         }
         const upsertedSyncItems: Array<Record<string, unknown>> = []
-        const insertedPackages: Array<Record<string, unknown>> = []
+        const insertedOptions: Array<Record<string, unknown>> = []
         const updatedTables: unknown[] = []
 
         const fakeTx = {
           execute: async () => ({ rows: [] }),
+          delete: () => ({ where: async () => [] }),
           select: () => ({
             from: (table: unknown) => {
               if (table === schema.suppliers) {
@@ -736,25 +804,11 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
               if (table === schema.vendorSyncItems) {
                 return makeChainableResult([existingSyncRow])
               }
-              if (table === schema.groupPackages) {
-                return makeChainableResult([existingPackageRow])
+              if (table === schema.umrahFlightGroups) {
+                return makeChainableResult([existingFgRow])
               }
-              if (table === schema.groupDepartures) {
-                return makeChainableResult([
-                  {
-                    id: "dep-existing-ecrm-0065",
-                    packageId: "pkg-existing-ecrm-0065",
-                    departureCityId: "city-lhe-0065",
-                    departureDate: "2027-02-10",
-                    returnDate: "2027-02-23",
-                    vendorExternalRef: "tfc:ecrm:UG-100908",
-                    batchCode: "ART-UF-0065",
-                    totalSeats: 16,
-                    bookedSeats: 0,
-                    vendorReportedSeats: 16,
-                    status: "open",
-                  },
-                ])
+              if (table === schema.umrahPackageOptions) {
+                return makeChainableResult([existingOptionRow])
               }
               if (table === schema.departureCities) {
                 return makeChainableResult([
@@ -790,8 +844,8 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
               const batch = (
                 Array.isArray(vals) ? vals : [vals]
               ) as Array<Record<string, unknown>>
-              if (table === schema.groupPackages) {
-                insertedPackages.push(...batch)
+              if (table === schema.umrahPackageOptions) {
+                insertedOptions.push(...batch)
               }
               return {
                 onConflictDoNothing: async () => [],
@@ -897,21 +951,21 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
 
         expect(summary.stagedPackages).toBe(0)
         expect(summary.autoPublishedPackages).toBe(0)
-        expect(insertedPackages).toHaveLength(0)
+        expect(insertedOptions).toHaveLength(0)
         if (!autoPublish) {
-          expect(updatedTables).not.toContain(schema.groupPackages)
-          expect(updatedTables).not.toContain(schema.groupDepartures)
+          expect(updatedTables).not.toContain(schema.umrahPackageOptions)
+          expect(updatedTables).not.toContain(schema.umrahFlightGroups)
         } else {
           // Spec 0068 (AC-2): autoPublish=true updates pre-existing resold TFC ecrm package in place with visibilityMode='backup_standby'
-          expect(updatedTables).toContain(schema.groupPackages)
+          expect(updatedTables).toContain(schema.umrahPackageOptions)
         }
         expect(upsertedSyncItems).toHaveLength(1)
         expect(upsertedSyncItems[0]?.status).toBe("published")
-        expect(upsertedSyncItems[0]?.publishedPackageId).toBe(
-          "pkg-existing-ecrm-0065"
+        expect(upsertedSyncItems[0]?.publishedOptionId).toBe(
+          "opt-existing-ecrm-0065"
         )
-        expect(upsertedSyncItems[0]?.publishedDepartureId).toBe(
-          "dep-existing-ecrm-0065"
+        expect(upsertedSyncItems[0]?.publishedFlightGroupId).toBe(
+          "fg-existing-ecrm-0065"
         )
       }
     )
@@ -946,8 +1000,8 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
                   itemKind: "umrah_package" as const,
                   upstreamSource: "ecrm",
                   status: "published" as const,
-                  publishedPackageId: pkgUncuratedId,
-                  publishedDepartureId: depUncuratedOpenId,
+                  publishedOptionId: pkgUncuratedId,
+                  publishedFlightGroupId: depUncuratedOpenId,
                 },
                 {
                   id: "vsi-ecrm-curated",
@@ -955,53 +1009,28 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
                   itemKind: "umrah_package" as const,
                   upstreamSource: "ecrm",
                   status: "published" as const,
-                  publishedPackageId: pkgCuratedId,
-                  publishedDepartureId: depCuratedOpenId,
+                  publishedOptionId: pkgCuratedId,
+                  publishedFlightGroupId: depCuratedOpenId,
                 },
               ])
             }
-            if (table === schema.groupPackages) {
+            if (table === schema.umrahPackageOptions) {
               return makeChainableResult([
                 {
                   id: pkgUncuratedId,
-                  isCuratedInStudio: false,
-                  isActive: true,
+                  flightGroupId: depUncuratedOpenId,
+                  lockRetailPrices: false,
+                  lockCuratedHotels: false,
+                  visibilityMode: "live" as const,
                 },
                 {
                   id: pkgCuratedId,
-                  isCuratedInStudio: true,
-                  isActive: true,
+                  flightGroupId: depCuratedOpenId,
+                  lockRetailPrices: true,
+                  lockCuratedHotels: true,
+                  visibilityMode: "live" as const,
                 },
               ])
-            }
-            if (table === schema.groupDepartures) {
-              const allDepartures = [
-                {
-                  id: depUncuratedOpenId,
-                  packageId: pkgUncuratedId,
-                  status: "open" as const,
-                },
-                {
-                  id: depCuratedOpenId,
-                  packageId: pkgCuratedId,
-                  status: "open" as const,
-                },
-              ]
-              return {
-                where: (cond: unknown) => {
-                  const compiled = compileMaybeSql(cond)
-                  const filtered = allDepartures.filter(
-                    (dep) =>
-                      compiled.params.includes(dep.packageId) ||
-                      compiled.sql.includes(`'${dep.packageId}'`)
-                  )
-                  return makeChainableResult(filtered)
-                },
-                orderBy: () => makeChainableResult(allDepartures),
-                limit: async (n: number) => allDepartures.slice(0, n),
-                then: (resolve: (val: unknown[]) => void) =>
-                  resolve(allDepartures),
-              }
             }
             return makeChainableResult([])
           },
@@ -1036,11 +1065,11 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
         updateCalls.find((u) => u.table === schema.vendorSyncItems)
       ).toBeUndefined()
       expect(
-        updateCalls.find((u) => u.table === schema.groupDepartures)
+        updateCalls.find((u) => u.table === schema.umrahFlightGroups)
       ).toBeUndefined()
 
       const pkgUpdate = updateCalls.find(
-        (u) => u.table === schema.groupPackages
+        (u) => u.table === schema.umrahPackageOptions
       )
       expect(pkgUpdate?.patch.visibilityMode).toBe("backup_standby")
       expect(pkgUpdate?.params).toContain(pkgUncuratedId)
@@ -1069,8 +1098,8 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
           itemKind: "umrah_package" as const,
           upstreamSource: "ecrm",
           status: "published" as const,
-          publishedPackageId: pkgSharedId,
-          publishedDepartureId: depSharedOpenId,
+          publishedOptionId: pkgSharedId,
+          publishedFlightGroupId: depSharedOpenId,
         },
         {
           id: "vsi-saer-shared",
@@ -1078,8 +1107,8 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
           itemKind: "umrah_package" as const,
           upstreamSource: null,
           status: "published" as const,
-          publishedPackageId: pkgSharedId,
-          publishedDepartureId: depSharedOpenId,
+          publishedOptionId: pkgSharedId,
+          publishedFlightGroupId: depSharedOpenId,
         },
         {
           id: "vsi-tfc-multi",
@@ -1087,8 +1116,8 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
           itemKind: "umrah_package" as const,
           upstreamSource: "ecrm",
           status: "published" as const,
-          publishedPackageId: pkgMultiHotelId,
-          publishedDepartureId: depMultiHotelOpenId,
+          publishedOptionId: pkgMultiHotelId,
+          publishedFlightGroupId: depMultiHotelOpenId,
         },
         {
           id: "vsi-tfc-target",
@@ -1096,8 +1125,8 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
           itemKind: "umrah_package" as const,
           upstreamSource: "ecrm",
           status: "published" as const,
-          publishedPackageId: pkgTargetId,
-          publishedDepartureId: depTargetOpenId,
+          publishedOptionId: pkgTargetId,
+          publishedFlightGroupId: depTargetOpenId,
         },
       ]
 
@@ -1139,61 +1168,30 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
                   resolve(allSyncRows),
               }
             }
-            if (table === schema.groupPackages) {
+            if (table === schema.umrahPackageOptions) {
               return makeChainableResult([
                 {
                   id: pkgSharedId,
-                  isCuratedInStudio: false,
-                  multiHotelOptions: [],
-                  isActive: true,
+                  flightGroupId: depSharedOpenId,
+                  lockRetailPrices: false,
+                  lockCuratedHotels: false,
+                  visibilityMode: "live" as const,
                 },
                 {
                   id: pkgMultiHotelId,
-                  isCuratedInStudio: false,
-                  multiHotelOptions: [{ optionRef: "opt-1", label: "Opt 1" }],
-                  isActive: true,
+                  flightGroupId: depMultiHotelOpenId,
+                  lockRetailPrices: false,
+                  lockCuratedHotels: true,
+                  visibilityMode: "live" as const,
                 },
                 {
                   id: pkgTargetId,
-                  isCuratedInStudio: false,
-                  multiHotelOptions: [],
-                  isActive: true,
+                  flightGroupId: depTargetOpenId,
+                  lockRetailPrices: false,
+                  lockCuratedHotels: false,
+                  visibilityMode: "live" as const,
                 },
               ])
-            }
-            if (table === schema.groupDepartures) {
-              const allDepartures = [
-                {
-                  id: depSharedOpenId,
-                  packageId: pkgSharedId,
-                  status: "open" as const,
-                },
-                {
-                  id: depMultiHotelOpenId,
-                  packageId: pkgMultiHotelId,
-                  status: "open" as const,
-                },
-                {
-                  id: depTargetOpenId,
-                  packageId: pkgTargetId,
-                  status: "open" as const,
-                },
-              ]
-              return {
-                where: (cond: unknown) => {
-                  const compiled = compileMaybeSql(cond)
-                  const filtered = allDepartures.filter(
-                    (dep) =>
-                      compiled.params.includes(dep.packageId) ||
-                      compiled.sql.includes(`'${dep.packageId}'`)
-                  )
-                  return makeChainableResult(filtered)
-                },
-                orderBy: () => makeChainableResult(allDepartures),
-                limit: async (n: number) => allDepartures.slice(0, n),
-                then: (resolve: (val: unknown[]) => void) =>
-                  resolve(allDepartures),
-              }
             }
             return makeChainableResult([])
           },
@@ -1230,11 +1228,11 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
         updateCalls.find((u) => u.table === schema.vendorSyncItems)
       ).toBeUndefined()
       expect(
-        updateCalls.find((u) => u.table === schema.groupDepartures)
+        updateCalls.find((u) => u.table === schema.umrahFlightGroups)
       ).toBeUndefined()
 
       const pkgUpdate = updateCalls.find(
-        (u) => u.table === schema.groupPackages
+        (u) => u.table === schema.umrahPackageOptions
       )
       expect(pkgUpdate?.patch.visibilityMode).toBe("backup_standby")
       expect(pkgUpdate?.params).toContain(pkgTargetId)
@@ -1247,7 +1245,7 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
   describe("AC-3: 5-Vendor Drip Runner, Legacy State Upgrade, Zero Fallthrough & Secret Redaction", () => {
     it("registers rahimia in RUNNER_VENDOR_KEYS, normalizes aliases, migrates 4-vendor state.json, and resolves :8792 endpoint config", () => {
       expect(RUNNER_VENDOR_KEYS).toContain("rahimia")
-      expect(RUNNER_VENDOR_KEYS).toHaveLength(8)
+      expect(RUNNER_VENDOR_KEYS).toHaveLength(12)
       expect(normalizeRunnerVendorKey("rhm")).toBe("rahimia")
       expect(normalizeRunnerVendorKey("rahimia_mcp")).toBe("rahimia")
       expect(normalizeRunnerVendorKey("rahimia-mcp")).toBe("rahimia")

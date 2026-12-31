@@ -39,14 +39,12 @@ describe("Hermetic Test Environment & Outbound Network Guard (T-039)", () => {
         NODE_ENV: "development",
         OPENROUTER_API_KEY: "sk-or-v1-leaked-ambient-host-secret-key",
         R2_SECRET_ACCESS_KEY: "live-cloudflare-r2-secret-key-from-windows-os",
-        COMPOSIO_API_KEY: "live-composio-key",
       }
 
       applyHermeticAuditEnv(syntheticEnv, envPath)
 
       expect(syntheticEnv.OPENROUTER_API_KEY).toBeUndefined()
       expect(syntheticEnv.R2_SECRET_ACCESS_KEY).toBeUndefined()
-      expect(syntheticEnv.COMPOSIO_API_KEY).toBeUndefined()
       expect(syntheticEnv.NODE_ENV).toBe("test")
       expect(syntheticEnv.GOTENBERG_API_URL).toBe("http://127.0.0.1:3999")
       expect(syntheticEnv.DOTENV_CONFIG_PATH).toBe(envPath)

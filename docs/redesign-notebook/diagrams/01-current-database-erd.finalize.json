@@ -1,0 +1,1469 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "erd",
+  "quality": "standard",
+  "startedAt": "2026-12-29T16:03:23.495Z",
+  "specification": {
+    "path": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.candidate.json",
+    "sha256": "7ae9b87dd292c11395a27d5765a1bdcff6cfcedd06abf4b9e947ead3f3ded41e",
+    "bytes": 30084
+  },
+  "artifact": {
+    "path": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.html",
+    "sha256": "ba1d7df1394916fff5af9f6b11b40b05a7d85ed5512569f3f4a92d6c16142a44",
+    "bytes": 1364276
+  },
+  "stages": {
+    "validate": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": null,
+      "execution": "embedded-in-deliver",
+      "command": [
+        "C:\\nvm4w\\nodejs\\node.exe",
+        "c:\\dev\\al-ramlah-travels\\services\\archify\\archify\\bin\\archify.mjs",
+        "deliver",
+        "erd",
+        "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.candidate.json",
+        "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.html",
+        "--quality",
+        "standard",
+        "--repo-root",
+        "c:\\dev\\al-ramlah-travels\\web",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": true,
+        "command": "validate",
+        "specification": {
+          "sha256": "7ae9b87dd292c11395a27d5765a1bdcff6cfcedd06abf4b9e947ead3f3ded41e",
+          "bytes": 30084
+        },
+        "validation": {
+          "checksPassed": 9,
+          "checkCount": 9,
+          "compositionProfile": "standard",
+          "compositionStatus": "pass",
+          "errors": 0,
+          "warnings": 10,
+          "compositionIssues": [
+            {
+              "severity": "warning",
+              "code": "composition/label-route-clearance",
+              "label": "hotel stays",
+              "labelRelationship": {
+                "id": "rel_app_stays",
+                "from": "applications",
+                "to": "application_hotel_stays",
+                "label": "hotel stays",
+                "collectionIndex": 18,
+                "artifactIndex": 19
+              },
+              "otherRelationship": {
+                "id": "rel_app_trans",
+                "from": "applications",
+                "to": "application_transport_segments",
+                "label": "custom transport legs",
+                "collectionIndex": 20,
+                "artifactIndex": 21
+              },
+              "segmentIndex": 0,
+              "labelRect": {
+                "x": 1849.8,
+                "y": 334,
+                "width": 71.4,
+                "height": 14
+              },
+              "clearance": 0,
+              "intersectionLength": 12,
+              "threshold": 2,
+              "from": [
+                1909.5,
+                336
+              ],
+              "to": [
+                1909.5,
+                379
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/label-route-clearance",
+              "label": "hotel stays",
+              "labelRelationship": {
+                "id": "rel_app_stays",
+                "from": "applications",
+                "to": "application_hotel_stays",
+                "label": "hotel stays",
+                "collectionIndex": 18,
+                "artifactIndex": 19
+              },
+              "otherRelationship": {
+                "id": "rel_app_pay",
+                "from": "applications",
+                "to": "application_payments",
+                "label": "pilgrim payments",
+                "collectionIndex": 23,
+                "artifactIndex": 24
+              },
+              "segmentIndex": 0,
+              "labelRect": {
+                "x": 1849.8,
+                "y": 334,
+                "width": 71.4,
+                "height": 14
+              },
+              "clearance": 0,
+              "intersectionLength": 12,
+              "threshold": 2,
+              "from": [
+                1861.5,
+                336
+              ],
+              "to": [
+                1861.5,
+                360
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_sup_tkt",
+                "from": "suppliers",
+                "to": "group_tickets",
+                "label": "supplies tickets",
+                "collectionIndex": 4,
+                "artifactIndex": 5
+              },
+              "otherRelationship": {
+                "id": "rel_vsi_pkg",
+                "from": "vendor_sync_items",
+                "to": "group_packages",
+                "label": "publishes + matrix JSONB",
+                "collectionIndex": 5,
+                "artifactIndex": 6
+              },
+              "point": [
+                588.3,
+                192
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_sup_tkt",
+                "from": "suppliers",
+                "to": "group_tickets",
+                "label": "supplies tickets",
+                "collectionIndex": 4,
+                "artifactIndex": 5
+              },
+              "otherRelationship": {
+                "id": "rel_vsi_dep",
+                "from": "vendor_sync_items",
+                "to": "group_departures",
+                "label": "links departure",
+                "collectionIndex": 6,
+                "artifactIndex": 7
+              },
+              "point": [
+                622.5,
+                520
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_sup_tkt",
+                "from": "suppliers",
+                "to": "group_tickets",
+                "label": "supplies tickets",
+                "collectionIndex": 4,
+                "artifactIndex": 5
+              },
+              "otherRelationship": {
+                "id": "rel_hotel_vcr",
+                "from": "hotels",
+                "to": "vendor_catalog_rates",
+                "label": "linked rate (not queried)",
+                "collectionIndex": 10,
+                "artifactIndex": 11
+              },
+              "point": [
+                622.5,
+                691
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_hotel_alias",
+                "from": "hotels",
+                "to": "hotel_aliases",
+                "label": "matched via aliases",
+                "collectionIndex": 9,
+                "artifactIndex": 10
+              },
+              "otherRelationship": {
+                "id": "rel_dep_app",
+                "from": "group_departures",
+                "to": "applications",
+                "label": "holds seats on approved",
+                "collectionIndex": 15,
+                "artifactIndex": 16
+              },
+              "point": [
+                1215.5,
+                364
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_hotel_alias",
+                "from": "hotels",
+                "to": "hotel_aliases",
+                "label": "matched via aliases",
+                "collectionIndex": 9,
+                "artifactIndex": 10
+              },
+              "otherRelationship": {
+                "id": "rel_tkt_app",
+                "from": "group_tickets",
+                "to": "applications",
+                "label": "books ticket",
+                "collectionIndex": 16,
+                "artifactIndex": 17
+              },
+              "point": [
+                1215.5,
+                832
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_hotel_vcr",
+                "from": "hotels",
+                "to": "vendor_catalog_rates",
+                "label": "linked rate (not queried)",
+                "collectionIndex": 10,
+                "artifactIndex": 11
+              },
+              "otherRelationship": {
+                "id": "rel_dep_app",
+                "from": "group_departures",
+                "to": "applications",
+                "label": "holds seats on approved",
+                "collectionIndex": 15,
+                "artifactIndex": 16
+              },
+              "point": [
+                1215.5,
+                364
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_dep_app",
+                "from": "group_departures",
+                "to": "applications",
+                "label": "holds seats on approved",
+                "collectionIndex": 15,
+                "artifactIndex": 16
+              },
+              "otherRelationship": {
+                "id": "rel_hotel_stays",
+                "from": "hotels",
+                "to": "application_hotel_stays",
+                "label": "selected hotel",
+                "collectionIndex": 19,
+                "artifactIndex": 20
+              },
+              "point": [
+                1660.3,
+                364
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/desktop-readability",
+              "nodeId": "suppliers",
+              "owner": {
+                "kind": "node",
+                "id": "suppliers"
+              },
+              "viewportWidth": 1440,
+              "viewportHeight": 900,
+              "availableDiagramWidth": 930,
+              "budgetBasis": "legacy-930",
+              "readerContract": "declared-wide-v1",
+              "requestedTargetPx": 7.5,
+              "requestedTargetMet": false,
+              "budgetLimit": "legacy",
+              "viewBoxWidth": 2079,
+              "scale": 0.44733044733044736,
+              "text": "PK",
+              "detail": "context",
+              "sourceFontPx": 9,
+              "projectedFontPx": 4.025974025974026,
+              "minimumProjectedFontPx": 6
+            }
+          ]
+        }
+      }
+    },
+    "deliver": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": 9556,
+      "command": [
+        "C:\\nvm4w\\nodejs\\node.exe",
+        "c:\\dev\\al-ramlah-travels\\services\\archify\\archify\\bin\\archify.mjs",
+        "deliver",
+        "erd",
+        "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.candidate.json",
+        "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.html",
+        "--quality",
+        "standard",
+        "--repo-root",
+        "c:\\dev\\al-ramlah-travels\\web",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "receiptId": "6f93852d-aaf1-4b5d-a24f-80a3bc98cafd",
+        "ok": true,
+        "command": "deliver",
+        "type": "erd",
+        "input": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.candidate.json",
+        "output": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.html",
+        "specification": {
+          "sha256": "7ae9b87dd292c11395a27d5765a1bdcff6cfcedd06abf4b9e947ead3f3ded41e",
+          "bytes": 30084
+        },
+        "artifact": {
+          "sha256": "ba1d7df1394916fff5af9f6b11b40b05a7d85ed5512569f3f4a92d6c16142a44",
+          "bytes": 1364276
+        },
+        "validation": {
+          "checksPassed": 9,
+          "checkCount": 9,
+          "compositionProfile": "standard",
+          "compositionStatus": "pass",
+          "errors": 0,
+          "warnings": 10,
+          "compositionIssues": [
+            {
+              "severity": "warning",
+              "code": "composition/label-route-clearance",
+              "label": "hotel stays",
+              "labelRelationship": {
+                "id": "rel_app_stays",
+                "from": "applications",
+                "to": "application_hotel_stays",
+                "label": "hotel stays",
+                "collectionIndex": 18,
+                "artifactIndex": 19
+              },
+              "otherRelationship": {
+                "id": "rel_app_trans",
+                "from": "applications",
+                "to": "application_transport_segments",
+                "label": "custom transport legs",
+                "collectionIndex": 20,
+                "artifactIndex": 21
+              },
+              "segmentIndex": 0,
+              "labelRect": {
+                "x": 1849.8,
+                "y": 334,
+                "width": 71.4,
+                "height": 14
+              },
+              "clearance": 0,
+              "intersectionLength": 12,
+              "threshold": 2,
+              "from": [
+                1909.5,
+                336
+              ],
+              "to": [
+                1909.5,
+                379
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/label-route-clearance",
+              "label": "hotel stays",
+              "labelRelationship": {
+                "id": "rel_app_stays",
+                "from": "applications",
+                "to": "application_hotel_stays",
+                "label": "hotel stays",
+                "collectionIndex": 18,
+                "artifactIndex": 19
+              },
+              "otherRelationship": {
+                "id": "rel_app_pay",
+                "from": "applications",
+                "to": "application_payments",
+                "label": "pilgrim payments",
+                "collectionIndex": 23,
+                "artifactIndex": 24
+              },
+              "segmentIndex": 0,
+              "labelRect": {
+                "x": 1849.8,
+                "y": 334,
+                "width": 71.4,
+                "height": 14
+              },
+              "clearance": 0,
+              "intersectionLength": 12,
+              "threshold": 2,
+              "from": [
+                1861.5,
+                336
+              ],
+              "to": [
+                1861.5,
+                360
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_sup_tkt",
+                "from": "suppliers",
+                "to": "group_tickets",
+                "label": "supplies tickets",
+                "collectionIndex": 4,
+                "artifactIndex": 5
+              },
+              "otherRelationship": {
+                "id": "rel_vsi_pkg",
+                "from": "vendor_sync_items",
+                "to": "group_packages",
+                "label": "publishes + matrix JSONB",
+                "collectionIndex": 5,
+                "artifactIndex": 6
+              },
+              "point": [
+                588.3,
+                192
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_sup_tkt",
+                "from": "suppliers",
+                "to": "group_tickets",
+                "label": "supplies tickets",
+                "collectionIndex": 4,
+                "artifactIndex": 5
+              },
+              "otherRelationship": {
+                "id": "rel_vsi_dep",
+                "from": "vendor_sync_items",
+                "to": "group_departures",
+                "label": "links departure",
+                "collectionIndex": 6,
+                "artifactIndex": 7
+              },
+              "point": [
+                622.5,
+                520
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_sup_tkt",
+                "from": "suppliers",
+                "to": "group_tickets",
+                "label": "supplies tickets",
+                "collectionIndex": 4,
+                "artifactIndex": 5
+              },
+              "otherRelationship": {
+                "id": "rel_hotel_vcr",
+                "from": "hotels",
+                "to": "vendor_catalog_rates",
+                "label": "linked rate (not queried)",
+                "collectionIndex": 10,
+                "artifactIndex": 11
+              },
+              "point": [
+                622.5,
+                691
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_hotel_alias",
+                "from": "hotels",
+                "to": "hotel_aliases",
+                "label": "matched via aliases",
+                "collectionIndex": 9,
+                "artifactIndex": 10
+              },
+              "otherRelationship": {
+                "id": "rel_dep_app",
+                "from": "group_departures",
+                "to": "applications",
+                "label": "holds seats on approved",
+                "collectionIndex": 15,
+                "artifactIndex": 16
+              },
+              "point": [
+                1215.5,
+                364
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_hotel_alias",
+                "from": "hotels",
+                "to": "hotel_aliases",
+                "label": "matched via aliases",
+                "collectionIndex": 9,
+                "artifactIndex": 10
+              },
+              "otherRelationship": {
+                "id": "rel_tkt_app",
+                "from": "group_tickets",
+                "to": "applications",
+                "label": "books ticket",
+                "collectionIndex": 16,
+                "artifactIndex": 17
+              },
+              "point": [
+                1215.5,
+                832
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_hotel_vcr",
+                "from": "hotels",
+                "to": "vendor_catalog_rates",
+                "label": "linked rate (not queried)",
+                "collectionIndex": 10,
+                "artifactIndex": 11
+              },
+              "otherRelationship": {
+                "id": "rel_dep_app",
+                "from": "group_departures",
+                "to": "applications",
+                "label": "holds seats on approved",
+                "collectionIndex": 15,
+                "artifactIndex": 16
+              },
+              "point": [
+                1215.5,
+                364
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_dep_app",
+                "from": "group_departures",
+                "to": "applications",
+                "label": "holds seats on approved",
+                "collectionIndex": 15,
+                "artifactIndex": 16
+              },
+              "otherRelationship": {
+                "id": "rel_hotel_stays",
+                "from": "hotels",
+                "to": "application_hotel_stays",
+                "label": "selected hotel",
+                "collectionIndex": 19,
+                "artifactIndex": 20
+              },
+              "point": [
+                1660.3,
+                364
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/desktop-readability",
+              "nodeId": "suppliers",
+              "owner": {
+                "kind": "node",
+                "id": "suppliers"
+              },
+              "viewportWidth": 1440,
+              "viewportHeight": 900,
+              "availableDiagramWidth": 930,
+              "budgetBasis": "legacy-930",
+              "readerContract": "declared-wide-v1",
+              "requestedTargetPx": 7.5,
+              "requestedTargetMet": false,
+              "budgetLimit": "legacy",
+              "viewBoxWidth": 2079,
+              "scale": 0.44733044733044736,
+              "text": "PK",
+              "detail": "context",
+              "sourceFontPx": 9,
+              "projectedFontPx": 4.025974025974026,
+              "minimumProjectedFontPx": 6
+            }
+          ]
+        },
+        "evidence": {
+          "verified": true,
+          "repository": "https://github.com/alramlahtravels/al-ramlah-travels",
+          "revision": "387f1434c6bc4fe445f9e4df058e2de4ad17d2b8",
+          "references": 20
+        },
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      }
+    },
+    "check": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": 962,
+      "command": [
+        "C:\\nvm4w\\nodejs\\node.exe",
+        "c:\\dev\\al-ramlah-travels\\services\\archify\\archify\\bin\\archify.mjs",
+        "check",
+        "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.html",
+        "--require-provenance"
+      ],
+      "receipt": {
+        "ok": true,
+        "file": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.html",
+        "artifact": {
+          "sha256": "ba1d7df1394916fff5af9f6b11b40b05a7d85ed5512569f3f4a92d6c16142a44",
+          "bytes": 1364276
+        },
+        "checks": [
+          {
+            "name": "single_svg",
+            "ok": true,
+            "details": [
+              "found 1 <svg> block(s)"
+            ]
+          },
+          {
+            "name": "finite_svg",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "orthogonal_arrows",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "label_route_clearance",
+            "ok": true,
+            "details": [
+              "[composition/label-route-clearance] standard label \"hotel stays\" on relationship id \"rel_app_stays\" (\"applications\" -> \"application_hotel_stays\") is 0px from relationship id \"rel_app_trans\" (\"applications\" -> \"application_transport_segments\") segment 0 [1909.5, 336] -> [1909.5, 379] with 12px hidden by the mask (minimum 2px) — use renderer-supported label controls (message y for sequence; otherwise labelAt, labelDx, labelDy, or labelSegment), or adjust the other relationship route/via/channel.",
+              "[composition/label-route-clearance] standard label \"hotel stays\" on relationship id \"rel_app_stays\" (\"applications\" -> \"application_hotel_stays\") is 0px from relationship id \"rel_app_pay\" (\"applications\" -> \"application_payments\") segment 0 [1861.5, 336] -> [1861.5, 360] with 12px hidden by the mask (minimum 2px) — use renderer-supported label controls (message y for sequence; otherwise labelAt, labelDx, labelDy, or labelSegment), or adjust the other relationship route/via/channel."
+            ]
+          },
+          {
+            "name": "relationship_crossings",
+            "ok": true,
+            "details": [
+              "[composition/proper-crossing] standard relationship id \"rel_sup_tkt\" (\"suppliers\" -> \"group_tickets\") crosses relationship id \"rel_vsi_pkg\" (\"vendor_sync_items\" -> \"group_packages\") at [588.3, 192]",
+              "[composition/proper-crossing] standard relationship id \"rel_sup_tkt\" (\"suppliers\" -> \"group_tickets\") crosses relationship id \"rel_vsi_dep\" (\"vendor_sync_items\" -> \"group_departures\") at [622.5, 520]",
+              "[composition/proper-crossing] standard relationship id \"rel_sup_tkt\" (\"suppliers\" -> \"group_tickets\") crosses relationship id \"rel_hotel_vcr\" (\"hotels\" -> \"vendor_catalog_rates\") at [622.5, 691]",
+              "[composition/proper-crossing] standard relationship id \"rel_hotel_alias\" (\"hotels\" -> \"hotel_aliases\") crosses relationship id \"rel_dep_app\" (\"group_departures\" -> \"applications\") at [1215.5, 364]",
+              "[composition/proper-crossing] standard relationship id \"rel_hotel_alias\" (\"hotels\" -> \"hotel_aliases\") crosses relationship id \"rel_tkt_app\" (\"group_tickets\" -> \"applications\") at [1215.5, 832]",
+              "[composition/proper-crossing] standard relationship id \"rel_hotel_vcr\" (\"hotels\" -> \"vendor_catalog_rates\") crosses relationship id \"rel_dep_app\" (\"group_departures\" -> \"applications\") at [1215.5, 364]",
+              "[composition/proper-crossing] standard relationship id \"rel_dep_app\" (\"group_departures\" -> \"applications\") crosses relationship id \"rel_hotel_stays\" (\"hotels\" -> \"application_hotel_stays\") at [1660.3, 364]"
+            ]
+          },
+          {
+            "name": "relationship_corridors",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "container_border_runs",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "route_rhythm",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "legend_clearance",
+            "ok": true,
+            "details": []
+          }
+        ],
+        "composition": {
+          "schemaVersion": 1,
+          "profile": "standard",
+          "status": "pass",
+          "summary": {
+            "errors": 0,
+            "warnings": 10
+          },
+          "metrics": {
+            "properCrossings": 7,
+            "resolvedCrossovers": 0,
+            "ambiguousCorridors": 0,
+            "arrowheadCollisions": 0,
+            "containerBorderRuns": 0,
+            "labelRouteClearanceIssues": 2,
+            "labelCanvasOverflowIssues": 0,
+            "minLabelRouteClearance": 0,
+            "desktopReadabilityIssues": 1,
+            "viewportHeightIssues": 0,
+            "minProjectedNodeTextPx": 4.025974025974026,
+            "maxBends": 6,
+            "routesOverSuggestedBends": 12,
+            "maxStretch": 1.875,
+            "routesOverSuggestedStretch": 5,
+            "minSegmentPx": 16,
+            "minInteriorSegmentPx": 16,
+            "shortSegmentCount": 0,
+            "shortEndpointSegmentCount": 0,
+            "shortInteriorSegmentCount": 0,
+            "microSegmentCount": 0
+          },
+          "suggestedLimits": {
+            "bendsPerRelationship": 2,
+            "stretch": 1.35,
+            "segmentPx": 16,
+            "microSegmentPx": 8
+          },
+          "routeReview": {
+            "crossings": [],
+            "detours": [
+              {
+                "relationship": {
+                  "id": "rel_sup_vcr",
+                  "from": "suppliers",
+                  "to": "vendor_catalog_rates",
+                  "label": "syncs tariffs (unused)",
+                  "collectionIndex": 1,
+                  "artifactIndex": 2
+                },
+                "bends": 3,
+                "stretch": 1.065,
+                "directCorridorBlockers": [
+                  {
+                    "id": "vendor_sync_items",
+                    "label": "vendor_sync_items",
+                    "box": [
+                      49.5,
+                      392,
+                      430,
+                      256
+                    ]
+                  }
+                ]
+              },
+              {
+                "relationship": {
+                  "id": "rel_sup_runs",
+                  "from": "suppliers",
+                  "to": "vendor_sync_runs",
+                  "label": "logs runs",
+                  "collectionIndex": 2,
+                  "artifactIndex": 3
+                },
+                "bends": 4,
+                "stretch": 1.433,
+                "directCorridorBlockers": [
+                  {
+                    "id": "vendor_sync_items",
+                    "label": "vendor_sync_items",
+                    "box": [
+                      49.5,
+                      392,
+                      430,
+                      256
+                    ]
+                  },
+                  {
+                    "id": "vendor_catalog_rates",
+                    "label": "vendor_catalog_rates",
+                    "box": [
+                      58.5,
+                      704,
+                      412,
+                      256
+                    ]
+                  },
+                  {
+                    "id": "hotel_aliases",
+                    "label": "hotel_aliases",
+                    "box": [
+                      142.5,
+                      1016,
+                      244,
+                      156
+                    ]
+                  }
+                ]
+              },
+              {
+                "relationship": {
+                  "id": "rel_sup_pkg",
+                  "from": "suppliers",
+                  "to": "group_packages",
+                  "label": "supplies packages",
+                  "collectionIndex": 3,
+                  "artifactIndex": 4
+                },
+                "bends": 4,
+                "stretch": 1.151
+              },
+              {
+                "relationship": {
+                  "id": "rel_hotel_alias",
+                  "from": "hotels",
+                  "to": "hotel_aliases",
+                  "label": "matched via aliases",
+                  "collectionIndex": 9,
+                  "artifactIndex": 10
+                },
+                "bends": 4,
+                "stretch": 1
+              },
+              {
+                "relationship": {
+                  "id": "rel_hotel_vcr",
+                  "from": "hotels",
+                  "to": "vendor_catalog_rates",
+                  "label": "linked rate (not queried)",
+                  "collectionIndex": 10,
+                  "artifactIndex": 11
+                },
+                "bends": 4,
+                "stretch": 1
+              },
+              {
+                "relationship": {
+                  "id": "rel_sector_rate",
+                  "from": "transport_sectors",
+                  "to": "transport_rates",
+                  "label": "manual route rate",
+                  "collectionIndex": 12,
+                  "artifactIndex": 13
+                },
+                "bends": 4,
+                "stretch": 1.875,
+                "directCorridorBlockers": [
+                  {
+                    "id": "vehicles",
+                    "label": "vehicles",
+                    "box": [
+                      1236,
+                      1016,
+                      348,
+                      156
+                    ]
+                  }
+                ]
+              },
+              {
+                "relationship": {
+                  "id": "rel_pkg_app",
+                  "from": "group_packages",
+                  "to": "applications",
+                  "label": "booked package",
+                  "collectionIndex": 14,
+                  "artifactIndex": 15
+                },
+                "bends": 4,
+                "stretch": 1.339
+              },
+              {
+                "relationship": {
+                  "id": "rel_tkt_app",
+                  "from": "group_tickets",
+                  "to": "applications",
+                  "label": "books ticket",
+                  "collectionIndex": 16,
+                  "artifactIndex": 17
+                },
+                "bends": 6,
+                "stretch": 1.748
+              },
+              {
+                "relationship": {
+                  "id": "rel_sup_app",
+                  "from": "suppliers",
+                  "to": "applications",
+                  "label": "single supplier bottleneck",
+                  "collectionIndex": 17,
+                  "artifactIndex": 18
+                },
+                "bends": 4,
+                "stretch": 1.219
+              },
+              {
+                "relationship": {
+                  "id": "rel_app_trans",
+                  "from": "applications",
+                  "to": "application_transport_segments",
+                  "label": "custom transport legs",
+                  "collectionIndex": 20,
+                  "artifactIndex": 21
+                },
+                "bends": 4,
+                "stretch": 1.834,
+                "directCorridorBlockers": [
+                  {
+                    "id": "application_hotel_stays",
+                    "label": "application_hotel_stays",
+                    "box": [
+                      1740,
+                      392,
+                      315,
+                      176
+                    ]
+                  }
+                ]
+              },
+              {
+                "relationship": {
+                  "id": "rel_app_pay",
+                  "from": "applications",
+                  "to": "application_payments",
+                  "label": "pilgrim payments",
+                  "collectionIndex": 23,
+                  "artifactIndex": 24
+                },
+                "bends": 4,
+                "stretch": 1.476,
+                "directCorridorBlockers": [
+                  {
+                    "id": "application_hotel_stays",
+                    "label": "application_hotel_stays",
+                    "box": [
+                      1740,
+                      392,
+                      315,
+                      176
+                    ]
+                  },
+                  {
+                    "id": "application_transport_segments",
+                    "label": "application_transport_segments",
+                    "box": [
+                      1763.5,
+                      704,
+                      268,
+                      156
+                    ]
+                  }
+                ]
+              },
+              {
+                "relationship": {
+                  "id": "rel_app_trav",
+                  "from": "applications",
+                  "to": "application_travellers",
+                  "label": "passenger roster",
+                  "collectionIndex": 24,
+                  "artifactIndex": 25
+                },
+                "bends": 4,
+                "stretch": 1.284,
+                "directCorridorBlockers": [
+                  {
+                    "id": "application_hotel_stays",
+                    "label": "application_hotel_stays",
+                    "box": [
+                      1740,
+                      392,
+                      315,
+                      176
+                    ]
+                  },
+                  {
+                    "id": "application_transport_segments",
+                    "label": "application_transport_segments",
+                    "box": [
+                      1763.5,
+                      704,
+                      268,
+                      156
+                    ]
+                  },
+                  {
+                    "id": "application_payments",
+                    "label": "application_payments",
+                    "box": [
+                      1770.5,
+                      1016,
+                      254,
+                      176
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "leadingSpace": {
+            "measured": false,
+            "reviewSuggested": false
+          },
+          "desktopReadability": {
+            "budgetBasis": "legacy-930",
+            "readerContract": "declared-wide-v1",
+            "availableDiagramWidth": 930,
+            "actualBudgetPx": 930,
+            "limit": "legacy",
+            "requestedTargetPx": 7.5,
+            "requestedTargetMet": false,
+            "hardFloorPx": 6,
+            "hardFloorMet": false,
+            "minimumOwner": {
+              "kind": "node",
+              "id": "suppliers"
+            },
+            "minimumSourceTextPx": 9,
+            "minimumProjectedTextPx": 4.025974025974026,
+            "semanticTextCount": 436
+          },
+          "issues": [
+            {
+              "severity": "warning",
+              "code": "composition/label-route-clearance",
+              "label": "hotel stays",
+              "labelRelationship": {
+                "id": "rel_app_stays",
+                "from": "applications",
+                "to": "application_hotel_stays",
+                "label": "hotel stays",
+                "collectionIndex": 18,
+                "artifactIndex": 19
+              },
+              "otherRelationship": {
+                "id": "rel_app_trans",
+                "from": "applications",
+                "to": "application_transport_segments",
+                "label": "custom transport legs",
+                "collectionIndex": 20,
+                "artifactIndex": 21
+              },
+              "segmentIndex": 0,
+              "labelRect": {
+                "x": 1849.8,
+                "y": 334,
+                "width": 71.4,
+                "height": 14
+              },
+              "clearance": 0,
+              "intersectionLength": 12,
+              "threshold": 2,
+              "from": [
+                1909.5,
+                336
+              ],
+              "to": [
+                1909.5,
+                379
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/label-route-clearance",
+              "label": "hotel stays",
+              "labelRelationship": {
+                "id": "rel_app_stays",
+                "from": "applications",
+                "to": "application_hotel_stays",
+                "label": "hotel stays",
+                "collectionIndex": 18,
+                "artifactIndex": 19
+              },
+              "otherRelationship": {
+                "id": "rel_app_pay",
+                "from": "applications",
+                "to": "application_payments",
+                "label": "pilgrim payments",
+                "collectionIndex": 23,
+                "artifactIndex": 24
+              },
+              "segmentIndex": 0,
+              "labelRect": {
+                "x": 1849.8,
+                "y": 334,
+                "width": 71.4,
+                "height": 14
+              },
+              "clearance": 0,
+              "intersectionLength": 12,
+              "threshold": 2,
+              "from": [
+                1861.5,
+                336
+              ],
+              "to": [
+                1861.5,
+                360
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_sup_tkt",
+                "from": "suppliers",
+                "to": "group_tickets",
+                "label": "supplies tickets",
+                "collectionIndex": 4,
+                "artifactIndex": 5
+              },
+              "otherRelationship": {
+                "id": "rel_vsi_pkg",
+                "from": "vendor_sync_items",
+                "to": "group_packages",
+                "label": "publishes + matrix JSONB",
+                "collectionIndex": 5,
+                "artifactIndex": 6
+              },
+              "point": [
+                588.3,
+                192
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_sup_tkt",
+                "from": "suppliers",
+                "to": "group_tickets",
+                "label": "supplies tickets",
+                "collectionIndex": 4,
+                "artifactIndex": 5
+              },
+              "otherRelationship": {
+                "id": "rel_vsi_dep",
+                "from": "vendor_sync_items",
+                "to": "group_departures",
+                "label": "links departure",
+                "collectionIndex": 6,
+                "artifactIndex": 7
+              },
+              "point": [
+                622.5,
+                520
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_sup_tkt",
+                "from": "suppliers",
+                "to": "group_tickets",
+                "label": "supplies tickets",
+                "collectionIndex": 4,
+                "artifactIndex": 5
+              },
+              "otherRelationship": {
+                "id": "rel_hotel_vcr",
+                "from": "hotels",
+                "to": "vendor_catalog_rates",
+                "label": "linked rate (not queried)",
+                "collectionIndex": 10,
+                "artifactIndex": 11
+              },
+              "point": [
+                622.5,
+                691
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_hotel_alias",
+                "from": "hotels",
+                "to": "hotel_aliases",
+                "label": "matched via aliases",
+                "collectionIndex": 9,
+                "artifactIndex": 10
+              },
+              "otherRelationship": {
+                "id": "rel_dep_app",
+                "from": "group_departures",
+                "to": "applications",
+                "label": "holds seats on approved",
+                "collectionIndex": 15,
+                "artifactIndex": 16
+              },
+              "point": [
+                1215.5,
+                364
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_hotel_alias",
+                "from": "hotels",
+                "to": "hotel_aliases",
+                "label": "matched via aliases",
+                "collectionIndex": 9,
+                "artifactIndex": 10
+              },
+              "otherRelationship": {
+                "id": "rel_tkt_app",
+                "from": "group_tickets",
+                "to": "applications",
+                "label": "books ticket",
+                "collectionIndex": 16,
+                "artifactIndex": 17
+              },
+              "point": [
+                1215.5,
+                832
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_hotel_vcr",
+                "from": "hotels",
+                "to": "vendor_catalog_rates",
+                "label": "linked rate (not queried)",
+                "collectionIndex": 10,
+                "artifactIndex": 11
+              },
+              "otherRelationship": {
+                "id": "rel_dep_app",
+                "from": "group_departures",
+                "to": "applications",
+                "label": "holds seats on approved",
+                "collectionIndex": 15,
+                "artifactIndex": 16
+              },
+              "point": [
+                1215.5,
+                364
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/proper-crossing",
+              "relationship": {
+                "id": "rel_dep_app",
+                "from": "group_departures",
+                "to": "applications",
+                "label": "holds seats on approved",
+                "collectionIndex": 15,
+                "artifactIndex": 16
+              },
+              "otherRelationship": {
+                "id": "rel_hotel_stays",
+                "from": "hotels",
+                "to": "application_hotel_stays",
+                "label": "selected hotel",
+                "collectionIndex": 19,
+                "artifactIndex": 20
+              },
+              "point": [
+                1660.3,
+                364
+              ]
+            },
+            {
+              "severity": "warning",
+              "code": "composition/desktop-readability",
+              "nodeId": "suppliers",
+              "owner": {
+                "kind": "node",
+                "id": "suppliers"
+              },
+              "viewportWidth": 1440,
+              "viewportHeight": 900,
+              "availableDiagramWidth": 930,
+              "budgetBasis": "legacy-930",
+              "readerContract": "declared-wide-v1",
+              "requestedTargetPx": 7.5,
+              "requestedTargetMet": false,
+              "budgetLimit": "legacy",
+              "viewBoxWidth": 2079,
+              "scale": 0.44733044733044736,
+              "text": "PK",
+              "detail": "context",
+              "sourceFontPx": 9,
+              "projectedFontPx": 4.025974025974026,
+              "minimumProjectedFontPx": 6
+            }
+          ]
+        },
+        "provenance": "current",
+        "deliveryReceiptId": "6f93852d-aaf1-4b5d-a24f-80a3bc98cafd"
+      }
+    },
+    "browser-check": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": 29254,
+      "command": [
+        "C:\\nvm4w\\nodejs\\node.exe",
+        "c:\\dev\\al-ramlah-travels\\services\\archify\\archify\\bin\\archify.mjs",
+        "browser-check",
+        "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.html",
+        "--json",
+        "--require-provenance"
+      ],
+      "execution": "in-process",
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "browser-check",
+        "evidenceKind": "automated-browser",
+        "status": "fail",
+        "visualReview": "not-requested",
+        "provenance": "current",
+        "deliveryReceiptId": "6f93852d-aaf1-4b5d-a24f-80a3bc98cafd",
+        "artifact": {
+          "path": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.html",
+          "sha256": "ba1d7df1394916fff5af9f6b11b40b05a7d85ed5512569f3f4a92d6c16142a44",
+          "bytes": 1364276
+        },
+        "state": {
+          "detail": "read",
+          "motion": "still"
+        },
+        "chrome": {
+          "status": "available",
+          "executable": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+        },
+        "diagnostics": [
+          {
+            "code": "viewer/temp-cleanup-incomplete",
+            "severity": "error",
+            "message": "Browser cleanup could not safely finish; inspect the reported retained path.",
+            "subject": {
+              "artifact": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.html"
+            },
+            "evidence": {
+              "reason": "Chrome did not exit; retained temporary profile \"C:\\Users\\ubaid\\AppData\\Local\\Temp\\archify-visual-check-profile-yTR6Or\".",
+              "retainedDirectory": "C:\\Users\\ubaid\\AppData\\Local\\Temp\\archify-visual-check-profile-yTR6Or"
+            },
+            "supportedFixes": [
+              "resolve the reported process or filesystem failure; verify directory ownership before manual cleanup"
+            ]
+          }
+        ],
+        "containment": {
+          "status": "fail",
+          "policy": "fit-or-reader-declared-readable-vertical-scroll",
+          "viewports": []
+        },
+        "themeStates": {
+          "status": "fail",
+          "viewports": []
+        },
+        "readability": {
+          "status": "fail",
+          "minimumProjectedNodeTextPx": 6,
+          "viewports": []
+        },
+        "viewerChrome": {
+          "status": "fail",
+          "viewports": []
+        },
+        "captures": {
+          "status": "not-requested",
+          "screenshots": [],
+          "contactSheet": null
+        },
+        "sidecars": {
+          "receipt": "01-current-database-erd.browser-check.json",
+          "files": []
+        },
+        "error": "Chrome did not exit; retained temporary profile \"C:\\Users\\ubaid\\AppData\\Local\\Temp\\archify-visual-check-profile-yTR6Or\"."
+      }
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "viewer/temp-cleanup-incomplete",
+      "severity": "error",
+      "message": "Browser cleanup could not safely finish; inspect the reported retained path.",
+      "subject": {
+        "artifact": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.html"
+      },
+      "evidence": {
+        "reason": "Chrome did not exit; retained temporary profile \"C:\\Users\\ubaid\\AppData\\Local\\Temp\\archify-visual-check-profile-yTR6Or\".",
+        "retainedDirectory": "C:\\Users\\ubaid\\AppData\\Local\\Temp\\archify-visual-check-profile-yTR6Or"
+      },
+      "supportedFixes": [
+        "resolve the reported process or filesystem failure; verify directory ownership before manual cleanup"
+      ]
+    }
+  ],
+  "evidence": {
+    "receipt": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.finalize.json",
+    "summaryReceipt": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.finalize-summary.json",
+    "browserCheckReceipt": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\01-current-database-erd.browser-check.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "browser-check",
+  "finishedAt": "2026-12-29T16:04:05.094Z",
+  "durationMs": 41598,
+  "update": {
+    "status": "unavailable",
+    "installedVersion": null,
+    "availableVersion": null,
+    "releaseNotes": null,
+    "checkedAt": null,
+    "source": null,
+    "noticeRequired": false,
+    "noticeText": null,
+    "reason": "check-failed"
+  }
+}

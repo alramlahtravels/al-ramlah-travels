@@ -1,0 +1,530 @@
+{
+  "schema_version": 1,
+  "diagram_type": "erd",
+  "meta": {
+    "title": "Al Ramlah V2 — Clean-Sheet Target Core Database Model (23 Core Tables · 7 Cracks Fixed)",
+    "locale": "en",
+    "output": "docs/redesign-notebook/diagrams/04-v2-target-erd.html",
+    "quality_profile": "standard",
+    "views": [
+      {
+        "id": "normalized-inventory",
+        "label": "Normalized Packages & Seat Pools",
+        "focus": [
+          "suppliers",
+          "vendor_rate_limit_state",
+          "umrah_flight_groups",
+          "umrah_package_options",
+          "umrah_package_stay_legs",
+          "group_tickets",
+          "hotels"
+        ],
+        "note": "One shared umrah_flight_groups seat pool owns N relational umrah_package_options and ordered MAK/MED stay legs (no JSONB matrix)."
+      },
+      {
+        "id": "d10-rate-engine",
+        "label": "D-10: 9-Law Multi-Vendor Rate Engine",
+        "focus": [
+          "suppliers",
+          "hotels",
+          "hotel_aliases",
+          "hotel_rate_cards",
+          "visa_rate_cards",
+          "vehicles",
+          "vehicle_aliases",
+          "transport_rate_cards"
+        ],
+        "note": "Single source of truth uniting SAER, KPT, TFC, Amaar Shoaib, and direct_adhoc manual rates under 2-stage peak-aware resolution."
+      },
+      {
+        "id": "crm-quotes-gds",
+        "label": "CRM, Multi-Option Quotes, GDS & Studio",
+        "focus": [
+          "customers",
+          "customer_quotes",
+          "customer_quote_options",
+          "live_gds_quotes",
+          "generated_documents",
+          "umrah_package_options",
+          "suppliers"
+        ],
+        "note": "First-class customer CRM, immutable multi-option quotes shared with Family Compare (D-16), Admin Live GDS (D-03), and Poster Studio."
+      },
+      {
+        "id": "multi-vendor-fulfillment",
+        "label": "D-05: Multi-Vendor Fulfillment & Payables",
+        "focus": [
+          "customers",
+          "applications",
+          "application_payments",
+          "booking_fulfillment_lines",
+          "supplier_payments",
+          "application_travellers",
+          "suppliers"
+        ],
+        "note": "Separates Customer Receivables (application_payments) from 1-to-N Supplier Fulfillment Lines, hold timers, drift checks, and Payables."
+      }
+    ]
+  },
+  "layout": {
+    "mode": "grid",
+    "gapX": 76,
+    "gapY": 64
+  },
+  "entities": [
+    {
+      "id": "suppliers",
+      "label": "suppliers",
+      "sublabel": "13 portals + direct_adhoc · P-35 & D-17",
+      "tag": "Suppliers & D-17",
+      "row": 0,
+      "col": 0,
+      "detail": "Master supplier registry covering all 13 audited portals plus built-in direct_adhoc manual row. Stores per-vertical supply roles (P-35), D-17 rate policy, commission deductions, default markups, and seatFulfillmentMode (P-33).",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "slug", "type": "varchar(64)", "key": "uk" },
+        { "name": "vendor_adapter", "type": "enum(14)", "key": "uk" },
+        { "name": "priority_rank", "type": "int" },
+        { "name": "supply_role_by_vertical_json", "type": "jsonb" },
+        { "name": "d17_rate_policy_json", "type": "jsonb" },
+        { "name": "seat_fulfillment_mode", "type": "enum(3)" },
+        { "name": "commission_umrah_pkr", "type": "int" }
+      ]
+    },
+    {
+      "id": "vendor_rate_limit_state",
+      "label": "vendor_rate_limit_state",
+      "sublabel": "D-17 shared sync + GDS + MCP quota",
+      "tag": "Suppliers & D-17",
+      "row": 0,
+      "col": 1,
+      "detail": "Persisted D-17 rate-limit and cooldown ledger shared across background sync, Admin Live GDS, and Local MCP calls. Background sync yields immediately when active_gds_lock_until is set.",
+      "attributes": [
+        { "name": "supplier_id", "type": "uuid", "key": "pk" },
+        { "name": "rolling_hour_timestamps_json", "type": "jsonb" },
+        { "name": "daily_call_count", "type": "int" },
+        { "name": "cooldown_until", "type": "timestamptz" },
+        { "name": "cooldown_status", "type": "varchar(24)" },
+        { "name": "active_gds_lock_until", "type": "timestamptz" }
+      ]
+    },
+    {
+      "id": "umrah_flight_groups",
+      "label": "umrah_flight_groups",
+      "sublabel": "Atomic seat pool + schedule or land_only",
+      "tag": "Sellable Inventory",
+      "row": 0,
+      "col": 2,
+      "detail": "Parent seat allotment and flight schedule entity (or package_mode='land_only' for SAER 207 Land-Only). All N hotel combos on a flight share one booked_seats counter mutated via SELECT FOR UPDATE on approved.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "batch_code", "type": "varchar(40)", "key": "uk" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "package_mode", "type": "enum(with_flight|land_only)" },
+        { "name": "canonical_flight_key", "type": "varchar(120)" },
+        { "name": "arrival_airport_code", "type": "varchar(3)" },
+        { "name": "total_seats / booked_seats", "type": "int (FOR UPDATE)" },
+        { "name": "outbound / return_baggage_kg", "type": "smallint" },
+        { "name": "visibility_mode", "type": "enum(live|backup_standby)" }
+      ]
+    },
+    {
+      "id": "umrah_package_options",
+      "label": "umrah_package_options",
+      "sublabel": "1 row per hotel combo · 7 net + 7 retail",
+      "tag": "Sellable Inventory",
+      "row": 0,
+      "col": 3,
+      "detail": "Replaces group_packages + vendor_sync_items JSONB matrix. Stores each selectable hotel combination with NULL=Not Offered vs 0=On Request semantics, UpSky comtype flag, Ziyarat gifts, and retail overrides.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "flight_group_id", "type": "uuid", "key": "fk", "references": "umrah_flight_groups.id" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "slug", "type": "varchar(180)", "key": "uk" },
+        { "name": "com_type_flag / comm_pkr", "type": "int" },
+        { "name": "net_sharing..net_infant_pkr", "type": "int[7] (admin)" },
+        { "name": "sharing..infant_pkr", "type": "int[7] (retail)" },
+        { "name": "includes_ziyarat / gifts", "type": "bool / text[]" }
+      ]
+    },
+    {
+      "id": "umrah_package_stay_legs",
+      "label": "umrah_package_stay_legs",
+      "sublabel": "Ordered 2-leg & 3-leg MAK/MED stays",
+      "tag": "Sellable Inventory",
+      "row": 0,
+      "col": 4,
+      "detail": "Chronological hotel stay legs (MAK->MED, MED->MAK direct Madinah arrivals, or 3-leg MAK->MED->MAK) linked to canonical hotels. Enforces distance_meters_snapshot > 0 or NULL.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "package_option_id", "type": "uuid", "key": "fk", "references": "umrah_package_options.id" },
+        { "name": "hotel_id", "type": "uuid", "key": "fk", "references": "hotels.id" },
+        { "name": "leg_order", "type": "smallint" },
+        { "name": "city", "type": "enum(makkah|madinah)" },
+        { "name": "property_guarantee", "type": "enum(exact|or_similar)" },
+        { "name": "nights", "type": "smallint" }
+      ]
+    },
+    {
+      "id": "group_tickets",
+      "label": "group_tickets",
+      "sublabel": "Economy seat blocks · P-31 flags · 3-leg",
+      "tag": "Sellable Inventory",
+      "row": 0,
+      "col": 5,
+      "detail": "Direct-first standalone Economy flight seat blocks across Umrah & Gulf OW categories. Atomic booked_seats <= total_seats, asymmetric OB/IB baggage, infant_policy, and Al-Haider 5-flag passenger validation.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "ticket_code", "type": "varchar(40)", "key": "uk" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "category / is_round_trip", "type": "enum / bool" },
+        { "name": "total_seats / booked_seats", "type": "int (FOR UPDATE)" },
+        { "name": "adult / child / infant_pkr", "type": "int (net+retail)" },
+        { "name": "airline_validation_flags_json", "type": "jsonb (P-31)" }
+      ]
+    },
+    {
+      "id": "hotels",
+      "label": "hotels",
+      "sublabel": "Pure canonical hotel identity (no rates)",
+      "tag": "D-10 Hotel & Visa Rates",
+      "row": 1,
+      "col": 0,
+      "detail": "Stripped of legacy flat SAR tariff columns. Pure canonical Makkah & Madinah hotel master storing verified photos, gallery, GPS, Google Maps, accessType, and distance_meters > 0.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "canonical_key", "type": "varchar(140)", "key": "uk" },
+        { "name": "city", "type": "enum(makkah|madinah)" },
+        { "name": "star_rating / distance_meters", "type": "smallint / int" },
+        { "name": "access_type", "type": "enum(walking|shuttle)" },
+        { "name": "image_url / google_maps_url", "type": "text" },
+        { "name": "is_verified", "type": "bool" }
+      ]
+    },
+    {
+      "id": "hotel_aliases",
+      "label": "hotel_aliases",
+      "sublabel": "Vendor hotel names & GUIDs -> hotel_id",
+      "tag": "D-10 Hotel & Visa Rates",
+      "row": 1,
+      "col": 1,
+      "detail": "Learned global and per-supplier alias registry mapping vendor hotel strings and GUIDs (Rahimia HotelOid, SAER code, KPT hotel_id) onto canonical hotels.id.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "hotel_id", "type": "uuid", "key": "fk", "references": "hotels.id" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "normalized_alias", "type": "varchar(180)" },
+        { "name": "vendor_hotel_ref", "type": "varchar(120)" }
+      ]
+    },
+    {
+      "id": "hotel_rate_cards",
+      "label": "hotel_rate_cards",
+      "sublabel": "D-10 Laws #1-#6 · peak & weekend slabs",
+      "tag": "D-10 Hotel & Visa Rates",
+      "row": 1,
+      "col": 2,
+      "detail": "Tier-granular multi-vendor hotel rates (SAER 40 + KPT 37 + TFC 24 + direct_adhoc). Supports sharing_bed vs private_room, min/max occupancy, exact vs or_similar_pool, weekday_mask, is_peak_override, and hygiene quarantine.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "hotel_id", "type": "uuid", "key": "fk", "references": "hotels.id" },
+        { "name": "room_kind / min..max_occ", "type": "enum / smallint" },
+        { "name": "property_guarantee", "type": "enum(exact|pool)" },
+        { "name": "currency / vendor_payable_amt", "type": "enum / numeric" },
+        { "name": "date_scope / valid_from..until", "type": "enum / date" },
+        { "name": "weekday_mask / is_peak_override", "type": "smallint / bool" }
+      ]
+    },
+    {
+      "id": "visa_rate_cards",
+      "label": "visa_rate_cards",
+      "sublabel": "D-10 Law #7 · bundle x duration x pax",
+      "tag": "D-10 Hotel & Visa Rates",
+      "row": 1,
+      "col": 3,
+      "detail": "Replaces legacy visa_rates. Stores KPT, TFC, Amaar Shoaib (500 SAR), SAER land base, and direct_adhoc standalone retail Visa Only rates with adult/child/infant payables and sanity bounds.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "visa_bundle_type", "type": "enum(3)" },
+        { "name": "duration_band", "type": "enum(6)" },
+        { "name": "adult / child / infant_payable", "type": "numeric" },
+        { "name": "retail_standalone_pkr", "type": "int" },
+        { "name": "hygiene_status", "type": "enum(active|quarantined)" }
+      ]
+    },
+    {
+      "id": "vehicles",
+      "label": "vehicles",
+      "sublabel": "Canonical KSA fleet classes",
+      "tag": "D-10 Transport Rates",
+      "row": 2,
+      "col": 0,
+      "detail": "Canonical KSA vehicle fleet (Camry, Staria, Hiace, GMC, Coaster, Bus, Haramain Train) paired with vehicle_aliases for cross-vendor normalization.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "name / category", "type": "varchar / enum" },
+        { "name": "booking_mode", "type": "enum(3)" },
+        { "name": "seat_capacity / luggage_cap", "type": "smallint" },
+        { "name": "image_url", "type": "text" }
+      ]
+    },
+    {
+      "id": "vehicle_aliases",
+      "label": "vehicle_aliases",
+      "sublabel": "Vendor vehicle labels -> vehicle_id",
+      "tag": "D-10 Transport Rates",
+      "row": 2,
+      "col": 1,
+      "detail": "Normalizes raw supplier vehicle strings ('Staria 6 Person', 'STARIA/H1', '1-7 Seater') into canonical vehicles.id.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "vehicle_id", "type": "uuid", "key": "fk", "references": "vehicles.id" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "normalized_label", "type": "varchar(140)" }
+      ]
+    },
+    {
+      "id": "transport_rate_cards",
+      "label": "transport_rate_cards",
+      "sublabel": "D-10 Law #8 · directed routes & Ziyarat",
+      "tag": "D-10 Transport Rates",
+      "row": 2,
+      "col": 2,
+      "detail": "Replaces legacy transport_rates. Captures TFC 62 Basma Emaar transport & paid Ziyarat routes, KPT asymmetric routes (JED->MAK != MAK->JED), Amaar 85 SAR bus, and direct_adhoc manual rates.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "vehicle_id", "type": "uuid", "key": "fk", "references": "vehicles.id" },
+        { "name": "service_kind", "type": "enum(p2p|circuit|ziyarat|detour)" },
+        { "name": "route_code / is_directed", "type": "varchar / bool" },
+        { "name": "booking_mode", "type": "enum(private|shared)" },
+        { "name": "currency / vendor_payable_amt", "type": "enum / numeric" }
+      ]
+    },
+    {
+      "id": "customers",
+      "label": "customers",
+      "sublabel": "D-06 first-class CRM profile (E.164)",
+      "tag": "CRM, Quotes & GDS",
+      "row": 3,
+      "col": 2,
+      "detail": "Unified customer profile deduplicated by canonical phone_e164. Links every inquiry, multi-option quote, generated poster/PDF, booking, and first-touch UTM attribution into one timeline.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "customer_code", "type": "varchar(32)", "key": "uk" },
+        { "name": "phone_e164", "type": "varchar(20)", "key": "uk" },
+        { "name": "full_name / whatsapp_e164", "type": "varchar" },
+        { "name": "email / city / customer_type", "type": "varchar / enum" },
+        { "name": "first_utm_* (7 cols)", "type": "varchar" }
+      ]
+    },
+    {
+      "id": "live_gds_quotes",
+      "label": "live_gds_quotes",
+      "sublabel": "D-03 Admin-only GDS/NDC offers & holds",
+      "tag": "CRM, Quotes & GDS",
+      "row": 3,
+      "col": 4,
+      "detail": "Stores on-demand Admin live flight offers from TravelsNetwork (-3% SV/PK + 10m SITO), Al-Saboor (Sabre GDS+NDC + Fare Rules), TFC (IATI 8 PCCs), and KPT backup across Economy/EcoHigh/Business/First.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "customer_id", "type": "uuid", "key": "fk", "references": "customers.id" },
+        { "name": "gds_provider_key / cabin_class", "type": "varchar / enum(4)" },
+        { "name": "segments_json / fare_rules_json", "type": "jsonb" },
+        { "name": "net_payable_pkr / retail_pkr", "type": "int" },
+        { "name": "hold_pnr / hold_expires_at", "type": "varchar / timestamptz" }
+      ]
+    },
+    {
+      "id": "customer_quotes",
+      "label": "customer_quotes",
+      "sublabel": "D-06/D-16 multi-option family quotation",
+      "tag": "CRM, Quotes & GDS",
+      "row": 3,
+      "col": 1,
+      "detail": "Multi-option quote header for a customer family headcount (adults/children/CWB/infants), with valid_until expiry, ROE snapshot, below-min-margin super_admin approval gate (D-09), and public_share_token.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "quote_code", "type": "varchar(32)", "key": "uk" },
+        { "name": "customer_id", "type": "uuid", "key": "fk", "references": "customers.id" },
+        { "name": "adults / children / cwb / infants", "type": "smallint" },
+        { "name": "status / valid_until", "type": "enum / timestamptz" },
+        { "name": "public_share_token", "type": "varchar(64)", "key": "uk" },
+        { "name": "approved_discount_by_admin_id", "type": "uuid" }
+      ]
+    },
+    {
+      "id": "customer_quote_options",
+      "label": "customer_quote_options",
+      "sublabel": "Option A/B/C immutable snapshots (Law #9)",
+      "tag": "CRM, Quotes & GDS",
+      "row": 3,
+      "col": 3,
+      "detail": "Selectable quote options sharing the exact engine as Public Family Compare (D-16). Persists immutable_snapshot_json of prices/ROE/hotels/flights; redacts net cost and margin from staff (T-061).",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "quote_id", "type": "uuid", "key": "fk", "references": "customer_quotes.id" },
+        { "name": "source_package_option_id", "type": "uuid", "key": "fk", "references": "umrah_package_options.id" },
+        { "name": "source_gds_offer_id", "type": "uuid", "key": "fk", "references": "live_gds_quotes.id" },
+        { "name": "option_label / option_kind", "type": "varchar / enum(4)" },
+        { "name": "immutable_snapshot_json", "type": "jsonb (Law #9)" },
+        { "name": "total_net_cost_pkr / margin_pkr", "type": "int (super_admin)" },
+        { "name": "total_retail_pkr / below_min", "type": "int / bool" }
+      ]
+    },
+    {
+      "id": "generated_documents",
+      "label": "generated_documents",
+      "sublabel": "D-06/D-09 3-template Poster & PDF Studio",
+      "tag": "CRM, Quotes & GDS",
+      "row": 3,
+      "col": 0,
+      "detail": "Registry of rendered Single Spotlight Posters (4K), Multi-Package Sheets, and Luxury A4 Quotation PDFs with traceable doc_code (POST REF / QR ?ref=), room column picks, and R2 asset key.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "doc_code", "type": "varchar(40)", "key": "uk" },
+        { "name": "customer_id", "type": "uuid", "key": "fk", "references": "customers.id" },
+        { "name": "quote_id", "type": "uuid", "key": "fk", "references": "customer_quotes.id" },
+        { "name": "template_kind / aspect_ratio", "type": "enum(3) / enum(4)" },
+        { "name": "selected_option_ids_json", "type": "jsonb" },
+        { "name": "r2_storage_key / valid_until", "type": "text / timestamptz" }
+      ]
+    },
+    {
+      "id": "applications",
+      "label": "applications",
+      "sublabel": "Slimmed booking hub + pilgrim receivables",
+      "tag": "Bookings & Payables",
+      "row": 4,
+      "col": 2,
+      "detail": "Slimmed from 90 columns to ~48 focused columns. Links customer_id and accepted_quote_option_id; tracks agreed_total_pkr, payment_status, voucher unlock gate (CONST-DOM-08), and SLA timers.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "reference_number", "type": "varchar(32)", "key": "uk" },
+        { "name": "customer_id", "type": "uuid", "key": "fk", "references": "customers.id" },
+        { "name": "accepted_quote_option_id", "type": "uuid", "key": "fk", "references": "customer_quote_options.id" },
+        { "name": "source / status", "type": "enum(4) / enum(6)" },
+        { "name": "agreed_total_pkr / paid_pkr", "type": "int" },
+        { "name": "payment_status / voucher_token", "type": "enum / varchar" }
+      ]
+    },
+    {
+      "id": "booking_fulfillment_lines",
+      "label": "booking_fulfillment_lines",
+      "sublabel": "D-05 1-to-N vendor legs, PNRs & drift check",
+      "tag": "Bookings & Payables",
+      "row": 4,
+      "col": 3,
+      "detail": "Solves Crack #3: one booking splits Flight, Makkah Hotel, Madinah Hotel, Visa, Transport, and Ziyarat across independent suppliers with separate PNRs, hold countdowns, P-33 WhatsApp warnings, and Law #9 quote_drift_pkr.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "application_id", "type": "uuid", "key": "fk", "references": "applications.id" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "line_kind / status", "type": "enum(8) / enum(6)" },
+        { "name": "supplier_booking_ref / hold_exp", "type": "varchar / timestamptz" },
+        { "name": "net_payable_pkr / paid_pkr", "type": "int" },
+        { "name": "quote_drift_pkr", "type": "int (Law #9)" }
+      ]
+    },
+    {
+      "id": "application_payments",
+      "label": "application_payments",
+      "sublabel": "Money IN: pilgrim receipts & refunds",
+      "tag": "Bookings & Payables",
+      "row": 4,
+      "col": 1,
+      "detail": "Production-grade append-only pilgrim-to-agency payment/refund ledger with R2 bank-slip proofs, verification, and void audit trail.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "application_id", "type": "uuid", "key": "fk", "references": "applications.id" },
+        { "name": "entry_type / amount_pkr", "type": "enum(2) / int" },
+        { "name": "payment_method / bank_ref", "type": "enum / varchar" },
+        { "name": "verified_at / voided_at", "type": "timestamptz" }
+      ]
+    },
+    {
+      "id": "supplier_payments",
+      "label": "supplier_payments",
+      "sublabel": "D-05 Money OUT: vendor payable settlements",
+      "tag": "Bookings & Payables",
+      "row": 4,
+      "col": 4,
+      "detail": "Exact agency-to-supplier counterpart of application_payments. Tracks dual-currency SAR/PKR transfers, wallet topups, R2 receipts, and refunds per fulfillment line.",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "fulfillment_line_id", "type": "uuid", "key": "fk", "references": "booking_fulfillment_lines.id" },
+        { "name": "supplier_id", "type": "uuid", "key": "fk", "references": "suppliers.id" },
+        { "name": "entry_type / currency / amount", "type": "enum / numeric" },
+        { "name": "amount_pkr / bank_ref", "type": "int / varchar" },
+        { "name": "verified_by_id / void_reason", "type": "uuid / text" }
+      ]
+    },
+    {
+      "id": "application_travellers",
+      "label": "application_travellers",
+      "sublabel": "Passenger roster + docs (60d PII purge)",
+      "tag": "Bookings & Payables",
+      "row": 4,
+      "col": 0,
+      "detail": "Per-passenger passport/CNIC roster linked to application_documents (private R2 signed URLs + automated 60-day post-return PII purge).",
+      "attributes": [
+        { "name": "id", "type": "uuid", "key": "pk" },
+        { "name": "application_id", "type": "uuid", "key": "fk", "references": "applications.id" },
+        { "name": "category / full_name", "type": "enum(3) / varchar" },
+        { "name": "passport_number / expiry", "type": "varchar / date" },
+        { "name": "pii_purged_at", "type": "timestamptz" }
+      ]
+    }
+  ],
+  "relationships": [
+    { "id": "rel_sup_rls", "from": "suppliers", "to": "vendor_rate_limit_state", "fromCardinality": "one", "toCardinality": "one", "label": "D-17 quota state", "variant": "security" },
+    { "id": "rel_sup_fg", "from": "suppliers", "to": "umrah_flight_groups", "fromCardinality": "one", "toCardinality": "many", "label": "supplies seats", "variant": "emphasis" },
+    { "id": "rel_fg_opt", "from": "umrah_flight_groups", "to": "umrah_package_options", "fromCardinality": "one", "toCardinality": "many", "label": "shared seat pool", "variant": "emphasis" },
+    { "id": "rel_opt_leg", "from": "umrah_package_options", "to": "umrah_package_stay_legs", "fromCardinality": "one", "toCardinality": "many", "label": "ordered legs", "variant": "emphasis" },
+    { "id": "rel_htl_leg", "from": "hotels", "to": "umrah_package_stay_legs", "fromCardinality": "one", "toCardinality": "many", "label": "canonical hotel" },
+    { "id": "rel_sup_tkt", "from": "suppliers", "to": "group_tickets", "fromCardinality": "one", "toCardinality": "many", "label": "supplies blocks" },
+    { "id": "rel_htl_ali", "from": "hotels", "to": "hotel_aliases", "fromCardinality": "one", "toCardinality": "many", "label": "aliases" },
+    { "id": "rel_htl_hrc", "from": "hotels", "to": "hotel_rate_cards", "fromCardinality": "one", "toCardinality": "many", "label": "multi-vendor rates", "variant": "emphasis" },
+    { "id": "rel_sup_hrc", "from": "suppliers", "to": "hotel_rate_cards", "fromCardinality": "one", "toCardinality": "many", "label": "quotes hotel SAR" },
+    { "id": "rel_sup_vrc", "from": "suppliers", "to": "visa_rate_cards", "fromCardinality": "one", "toCardinality": "many", "label": "quotes visas" },
+    { "id": "rel_veh_ali", "from": "vehicles", "to": "vehicle_aliases", "fromCardinality": "one", "toCardinality": "many", "label": "aliases" },
+    { "id": "rel_veh_trc", "from": "vehicles", "to": "transport_rate_cards", "fromCardinality": "one", "toCardinality": "many", "label": "fleet rates" },
+    { "id": "rel_sup_trc", "from": "suppliers", "to": "transport_rate_cards", "fromCardinality": "one", "toCardinality": "many", "label": "quotes transport" },
+    { "id": "rel_cus_qt", "from": "customers", "to": "customer_quotes", "fromCardinality": "one", "toCardinality": "many", "label": "requests quotes", "variant": "emphasis" },
+    { "id": "rel_qt_opt", "from": "customer_quotes", "to": "customer_quote_options", "fromCardinality": "one", "toCardinality": "many", "label": "Option A/B/C", "variant": "emphasis" },
+    { "id": "rel_pkg_qopt", "from": "umrah_package_options", "to": "customer_quote_options", "fromCardinality": "one", "toCardinality": "many", "label": "option source", "variant": "dashed" },
+    { "id": "rel_gds_qopt", "from": "live_gds_quotes", "to": "customer_quote_options", "fromCardinality": "one", "toCardinality": "many", "label": "GDS source", "variant": "dashed" },
+    { "id": "rel_sup_gds", "from": "suppliers", "to": "live_gds_quotes", "fromCardinality": "one", "toCardinality": "many", "label": "live GDS API", "variant": "security" },
+    { "id": "rel_qt_doc", "from": "customer_quotes", "to": "generated_documents", "fromCardinality": "one", "toCardinality": "many", "label": "renders 4K/PDF" },
+    { "id": "rel_cus_app", "from": "customers", "to": "applications", "fromCardinality": "one", "toCardinality": "many", "label": "books trip", "variant": "emphasis" },
+    { "id": "rel_qopt_app", "from": "customer_quote_options", "to": "applications", "fromCardinality": "one", "toCardinality": "one", "label": "accepted option", "variant": "dashed" },
+    { "id": "rel_app_pay", "from": "applications", "to": "application_payments", "fromCardinality": "one", "toCardinality": "many", "label": "money IN", "variant": "emphasis" },
+    { "id": "rel_app_bfl", "from": "applications", "to": "booking_fulfillment_lines", "fromCardinality": "one", "toCardinality": "many", "label": "multi-vendor legs", "variant": "emphasis" },
+    { "id": "rel_sup_bfl", "from": "suppliers", "to": "booking_fulfillment_lines", "fromCardinality": "one", "toCardinality": "many", "label": "fulfills leg" },
+    { "id": "rel_bfl_spay", "from": "booking_fulfillment_lines", "to": "supplier_payments", "fromCardinality": "one", "toCardinality": "many", "label": "money OUT", "variant": "security" },
+    { "id": "rel_app_trav", "from": "applications", "to": "application_travellers", "fromCardinality": "one", "toCardinality": "many", "label": "pilgrim roster" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "7 V1 Cracks Eliminated (46 Total Tables)",
+      "items": [
+        "Normalized packages: umrah_flight_groups -> umrah_package_options -> umrah_package_stay_legs (zero JSONB matrix parsing)",
+        "Unified D-10 rates: hotel_rate_cards + visa_rate_cards + transport_rate_cards (+ direct_adhoc manual row, zero split-brain)",
+        "Social Scheduler removed (-3 tables, D-07); 23 supporting reference/CMS/auth/audit tables kept cleanly alongside these 23 core entities"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Financial & Domain Safety (D-05, D-09, Law #9)",
+      "items": [
+        "Customer Receivables (application_payments) strictly separated from Agency-to-Supplier Payables (booking_fulfillment_lines + supplier_payments)",
+        "Every Customer Quote Option freezes immutable_snapshot_json + valid_until; booking confirmation computes quote_drift_pkr before supplier lock",
+        "All wholesale costs, margins, and supplier_ids redacted from staff (T-061); below-min-margin quotes gated to super_admin (D-09)"
+      ]
+    }
+  ]
+}

@@ -315,9 +315,6 @@ export async function getTaskRunProgressAction(
           : {}),
         ...(typeof meta.pdfUrl === "string" ? { pdfUrl: meta.pdfUrl } : {}),
         ...(typeof meta.pngUrl === "string" ? { pngUrl: meta.pngUrl } : {}),
-        ...(typeof meta.socialJpegUrl === "string"
-          ? { socialJpegUrl: meta.socialJpegUrl }
-          : {}),
         ...(typeof meta.error === "string" ? { error: meta.error } : {}),
       }
 

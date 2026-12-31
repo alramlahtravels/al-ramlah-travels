@@ -1,4 +1,4 @@
-import { asc, desc, eq, gte, and, sql, inArray } from "drizzle-orm"
+import { asc, desc, eq, gte, and, isNotNull, isNull, ne, sql, inArray } from "drizzle-orm"
 
 import { db } from "@/db"
 import * as schema from "@/db/schema"
@@ -155,7 +155,6 @@ export async function queryAdminOverviewMetrics(
     activeTicketsRaw,
     departureOccupancyTotals,
     ticketOccupancyTotals,
-    socialIntegrationsRaw,
   ] = await Promise.all([
     db.execute(sql`
       SELECT
@@ -293,7 +292,7 @@ export async function queryAdminOverviewMetrics(
         departureCity: {
           columns: { cityName: true, airportCode: true },
         },
-        groupPackage: {
+        packageOption: {
           columns: { title: true },
         },
         groupTicket: {
@@ -305,29 +304,38 @@ export async function queryAdminOverviewMetrics(
     }),
     db
       .select({
-        id: schema.groupDepartures.id,
-        batchCode: schema.groupDepartures.batchCode,
-        departureDate: schema.groupDepartures.departureDate,
-        returnDate: schema.groupDepartures.returnDate,
-        totalSeats: schema.groupDepartures.totalSeats,
-        bookedSeats: schema.groupDepartures.bookedSeats,
-        status: schema.groupDepartures.status,
-        pkgTitle: schema.groupPackages.title,
-        pkgTier: schema.groupPackages.tier,
-        pkgDurationDays: schema.groupPackages.durationDays,
+        id: schema.umrahFlightGroups.id,
+        batchCode: schema.umrahFlightGroups.batchCode,
+        departureDate: schema.umrahFlightGroups.departureDate,
+        returnDate: schema.umrahFlightGroups.returnDate,
+        totalSeats: schema.umrahFlightGroups.totalSeats,
+        bookedSeats: schema.umrahFlightGroups.bookedSeats,
+        status: schema.umrahFlightGroups.status,
+        durationDays: schema.umrahFlightGroups.durationDays,
+        airlineNameSnapshot: schema.umrahFlightGroups.airlineNameSnapshot,
+        leadOptionTitle: schema.umrahPackageOptions.title,
+        leadOptionTier: schema.umrahPackageOptions.tier,
       })
-      .from(schema.groupDepartures)
-      .innerJoin(
-        schema.groupPackages,
-        eq(schema.groupDepartures.packageId, schema.groupPackages.id)
+      .from(schema.umrahFlightGroups)
+      .leftJoin(
+        schema.umrahPackageOptions,
+        and(
+          eq(schema.umrahPackageOptions.flightGroupId, schema.umrahFlightGroups.id),
+          eq(schema.umrahPackageOptions.isLeadOption, true),
+          isNull(schema.umrahPackageOptions.archivedAt)
+        )
       )
       .where(
         and(
-          eq(schema.groupPackages.isActive, true),
-          gte(schema.groupDepartures.departureDate, todayPktDate)
+          isNull(schema.umrahFlightGroups.archivedAt),
+          eq(schema.umrahFlightGroups.visibilityMode, "live"),
+          eq(schema.umrahFlightGroups.packageMode, "with_flight"),
+          ne(schema.umrahFlightGroups.status, "closed"),
+          isNotNull(schema.umrahFlightGroups.departureDate),
+          gte(schema.umrahFlightGroups.departureDate, todayPktDate)
         )
       )
-      .orderBy(asc(schema.groupDepartures.departureDate))
+      .orderBy(asc(schema.umrahFlightGroups.departureDate))
       .limit(5),
     db
       .select({
@@ -353,18 +361,18 @@ export async function queryAdminOverviewMetrics(
       .limit(5),
     db
       .select({
-        totalSeats: sql<number>`COALESCE(SUM(${schema.groupDepartures.totalSeats}), 0)::bigint`,
-        bookedSeats: sql<number>`COALESCE(SUM(${schema.groupDepartures.bookedSeats}), 0)::bigint`,
+        totalSeats: sql<number>`COALESCE(SUM(${schema.umrahFlightGroups.totalSeats}), 0)::bigint`,
+        bookedSeats: sql<number>`COALESCE(SUM(${schema.umrahFlightGroups.bookedSeats}), 0)::bigint`,
       })
-      .from(schema.groupDepartures)
-      .innerJoin(
-        schema.groupPackages,
-        eq(schema.groupDepartures.packageId, schema.groupPackages.id)
-      )
+      .from(schema.umrahFlightGroups)
       .where(
         and(
-          eq(schema.groupPackages.isActive, true),
-          gte(schema.groupDepartures.departureDate, todayPktDate)
+          isNull(schema.umrahFlightGroups.archivedAt),
+          eq(schema.umrahFlightGroups.visibilityMode, "live"),
+          eq(schema.umrahFlightGroups.packageMode, "with_flight"),
+          ne(schema.umrahFlightGroups.status, "closed"),
+          isNotNull(schema.umrahFlightGroups.departureDate),
+          gte(schema.umrahFlightGroups.departureDate, todayPktDate)
         )
       ),
     db
@@ -379,15 +387,6 @@ export async function queryAdminOverviewMetrics(
           gte(schema.groupTickets.outboundDate, todayPktDate)
         )
       ),
-    db
-      .select({
-        provider: schema.socialIntegrations.provider,
-        name: schema.socialIntegrations.name,
-        status: schema.socialIntegrations.status,
-        tokenExpiresAt: schema.socialIntegrations.tokenExpiresAt,
-      })
-      .from(schema.socialIntegrations)
-      .where(eq(schema.socialIntegrations.isActive, true)),
   ])
 
   const pRow =
@@ -592,15 +591,23 @@ export async function queryAdminOverviewMetrics(
         batchCode: isSuperAdmin
           ? d.batchCode
           : maskPublicVendorCode(d.batchCode),
-        departureDate: d.departureDate,
-        returnDate: d.returnDate,
+        departureDate: d.departureDate ?? todayPktDate,
+        returnDate: d.returnDate ?? d.departureDate ?? todayPktDate,
         totalSeats: d.totalSeats,
         bookedSeats: d.bookedSeats,
         status: d.status,
         package: {
-          title: d.pkgTitle,
-          tier: d.pkgTier,
-          durationDays: d.pkgDurationDays,
+          title:
+            d.leadOptionTitle ??
+            d.airlineNameSnapshot ??
+            (isSuperAdmin ? d.batchCode : maskPublicVendorCode(d.batchCode)),
+          tier: d.leadOptionTier ?? "economy",
+          durationDays:
+            d.durationDays ??
+            computeInclusiveCalendarDays(
+              d.departureDate ?? todayPktDate,
+              d.returnDate
+            ),
         },
       },
     })),
@@ -680,7 +687,6 @@ export async function queryAdminOverviewMetrics(
     overdueSlaCount,
     slaOverdueHours,
     sarToPkrRate,
-    expiringSocialIntegrations: socialIntegrationsRaw,
     nearFullBatch: nearFullCandidate
       ? {
           batchCode: nearFullCandidate.item.batchCode,
@@ -760,9 +766,9 @@ export async function queryAdminOverviewMetrics(
           airportCode: app.departureCity.airportCode,
         }
       : null,
-    groupPackage: app.groupPackage
+    groupPackage: app.packageOption
       ? {
-          title: app.groupPackage.title,
+          title: app.packageOption.title,
         }
       : null,
     groupTicket: app.groupTicket

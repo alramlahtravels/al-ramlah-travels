@@ -23,82 +23,134 @@ const VENDOR_MANIFEST_MAP = [
   {
     key: "upsky",
     runnerKey: "upsky",
+    inRegistry: true,
     port: 8788,
-    cdpPort: 9334,
-    xvfbDisplay: 94,
-    usesCdp: true,
+    mcpDirName: "upsky-mcp",
+    healthName: "upsky-mcp",
     envPrefix: "UPSKY_MCP",
     credFileVar: "UPSKY_MCP_CREDENTIALS_FILE",
+    proxyVar: "VENDOR_PROXY_UPSKY",
   },
   {
     key: "saer",
     runnerKey: "saer",
+    inRegistry: true,
     port: 8789,
-    cdpPort: null,
-    xvfbDisplay: null,
-    usesCdp: false,
+    mcpDirName: "saer-mcp",
+    healthName: "saer-mcp",
     envPrefix: "SAER_MCP",
     credFileVar: "SAER_MCP_CREDENTIALS_FILE",
+    proxyVar: "VENDOR_PROXY_SAER",
   },
   {
     key: "tfctours",
     runnerKey: "tfc",
+    inRegistry: true,
     port: 8790,
-    cdpPort: 9336,
-    xvfbDisplay: 96,
-    usesCdp: true,
+    mcpDirName: "tfctours-mcp",
+    healthName: "tfctours-mcp",
     envPrefix: "TFC_MCP",
     credFileVar: "TFC_MCP_CREDENTIALS_FILE",
+    proxyVar: "VENDOR_PROXY_TFCTOURS",
   },
   {
     key: "jinnah",
     runnerKey: "jinnah",
+    inRegistry: true,
     port: 8791,
-    cdpPort: null,
-    xvfbDisplay: null,
-    usesCdp: false,
+    mcpDirName: "jinnah-travels-mcp",
+    healthName: "jinnah-travels-mcp",
     envPrefix: "JINNAH_MCP",
     credFileVar: "JINNAH_MCP_ENV_FILE",
+    proxyVar: "VENDOR_PROXY_JINNAH",
   },
   {
     key: "rahimia",
     runnerKey: "rahimia",
+    inRegistry: true,
     port: 8792,
-    cdpPort: null,
-    xvfbDisplay: null,
-    usesCdp: false,
+    mcpDirName: "rahimia-mcp",
+    healthName: "rahimia-mcp",
     envPrefix: "RAHIMIA_MCP",
     credFileVar: "RAHIMIA_MCP_ENV_FILE",
+    proxyVar: "VENDOR_PROXY_RAHIMIA",
   },
   {
     key: "kpttravels",
     runnerKey: "kpt",
+    inRegistry: true,
     port: 8793,
-    cdpPort: null,
-    xvfbDisplay: null,
-    usesCdp: false,
+    mcpDirName: "kpttravels-mcp",
+    healthName: "kpttravels-mcp",
     envPrefix: "KPTTRAVELS_MCP",
     credFileVar: "KPTTRAVELS_MCP_ENV_FILE",
+    proxyVar: "VENDOR_PROXY_KPTTRAVELS",
   },
   {
     key: "skypass",
     runnerKey: "skypass",
+    inRegistry: true,
     port: 8794,
-    cdpPort: null,
-    xvfbDisplay: null,
-    usesCdp: false,
+    mcpDirName: "skypass-mcp",
+    healthName: "skypass-mcp",
     envPrefix: "SKYPASS_MCP",
     credFileVar: "SKYPASS_MCP_ENV_FILE",
+    proxyVar: "VENDOR_PROXY_SKYPASS",
   },
   {
     key: "travelnetwork",
     runnerKey: "travelnetwork",
+    inRegistry: true,
     port: 8795,
-    cdpPort: null,
-    xvfbDisplay: null,
-    usesCdp: false,
+    mcpDirName: "travelnetwork-mcp",
+    healthName: "travelnetwork-mcp",
     envPrefix: "TRAVELNETWORK_MCP",
     credFileVar: "TRAVELNETWORK_MCP_ENV_FILE",
+    proxyVar: "VENDOR_PROXY_TRAVELNETWORK",
+  },
+  {
+    key: "alhaider",
+    runnerKey: "alhaider",
+    inRegistry: true,
+    port: 8796,
+    mcpDirName: "alhaider-mcp",
+    healthName: "alhaider-mcp",
+    envPrefix: "ALHAIDER_MCP",
+    credFileVar: "ALHAIDER_MCP_ENV_FILE",
+    proxyVar: "VENDOR_PROXY_ALHAIDER",
+  },
+  {
+    key: "alsaboor",
+    runnerKey: "alsaboor",
+    inRegistry: true,
+    port: 8797,
+    mcpDirName: "alsaboor-mcp",
+    healthName: "alsaboor-mcp",
+    envPrefix: "ALSABOOR_MCP",
+    credFileVar: "ALSABOOR_MCP_ENV_FILE",
+    proxyVar: "VENDOR_PROXY_ALSABOOR",
+  },
+  {
+    key: "mct",
+    runnerKey: "mct",
+    inRegistry: true,
+    port: 8798,
+    mcpDirName: "mct-mcp",
+    healthName: "mct-mcp",
+    envPrefix: "MCT_MCP",
+    credFileVar: "MCT_MCP_ENV_FILE",
+    proxyVar: "VENDOR_PROXY_MCT",
+  },
+  {
+    key: "amaarshoaib",
+    runnerKey: "amaarshoaib",
+    inRegistry: true,
+    port: 8799,
+    mcpDirName: "amaarshoaib-mcp",
+    healthName: "amaarshoaib-mcp",
+    envPrefix: "AMAARSHOAIB_MCP",
+    credFileVar: "AMAARSHOAIB_MCP_ENV_FILE",
+    proxyVar: "VENDOR_PROXY_AMAARSHOAIB",
   },
 ] as const
 
@@ -119,15 +171,13 @@ function readRaw(filePath: string): string {
   return fs.readFileSync(filePath, "utf8")
 }
 
-describe("Spec 0073: Linux Cloud Sync VM Manifests, Systemd Units & Hygiene", () => {
-  it("ships the complete Linux VM manifest inventory under web/ops/linux-sync-vm/", () => {
+describe("Spec 0073 & Spec 0081: Zero-Chrome 12-Vendor Linux Cloud Sync VM Manifests & Hygiene", () => {
+  it("ships the complete 12-vendor Pure-HTTP Linux VM manifest inventory under web/ops/linux-sync-vm/", () => {
     const expectedFiles = [
       path.join(OPS_DIR, "README.md"),
       path.join(SYSTEMD_DIR, SYSTEMD_SYNC_SERVICE_NAME),
       path.join(SYSTEMD_DIR, SYSTEMD_SYNC_TIMER_NAME),
       path.join(SYSTEMD_DIR, "alramlah-mcp-coordinators.target"),
-      path.join(SYSTEMD_DIR, "alramlah-cdp-upsky.service"),
-      path.join(SYSTEMD_DIR, "alramlah-cdp-tfctours.service"),
       path.join(SYSTEMD_DIR, "alramlah-sync-backup.service"),
       path.join(SYSTEMD_DIR, "alramlah-sync-backup.timer"),
       ...VENDOR_MANIFEST_MAP.map((v) =>
@@ -212,14 +262,15 @@ describe("Spec 0073: Linux Cloud Sync VM Manifests, Systemd Units & Hygiene", ()
     expect(timerUnit).toContain("WantedBy=timers.target")
   })
 
-  it("matches all 8 VENDOR_REGISTRY ports (:8788-:8795), loopback 127.0.0.1 binding, and non-symlinked entrypoints", () => {
+  it("matches all 12 Pure-HTTP MCP units (:8788-:8799), VENDOR_REGISTRY parity, loopback 127.0.0.1 binding, and hardening", () => {
     const resolvedConfigs = resolveVendorMcpConfigs({
       homeDir: "/home/alramlah",
       platform: "linux",
       env: { ALRAMLAH_MCP_ROOT: "/opt/alramlah" },
     })
 
-    expect(VENDOR_REGISTRY).toHaveLength(VENDOR_MANIFEST_MAP.length)
+    const registryVendors = VENDOR_MANIFEST_MAP.filter((v) => v.inRegistry)
+    expect(VENDOR_REGISTRY).toHaveLength(registryVendors.length)
 
     const targetUnit = readRaw(
       path.join(SYSTEMD_DIR, "alramlah-mcp-coordinators.target")
@@ -227,23 +278,30 @@ describe("Spec 0073: Linux Cloud Sync VM Manifests, Systemd Units & Hygiene", ()
     const runnerEnv = readRaw(path.join(ENV_DIR, "vendor-sync.env.example"))
 
     for (const spec of VENDOR_MANIFEST_MAP) {
-      const reg = VENDOR_REGISTRY.find((entry) => entry.key === spec.key)
-      expect(reg, `Missing VENDOR_REGISTRY entry for ${spec.key}`).toBeDefined()
-      const cfg = resolvedConfigs[spec.runnerKey]
+      if (spec.inRegistry && spec.runnerKey !== null) {
+        const reg = VENDOR_REGISTRY.find((entry) => entry.key === spec.key)
+        expect(
+          reg,
+          `Missing VENDOR_REGISTRY entry for ${spec.key}`
+        ).toBeDefined()
+        expect(reg!.defaultPort).toBe(spec.port)
+        expect(reg!.mcpDirName).toBe(spec.mcpDirName)
+        expect(reg!.healthName).toBe(spec.healthName)
 
-      expect(reg!.defaultPort).toBe(spec.port)
-      expect(cfg.port).toBe(spec.port)
-      expect(cfg.usesCdp).toBe(spec.usesCdp)
+        const cfg = resolvedConfigs[spec.runnerKey]
+        expect(cfg.port).toBe(spec.port)
+        expect(cfg.usesCdp).toBe(false)
+      }
 
       const unitName = `alramlah-mcp-${spec.key}.service`
       expect(targetUnit).toContain(unitName)
 
       const serviceContent = readRaw(path.join(SYSTEMD_DIR, unitName))
       expect(serviceContent).toContain(
-        `WorkingDirectory=/opt/alramlah/${reg!.mcpDirName}`
+        `WorkingDirectory=/opt/alramlah/${spec.mcpDirName}`
       )
       expect(serviceContent).toContain(
-        `ExecStart=/usr/bin/node /opt/alramlah/${reg!.mcpDirName}/dist/index.js`
+        `ExecStart=/usr/bin/node /opt/alramlah/${spec.mcpDirName}/dist/index.js`
       )
       expect(serviceContent).toContain(
         `EnvironmentFile=/etc/alramlah/env/mcp-${spec.key}.env`
@@ -257,6 +315,8 @@ describe("Spec 0073: Linux Cloud Sync VM Manifests, Systemd Units & Hygiene", ()
       expect(serviceContent).toContain(
         `Environment=${spec.credFileVar}=/etc/alramlah/env/mcp-${spec.key}.env`
       )
+      expect(serviceContent).toMatch(/^MemoryHigh=\d+M$/m)
+      expect(serviceContent).toMatch(/^MemoryMax=\d+M$/m)
       expect(serviceContent).toContain("StandardInput=null")
       expect(serviceContent).toContain("NoNewPrivileges=yes")
       expect(serviceContent).toContain("UMask=0077")
@@ -264,7 +324,7 @@ describe("Spec 0073: Linux Cloud Sync VM Manifests, Systemd Units & Hygiene", ()
 
       // Verify vendor-sync.env.example has matching loopback port and home/dir entries
       expect(runnerEnv).toContain(
-        `${spec.envPrefix}_DIR=/opt/alramlah/${reg!.mcpDirName}`
+        `${spec.envPrefix}_DIR=/opt/alramlah/${spec.mcpDirName}`
       )
       expect(runnerEnv).toContain(
         `${spec.envPrefix}_HOME=/var/lib/alramlah/mcp/${spec.key}`
@@ -272,7 +332,7 @@ describe("Spec 0073: Linux Cloud Sync VM Manifests, Systemd Units & Hygiene", ()
       expect(runnerEnv).toContain(`${spec.envPrefix}_HOST=127.0.0.1`)
       expect(runnerEnv).toContain(`${spec.envPrefix}_PORT=${spec.port}`)
 
-      // Verify per-vendor .env.example matches port & loopback host
+      // Verify per-vendor .env.example matches port, loopback host, and commented proxy placeholder
       const vendorEnv = readRaw(
         path.join(ENV_DIR, `mcp-${spec.key}.env.example`)
       )
@@ -284,25 +344,25 @@ describe("Spec 0073: Linux Cloud Sync VM Manifests, Systemd Units & Hygiene", ()
       expect(vendorEnv).toContain(
         `${spec.credFileVar}=/etc/alramlah/env/mcp-${spec.key}.env`
       )
+      expect(vendorEnv).toContain(`# ${spec.proxyVar}=`)
       expect(vendorEnv).not.toContain("0.0.0.0")
     }
   })
 
-  it("restricts Chromium/CDP units and references strictly to upsky (:9334) and tfctours (:9336) ONLY", () => {
+  it("enforces 100% Zero-Chrome across all 12 MCP units, env templates, target, and scripts (Spec 0081 D-12)", () => {
     const cdpServiceFiles = fs
       .readdirSync(SYSTEMD_DIR)
       .filter((name) => name.startsWith("alramlah-cdp-"))
       .sort()
-    expect(cdpServiceFiles).toEqual([
-      "alramlah-cdp-tfctours.service",
-      "alramlah-cdp-upsky.service",
-    ])
+    expect(cdpServiceFiles).toEqual([])
 
     const targetUnit = readRaw(
       path.join(SYSTEMD_DIR, "alramlah-mcp-coordinators.target")
     )
-    expect(targetUnit).toContain("alramlah-cdp-upsky.service")
-    expect(targetUnit).toContain("alramlah-cdp-tfctours.service")
+    expect(targetUnit).not.toMatch(/alramlah-cdp-|chromium|google-chrome|xvfb/i)
+
+    const legacyChromePattern =
+      /alramlah-cdp-|CDP_PORT|MCP_CHROME|google-chrome|chromium|xvfb|x11vnc|\b9334\b|\b9336\b/i
 
     for (const spec of VENDOR_MANIFEST_MAP) {
       const mcpUnit = readRaw(
@@ -311,44 +371,30 @@ describe("Spec 0073: Linux Cloud Sync VM Manifests, Systemd Units & Hygiene", ()
       const vendorEnv = readRaw(
         path.join(ENV_DIR, `mcp-${spec.key}.env.example`)
       )
-
-      if (spec.usesCdp) {
-        expect(mcpUnit).toContain(`alramlah-cdp-${spec.key}.service`)
-        expect(mcpUnit).toContain(`${spec.envPrefix}_CDP_PORT=${spec.cdpPort}`)
-        expect(vendorEnv).toContain(
-          `${spec.envPrefix}_CDP_PORT=${spec.cdpPort}`
-        )
-        expect(vendorEnv).toContain(
-          `${spec.envPrefix}_CHROME=/usr/bin/google-chrome`
-        )
-
-        const cdpUnit = readRaw(
-          path.join(SYSTEMD_DIR, `alramlah-cdp-${spec.key}.service`)
-        )
-        expect(cdpUnit).toContain("--remote-debugging-address=127.0.0.1")
-        expect(cdpUnit).toContain(`--remote-debugging-port=${spec.cdpPort}`)
-        expect(cdpUnit).toContain(
-          `--user-data-dir=/var/lib/alramlah/chromium/${spec.key}`
-        )
-        expect(cdpUnit).toContain(`-n ${spec.xvfbDisplay}`)
-        expect(cdpUnit).toContain(
-          `-f /var/lib/alramlah/chromium/${spec.key}/.Xauthority`
-        )
-        expect(cdpUnit).toContain("-nolisten tcp")
-        expect(cdpUnit).toContain("MemoryMax=")
-        expect(cdpUnit).toContain("Restart=on-failure")
-        expect(cdpUnit).not.toContain("0.0.0.0")
-      } else {
-        // Pure-HTTP vendors MUST NOT have any CDP unit or Chromium/CDP references
-        expect(targetUnit).not.toContain(`alramlah-cdp-${spec.key}`)
-        expect(mcpUnit).not.toMatch(
-          /alramlah-cdp-|CDP_PORT|MCP_CHROME|chromium|google-chrome/i
-        )
-        expect(vendorEnv).not.toMatch(
-          /CDP_PORT|MCP_CHROME|chromium|google-chrome/i
-        )
-      }
+      expect(
+        mcpUnit,
+        `alramlah-mcp-${spec.key}.service must not reference CDP/Chrome`
+      ).not.toMatch(legacyChromePattern)
+      expect(
+        vendorEnv,
+        `mcp-${spec.key}.env.example must not reference CDP/Chrome`
+      ).not.toMatch(legacyChromePattern)
     }
+
+    for (const scriptName of [
+      "provision-sync-vm.sh",
+      "healthcheck-sync-vm.sh",
+      "backup-sync-state.sh",
+    ]) {
+      const script = readRaw(path.join(SCRIPTS_DIR, scriptName))
+      expect(
+        script,
+        `${scriptName} must not reference CDP/Chrome/Xvfb`
+      ).not.toMatch(legacyChromePattern)
+    }
+
+    const runnerEnv = readRaw(path.join(ENV_DIR, "vendor-sync.env.example"))
+    expect(runnerEnv).not.toMatch(/CDP-backed|alramlah-cdp-|9334|9336/i)
 
     // TFC Tours specifically MUST use TFC_MCP_* (not TFCTOURS_MCP_*) in unit & env
     const tfcUnit = readRaw(
@@ -357,11 +403,18 @@ describe("Spec 0073: Linux Cloud Sync VM Manifests, Systemd Units & Hygiene", ()
     const tfcEnv = readRaw(path.join(ENV_DIR, "mcp-tfctours.env.example"))
     expect(tfcUnit).not.toContain("TFCTOURS_MCP_")
     expect(tfcEnv).not.toMatch(/^TFCTOURS_MCP_/m)
+
+    // New 4 Pure-HTTP MCPs must stay capped at MemoryHigh=96M / MemoryMax=128M
+    for (const slug of ["alhaider", "alsaboor", "mct", "amaarshoaib"]) {
+      const unit = readRaw(path.join(SYSTEMD_DIR, `alramlah-mcp-${slug}.service`))
+      expect(unit).toContain("MemoryHigh=96M")
+      expect(unit).toContain("MemoryMax=128M")
+    }
   })
 
   it("contains zero real secrets, zero personal Windows paths, and stays paused by default (CONST-SYNC-03)", () => {
     const allFiles = walkFiles(OPS_DIR)
-    expect(allFiles.length).toBeGreaterThanOrEqual(26)
+    expect(allFiles.length).toBeGreaterThanOrEqual(34)
 
     const forbiddenPatterns: ReadonlyArray<{ label: string; regex: RegExp }> = [
       { label: "Windows personal path", regex: /[A-Za-z]:[\\/]+Users[\\/]+/i },
@@ -388,7 +441,7 @@ describe("Spec 0073: Linux Cloud Sync VM Manifests, Systemd Units & Hygiene", ()
 
     // Validate every sensitive key in every .env.example is blank or an explicit placeholder
     const sensitiveKeyRegex =
-      /^(?:#\s*)?([A-Z0-9_]*(?:TOKEN|PASSWORD|SECRET|AGENT_CODE|EMAIL|USERNAME|RECIPIENT))=(.*)$/
+      /^(?:#\s*)?([A-Z0-9_]*(?:TOKEN|PASSWORD|SECRET|AGENT_CODE|EMAIL|USERNAME|RECIPIENT|VAULT_KEY))=(.*)$/
     for (const fileName of fs.readdirSync(ENV_DIR)) {
       const content = readRaw(path.join(ENV_DIR, fileName))
       for (const line of content.split("\n")) {
@@ -468,21 +521,26 @@ describe("Spec 0073: Linux Cloud Sync VM Manifests, Systemd Units & Hygiene", ()
     expect(provisionScript).not.toContain("v$(node -v)")
     expect(provisionScript).toContain("source ${ENV_ROOT}/vendor-sync.env")
     expect(provisionScript).toContain("--confirm-target=alramlahtravels.com")
+    for (const spec of VENDOR_MANIFEST_MAP) {
+      expect(provisionScript).toContain(
+        `ensure_symlink "\${SERVICE_HOME}/.${spec.mcpDirName}" "\${DATA_ROOT}/mcp/${spec.key}"`
+      )
+    }
 
     const readmeDoc = readRaw(path.join(OPS_DIR, "README.md"))
     expect(readmeDoc).toContain("source /etc/alramlah/env/vendor-sync.env")
     expect(readmeDoc).toContain(
       "npm run vendor:sync -- run --manual --dry-run --confirm-target=alramlahtravels.com"
     )
+    expect(readmeDoc).toContain("~200–300 MB")
 
     const healthScript = readRaw(
       path.join(SCRIPTS_DIR, "healthcheck-sync-vm.sh")
     )
     for (const spec of VENDOR_MANIFEST_MAP) {
       expect(healthScript).toContain(`|${spec.port}|`)
+      expect(healthScript).toContain(`alramlah-mcp-${spec.key}.service`)
     }
-    expect(healthScript).toContain('"upsky|9334"')
-    expect(healthScript).toContain('"tfctours|9336"')
     expect(healthScript).toContain("chronyc tracking")
     expect(healthScript).toContain(
       'export ALRAMLAH_MCP_ROOT="${ALRAMLAH_CODE_ROOT:-/opt/alramlah}"'

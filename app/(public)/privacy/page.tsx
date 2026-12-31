@@ -287,8 +287,7 @@ export default async function PrivacyPolicyPage() {
                   className="md:py-3"
                   valueClassName="text-muted-foreground"
                 >
-                  Storage for pilgrim travel documents, social studio media
-                  assets, and booking attachments
+                  Storage for pilgrim travel documents and booking attachments
                 </ResponsiveDataCell>
                 <ResponsiveDataCell
                   label="Safeguards"
@@ -368,8 +367,8 @@ export default async function PrivacyPolicyPage() {
                   className="md:py-3"
                   valueClassName="text-muted-foreground"
                 >
-                  Durable background job execution, scheduled social publishing,
-                  and automated PII retention sweeps
+                  Durable background job execution, SLA monitoring, and
+                  automated PII retention sweeps
                 </ResponsiveDataCell>
                 <ResponsiveDataCell
                   label="Safeguards"
@@ -545,31 +544,6 @@ export default async function PrivacyPolicyPage() {
                 >
                   Strictly necessary authentication and CSRF protection for
                   signed-in administrative staff.
-                </ResponsiveDataCell>
-              </ResponsiveTableRow>
-              <ResponsiveTableRow>
-                <ResponsiveDataCell isRowHeader className="min-w-0 md:py-3">
-                  <code className="font-mono text-xs font-semibold break-all text-foreground tabular-nums sm:break-normal">
-                    social_oauth_state_*
-                  </code>
-                </ResponsiveDataCell>
-                <ResponsiveDataCell
-                  label="Mechanism & Lifetime"
-                  mobileLayout="stacked"
-                  className="md:py-3"
-                  valueClassName="text-muted-foreground"
-                >
-                  10-minute <code className="font-mono text-xs">HttpOnly</code>{" "}
-                  cookie (Staff only)
-                </ResponsiveDataCell>
-                <ResponsiveDataCell
-                  label="Purpose & Stored Fields"
-                  mobileLayout="stacked"
-                  className="md:py-3"
-                  valueClassName="text-muted-foreground"
-                >
-                  CSRF state verification during administrative social account
-                  OAuth linking.
                 </ResponsiveDataCell>
               </ResponsiveTableRow>
               <ResponsiveTableRow>

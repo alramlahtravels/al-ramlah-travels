@@ -198,8 +198,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
 
   console.log("🌱 Starting Al Ramlah Travels database seed...")
   const todayPktIso = getTodayPktIso()
-  const hotelValidFrom = addPktDaysIso(todayPktIso, -30)
-  const hotelValidUntil = addPktDaysIso(todayPktIso, 400)
 
   // ==========================================
   // 1. ADMIN & STAFF ACCOUNTS (BETTER AUTH)
@@ -295,66 +293,160 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
   )
 
   // ==========================================
-  // 3. DYNAMIC VISA RATES (T-007 excluded.* upsert)
+  // 2b. DIRECT / AD-HOC SUPPLIER (REQUIRED BEFORE D-10 RATE CARDS)
   // ==========================================
-  console.log("🛂 Seeding visa rates...")
-  const visaRatesInsert = db.insert(schema.visaRates).values([
-    {
-      tier: "short_term",
-      label: "Standard Tourist / Umrah Visa (30 Days or Fewer)",
-      maxDays: 30,
-      pricePkr: 42500,
-      priceSar: 470,
-      withoutMasarPriceSar: 470,
-      withMasar10DaysSar: 500,
-      withMasar15DaysSar: 515,
-      withMasar21DaysSar: 530,
-      withMasar28DaysSar: 545,
-      notes:
-        "Valid for single or multiple entry within 30 days of arrival. Includes mandatory Saudi health insurance.",
-      updatedByUserId: adminUserId,
-    },
-    {
-      tier: "long_term",
-      label: "Extended Tourist / Umrah Visa (Up to 90 Days)",
-      maxDays: 90,
-      pricePkr: 68000,
-      priceSar: 750,
-      withoutMasarPriceSar: 750,
-      withMasar10DaysSar: 750,
-      withMasar15DaysSar: 750,
-      withMasar21DaysSar: 750,
-      withMasar28DaysSar: 750,
-      notes:
-        "Valid for comprehensive pilgrimage and tourism stays up to 90 days. Includes full medical insurance coverage.",
-      updatedByUserId: adminUserId,
-    },
-  ])
-
-  if (resetOperationalData) {
-    await visaRatesInsert.onConflictDoUpdate({
-      target: schema.visaRates.tier,
-      set: {
-        label: sql`excluded.label`,
-        maxDays: sql`excluded.max_days`,
-        pricePkr: sql`excluded.price_pkr`,
-        priceSar: sql`excluded.price_sar`,
-        withoutMasarPriceSar: sql`excluded.without_masar_price_sar`,
-        withMasar10DaysSar: sql`excluded.with_masar_10_days_sar`,
-        withMasar15DaysSar: sql`excluded.with_masar_15_days_sar`,
-        withMasar21DaysSar: sql`excluded.with_masar_21_days_sar`,
-        withMasar28DaysSar: sql`excluded.with_masar_28_days_sar`,
-        notes: sql`excluded.notes`,
-        updatedAt: new Date(),
-      },
-    })
+  const existingDirectAdhoc = await db.query.suppliers.findFirst({
+    where: eq(schema.suppliers.slug, "direct_adhoc"),
+    columns: { id: true },
+  })
+  let directAdhocSupplierId: string
+  if (existingDirectAdhoc) {
+    directAdhocSupplierId = existingDirectAdhoc.id
   } else {
-    await visaRatesInsert.onConflictDoNothing({
-      target: schema.visaRates.tier,
+    const [insertedDirect] = await db
+      .insert(schema.suppliers)
+      .values({
+        name: "Direct / Ad-Hoc Contracts",
+        slug: "direct_adhoc",
+        codePrefix: "ART",
+        vendorAdapter: "manual",
+        supplierTier: "direct",
+        priorityRank: 1,
+        defaultPriceBasis: "b2b_net",
+        supportsCommissionDeduction: false,
+        seatFulfillmentMode: "held_allotment",
+        bankSettlementReady: true,
+        holdPolicySummary:
+          "Manual direct contracts and agency-negotiated hotel, visa, and transport rate cards.",
+        requiresPortal2fa: false,
+        autoPublishPackages: false,
+        autoPublishTickets: false,
+        autoPublishNewItems: false,
+        isActive: true,
+      })
+      .onConflictDoNothing({ target: schema.suppliers.slug })
+      .returning({ id: schema.suppliers.id })
+    if (insertedDirect) {
+      directAdhocSupplierId = insertedDirect.id
+    } else {
+      const refetched = await db.query.suppliers.findFirst({
+        where: eq(schema.suppliers.slug, "direct_adhoc"),
+        columns: { id: true },
+      })
+      if (!refetched) {
+        throw new Error('Failed to ensure "direct_adhoc" supplier in seed.ts')
+      }
+      directAdhocSupplierId = refetched.id
+    }
+  }
+
+  // ==========================================
+  // 3. D-10 VISA RATE CARDS (EXPRESSION-INDEX-SAFE UPSERT)
+  // ==========================================
+  console.log("🛂 Seeding D-10 visa rate cards...")
+  const directVisaCardSeeds: ReadonlyArray<{
+    vendorRateRef: string
+    durationBand:
+      | "short_term_30d"
+      | "long_term_90d"
+      | "masar_10d"
+      | "masar_15d"
+      | "masar_21d"
+      | "masar_28d"
+    adultPayable: number
+    retailStandalonePkr: number | null
+  }> = [
+    {
+      vendorRateRef: "direct:visa:short_term_30d",
+      durationBand: "short_term_30d",
+      adultPayable: 470,
+      retailStandalonePkr: 42500,
+    },
+    {
+      vendorRateRef: "direct:visa:long_term_90d",
+      durationBand: "long_term_90d",
+      adultPayable: 750,
+      retailStandalonePkr: 68000,
+    },
+    {
+      vendorRateRef: "direct:visa:masar_10d",
+      durationBand: "masar_10d",
+      adultPayable: 500,
+      retailStandalonePkr: null,
+    },
+    {
+      vendorRateRef: "direct:visa:masar_15d",
+      durationBand: "masar_15d",
+      adultPayable: 515,
+      retailStandalonePkr: null,
+    },
+    {
+      vendorRateRef: "direct:visa:masar_21d",
+      durationBand: "masar_21d",
+      adultPayable: 530,
+      retailStandalonePkr: null,
+    },
+    {
+      vendorRateRef: "direct:visa:masar_28d",
+      durationBand: "masar_28d",
+      adultPayable: 545,
+      retailStandalonePkr: null,
+    },
+  ]
+
+  for (const vc of directVisaCardSeeds) {
+    const existingCard = await db.query.visaRateCards.findFirst({
+      where: and(
+        eq(schema.visaRateCards.supplierId, directAdhocSupplierId),
+        eq(schema.visaRateCards.vendorRateRef, vc.vendorRateRef),
+        eq(schema.visaRateCards.visaBundleType, "visa_only"),
+        eq(schema.visaRateCards.durationBand, vc.durationBand),
+        eq(schema.visaRateCards.dateScope, "unbounded_base")
+      ),
+      columns: { id: true },
     })
+    if (existingCard) {
+      if (resetOperationalData) {
+        await db
+          .update(schema.visaRateCards)
+          .set({
+            currency: "SAR",
+            adultPayable: vc.adultPayable,
+            childPayable: vc.adultPayable,
+            infantPayable: vc.adultPayable,
+            vendorRoePkrPerSar: 75,
+            retailStandalonePkr: vc.retailStandalonePkr,
+            hygieneStatus: "active",
+            quarantineReason: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.visaRateCards.id, existingCard.id))
+      }
+    } else {
+      await db
+        .insert(schema.visaRateCards)
+        .values({
+          supplierId: directAdhocSupplierId,
+          vendorRateRef: vc.vendorRateRef,
+          visaBundleType: "visa_only",
+          durationBand: vc.durationBand,
+          currency: "SAR",
+          adultPayable: vc.adultPayable,
+          childPayable: vc.adultPayable,
+          infantPayable: vc.adultPayable,
+          vendorRoePkrPerSar: 75,
+          retailStandalonePkr: vc.retailStandalonePkr,
+          dateScope: "unbounded_base",
+          validFrom: null,
+          validUntil: null,
+          isPeakOverride: false,
+          hygieneStatus: "active",
+        })
+        .onConflictDoNothing()
+    }
   }
   console.log(
-    "   ✅ Visa rates configured idempotently (Short: 30d / 470 SAR / PKR 42,500, Long: 90d / 750 SAR / PKR 68,000)."
+    "   ✅ 6 D-10 visa rate cards configured idempotently (30d: 470 SAR / PKR 42,500, 90d: 750 SAR / PKR 68,000, Masar 10/15/21/28d)."
   )
 
   // ==========================================
@@ -600,8 +692,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 1650,
       triplePriceSar: 1450,
       doublePriceSar: 1250,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Direct Clock Tower Courtyard (Ajyad Gate)",
       latitude: 21.4188,
       longitude: 39.8256,
@@ -635,8 +725,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 1350,
       triplePriceSar: 1150,
       doublePriceSar: 980,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Abraj Al Bait Complex - Direct Mall & Courtyard Access",
       latitude: 21.4193,
       longitude: 39.8262,
@@ -670,8 +758,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 1200,
       triplePriceSar: 1050,
       doublePriceSar: 900,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Ibrahim Al Khalil Rd, King Fahad Gate Facing",
       latitude: 21.4207,
       longitude: 39.8229,
@@ -700,8 +786,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 960,
       triplePriceSar: 820,
       doublePriceSar: 680,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Hajar Tower - Haram Courtyard Frontage",
       latitude: 21.4191,
       longitude: 39.8249,
@@ -733,8 +817,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 360,
       triplePriceSar: 310,
       doublePriceSar: 260,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Kudai Side - 24/7 Dedicated Luxury Shuttle to Haram",
       latitude: 21.4098,
       longitude: 39.8226,
@@ -767,8 +849,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 170,
       triplePriceSar: 155,
       doublePriceSar: 140,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "At-Taysir Sector - 24/7 Continuous Shuttle Terminal",
       latitude: 21.4307,
       longitude: 39.8117,
@@ -800,8 +880,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 220,
       triplePriceSar: 200,
       doublePriceSar: 180,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Ibrahim Al Khalil Road - 750m Direct Walkway",
       latitude: 21.4139,
       longitude: 39.8225,
@@ -829,8 +907,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 190,
       triplePriceSar: 165,
       doublePriceSar: 140,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Top 10 Side - Ajyad Sector - 450m Walk",
       latitude: 21.4169,
       longitude: 39.8286,
@@ -858,8 +934,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 170,
       triplePriceSar: 150,
       doublePriceSar: 130,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Ibrahim Al Khalil Road - 650m Walk",
       latitude: 21.415,
       longitude: 39.8227,
@@ -887,8 +961,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 140,
       triplePriceSar: 120,
       doublePriceSar: 110,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Misfalah Sector - 900m Walk",
       latitude: 21.4126,
       longitude: 39.8248,
@@ -924,8 +996,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 1900,
       triplePriceSar: 1650,
       doublePriceSar: 1400,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Northern Courtyard - Direct Facing Green Dome",
       latitude: 24.4713351,
       longitude: 39.6132502,
@@ -957,8 +1027,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 1600,
       triplePriceSar: 1400,
       doublePriceSar: 1200,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Direct Ladies Gate 25 Entrance",
       latitude: 24.47,
       longitude: 39.6095,
@@ -990,8 +1058,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 1280,
       triplePriceSar: 1100,
       doublePriceSar: 950,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "King Fahad Gate - Southern Courtyard",
       latitude: 24.4712,
       longitude: 39.6091,
@@ -1024,8 +1090,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 650,
       triplePriceSar: 560,
       doublePriceSar: 480,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Southern Courtyard - Central Area",
       latitude: 24.4628,
       longitude: 39.609,
@@ -1057,8 +1121,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 620,
       triplePriceSar: 530,
       doublePriceSar: 450,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Central Area Northern Side - 150m Walk",
       latitude: 24.4721,
       longitude: 39.6083,
@@ -1091,8 +1153,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 240,
       triplePriceSar: 215,
       doublePriceSar: 190,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Markaziyah Shamaliyah (Northern Central Area)",
       latitude: 24.4737,
       longitude: 39.6085,
@@ -1120,8 +1180,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 180,
       triplePriceSar: 160,
       doublePriceSar: 140,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Markaziyah Janubiyah (Masjid Bilal Side) - 300m Walk",
       latitude: 24.4622,
       longitude: 39.6064,
@@ -1149,8 +1207,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       quadPriceSar: 200,
       triplePriceSar: 175,
       doublePriceSar: 150,
-      validFrom: hotelValidFrom,
-      validUntil: hotelValidUntil,
       locationNotes: "Behind Bilal Market - 250m Walk",
       latitude: 24.4631,
       longitude: 39.6067,
@@ -1160,11 +1216,24 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
   ]
 
   for (const h of hotelsData) {
-    const canonical = canonicalizeHotelName(h.city, h.name)
+    const {
+      sharingPriceSar,
+      roomPriceSar: ignoredRoomPriceSar,
+      quadPriceSar,
+      triplePriceSar,
+      doublePriceSar,
+      ...hotelCore
+    } = h
+    void ignoredRoomPriceSar
+
+    const canonical = canonicalizeHotelName(hotelCore.city, hotelCore.name)
     const canonicalKey = canonical.canonicalKey
-    const googleMapsUrl = buildFallbackGoogleMapsUrl(h.name, h.city)
+    const googleMapsUrl = buildFallbackGoogleMapsUrl(
+      hotelCore.name,
+      hotelCore.city
+    )
     const hotelValues = {
-      ...h,
+      ...hotelCore,
       canonicalKey,
       googleMapsUrl,
       isVerified: true,
@@ -1172,10 +1241,10 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
 
     const existing = await db.query.hotels.findFirst({
       where: and(
-        eq(schema.hotels.city, h.city),
+        eq(schema.hotels.city, hotelCore.city),
         or(
           eq(schema.hotels.canonicalKey, canonicalKey),
-          sql`LOWER(BTRIM(${schema.hotels.name})) = ${h.name.trim().toLowerCase()}`
+          sql`LOWER(BTRIM(${schema.hotels.name})) = ${hotelCore.name.trim().toLowerCase()}`
         )
       ),
     })
@@ -1193,7 +1262,7 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       if (!hotelId) {
         const afterConflict = await db.query.hotels.findFirst({
           where: and(
-            eq(schema.hotels.city, h.city),
+            eq(schema.hotels.city, hotelCore.city),
             eq(schema.hotels.canonicalKey, canonicalKey)
           ),
           columns: { id: true },
@@ -1204,27 +1273,131 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       await db
         .update(schema.hotels)
         .set({
-          name: h.name,
+          name: hotelCore.name,
           canonicalKey,
-          distanceMeters: h.distanceMeters,
-          distanceLabel: h.distanceLabel,
-          starRating: h.starRating,
-          imageUrl: h.imageUrl,
-          sharingPriceSar: h.sharingPriceSar,
-          roomPriceSar: h.roomPriceSar,
-          quadPriceSar: h.quadPriceSar,
-          triplePriceSar: h.triplePriceSar,
-          doublePriceSar: h.doublePriceSar,
-          validFrom: h.validFrom,
-          validUntil: h.validUntil,
-          locationNotes: h.locationNotes,
+          distanceMeters: hotelCore.distanceMeters,
+          distanceLabel: hotelCore.distanceLabel,
+          starRating: hotelCore.starRating,
+          imageUrl: hotelCore.imageUrl,
+          locationNotes: hotelCore.locationNotes,
           googleMapsUrl,
-          latitude: h.latitude,
-          longitude: h.longitude,
+          latitude: hotelCore.latitude,
+          longitude: hotelCore.longitude,
           isVerified: true,
-          amenities: h.amenities,
+          amenities: hotelCore.amenities,
         })
         .where(eq(schema.hotels.id, existing.id))
+    }
+
+    if (hotelId) {
+      const hotelRateCardTiers: ReadonlyArray<{
+        suffix: string
+        label: string
+        roomKind: "sharing_bed" | "private_room"
+        pricingBasis: "per_bed_night" | "per_room_night"
+        minOcc: number
+        maxOcc: number
+        amount: number
+      }> = [
+        {
+          suffix: "sharing",
+          label: "Sharing Bed",
+          roomKind: "sharing_bed",
+          pricingBasis: "per_bed_night",
+          minOcc: 1,
+          maxOcc: 1,
+          amount: sharingPriceSar,
+        },
+        {
+          suffix: "quad",
+          label: "Quad Room",
+          roomKind: "private_room",
+          pricingBasis: "per_room_night",
+          minOcc: 4,
+          maxOcc: 4,
+          amount: quadPriceSar,
+        },
+        {
+          suffix: "triple",
+          label: "Triple Room",
+          roomKind: "private_room",
+          pricingBasis: "per_room_night",
+          minOcc: 3,
+          maxOcc: 3,
+          amount: triplePriceSar,
+        },
+        {
+          suffix: "double",
+          label: "Double Room",
+          roomKind: "private_room",
+          pricingBasis: "per_room_night",
+          minOcc: 2,
+          maxOcc: 2,
+          amount: doublePriceSar,
+        },
+      ]
+      for (const tier of hotelRateCardTiers) {
+        if (!Number.isFinite(tier.amount) || tier.amount <= 0) continue
+        const vendorRateRef = `direct:hotel:${canonicalKey}:${tier.suffix}`
+        const existingRateCard = await db.query.hotelRateCards.findFirst({
+          where: and(
+            eq(schema.hotelRateCards.supplierId, directAdhocSupplierId),
+            eq(schema.hotelRateCards.hotelId, hotelId),
+            eq(schema.hotelRateCards.vendorRateRef, vendorRateRef),
+            eq(schema.hotelRateCards.roomKind, tier.roomKind),
+            eq(schema.hotelRateCards.dateScope, "unbounded_base")
+          ),
+          columns: { id: true },
+        })
+        if (existingRateCard) {
+          if (resetOperationalData) {
+            await db
+              .update(schema.hotelRateCards)
+              .set({
+                vendorPayableAmount: tier.amount,
+                vendorRoomLabel: `${hotelCore.name} — ${tier.label}`,
+                currency: "SAR",
+                taxMode: "inclusive",
+                taxMultiplier: 1,
+                vendorRoePkrPerSar: 75,
+                hygieneStatus: "active",
+                quarantineReason: null,
+                updatedAt: new Date(),
+              })
+              .where(eq(schema.hotelRateCards.id, existingRateCard.id))
+          }
+        } else {
+          await db
+            .insert(schema.hotelRateCards)
+            .values({
+              supplierId: directAdhocSupplierId,
+              hotelId,
+              city: hotelCore.city,
+              poolLabel: null,
+              zoneDistanceMaxMeters: null,
+              vendorRateRef,
+              vendorRoomLabel: `${hotelCore.name} — ${tier.label}`,
+              roomKind: tier.roomKind,
+              minOccupancy: tier.minOcc,
+              maxOccupancy: tier.maxOcc,
+              pricingBasis: tier.pricingBasis,
+              mealPlan: "room_only",
+              propertyGuarantee: "exact",
+              currency: "SAR",
+              vendorPayableAmount: tier.amount,
+              taxMode: "inclusive",
+              taxMultiplier: 1,
+              vendorRoePkrPerSar: 75,
+              dateScope: "unbounded_base",
+              validFrom: null,
+              validUntil: null,
+              weekdayMask: 127,
+              isPeakOverride: false,
+              hygieneStatus: "active",
+            })
+            .onConflictDoNothing()
+        }
+      }
     }
 
     if (hotelId && canonical.normalizedAlias) {
@@ -1232,8 +1405,8 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
         .insert(schema.hotelAliases)
         .values({
           hotelId,
-          city: h.city,
-          aliasName: h.name,
+          city: hotelCore.city,
+          aliasName: hotelCore.name,
           normalizedAlias: canonical.normalizedAlias,
         })
         .onConflictDoNothing()
@@ -1670,7 +1843,7 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
   const allSectors = await db.query.transportSectors.findMany()
   const allVehicles = await db.query.vehicles.findMany()
 
-  const sectorMap = new Map(allSectors.map((s) => [s.code, s.id]))
+  const sectorByCode = new Map(allSectors.map((s) => [s.code, s]))
   const vehicleMap = new Map(allVehicles.map((v) => [v.name, v.id]))
 
   // Real world rate sheets from Basma Emaar, Zain Travel 2026, and Zahoor Tours 1448
@@ -1870,44 +2043,75 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
 
   let rateMatrixCount = 0
   for (const def of matrixDefs) {
-    const sectorId = sectorMap.get(def.sectorCode)
-    if (!sectorId) continue
+    const sector = sectorByCode.get(def.sectorCode)
+    if (!sector) continue
 
     for (const [vehicleName, rateSar] of Object.entries(def.rates)) {
       const vehicleId = vehicleMap.get(vehicleName)
-      if (!vehicleId) continue
+      if (!vehicleId || rateSar <= 0) continue
 
-      const transportRateInsert = db.insert(schema.transportRates).values({
-        sectorId,
-        vehicleId,
-        rateSar,
-        ratePkrOverride: null,
-        notes: `${def.sectorCode} rate for ${vehicleName}`,
+      const vendorRateRef = `direct:${sector.code}:${vehicleId}`
+      const existingCard = await db.query.transportRateCards.findFirst({
+        where: and(
+          eq(schema.transportRateCards.supplierId, directAdhocSupplierId),
+          eq(schema.transportRateCards.vendorRateRef, vendorRateRef),
+          eq(schema.transportRateCards.vehicleId, vehicleId),
+          eq(schema.transportRateCards.bookingMode, "private_vehicle"),
+          eq(schema.transportRateCards.dateScope, "unbounded_base")
+        ),
+        columns: { id: true },
       })
-      if (resetOperationalData) {
-        await transportRateInsert.onConflictDoUpdate({
-          target: [
-            schema.transportRates.sectorId,
-            schema.transportRates.vehicleId,
-          ],
-          set: {
-            rateSar,
-            updatedAt: new Date(),
-          },
-        })
+
+      if (existingCard) {
+        if (resetOperationalData) {
+          await db
+            .update(schema.transportRateCards)
+            .set({
+              sectorId: sector.id,
+              routeCode: sector.code,
+              routeLabel: sector.label,
+              originCity: sector.originCity,
+              destinationCity: sector.destinationCity,
+              currency: "SAR",
+              vendorPayableAmount: rateSar,
+              vendorRoePkrPerSar: 75,
+              hygieneStatus: "active",
+              quarantineReason: null,
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.transportRateCards.id, existingCard.id))
+        }
       } else {
-        await transportRateInsert.onConflictDoNothing({
-          target: [
-            schema.transportRates.sectorId,
-            schema.transportRates.vehicleId,
-          ],
-        })
+        await db
+          .insert(schema.transportRateCards)
+          .values({
+            supplierId: directAdhocSupplierId,
+            vendorRateRef,
+            sectorId: sector.id,
+            serviceKind: "point_to_point",
+            routeCode: sector.code,
+            routeLabel: sector.label,
+            originCity: sector.originCity,
+            destinationCity: sector.destinationCity,
+            isDirected: true,
+            vehicleId,
+            bookingMode: "private_vehicle",
+            currency: "SAR",
+            vendorPayableAmount: rateSar,
+            vendorRoePkrPerSar: 75,
+            dateScope: "unbounded_base",
+            validFrom: null,
+            validUntil: null,
+            isPeakOverride: false,
+            hygieneStatus: "active",
+          })
+          .onConflictDoNothing()
       }
       rateMatrixCount++
     }
   }
   console.log(
-    `   ✅ ${rateMatrixCount} transport rate cells seeded across 12 sectors and 11 vehicle models.`
+    `   ✅ ${rateMatrixCount} D-10 transport rate cards seeded across 12 sectors and 11 vehicle models.`
   )
 
   // ==========================================
@@ -2097,58 +2301,6 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
   const khiCity = await db.query.departureCities.findFirst({
     where: eq(schema.departureCities.airportCode, "KHI"),
   })
-
-  // Shared multi-hotel combinations from 21-Day Saudia Flyer (Resource 2)
-  const sharedMultiHotelOptions = [
-    {
-      pkgCode: "PKG 1",
-      label: "Package 1 — Nada Al Deafah & Markaz Al Eiman",
-      makkahHotelName: "Nada Al Deafah",
-      makkahDistance: "450m Walk",
-      madinahHotelName: "Markaz Al Eiman",
-      madinahDistance: "300m Walk (Masjid Bilal Side)",
-      sharingPricePkr: 258299,
-      quadPricePkr: 262099,
-      triplePricePkr: 268399,
-      doublePricePkr: 280999,
-    },
-    {
-      pkgCode: "PKG 2",
-      label: "Package 2 — Emaar Al Khalil & Worth Elite",
-      makkahHotelName: "Emaar Al Khalil",
-      makkahDistance: "650m Walk",
-      madinahHotelName: "Worth Elite",
-      madinahDistance: "250m Walk",
-      sharingPricePkr: 264999,
-      quadPricePkr: 269999,
-      triplePricePkr: 276999,
-      doublePricePkr: 289999,
-    },
-    {
-      pkgCode: "PKG 3",
-      label: "Package 3 — Voco Makkah & Crowne Plaza Madinah",
-      makkahHotelName: "Voco Makkah (IHG)",
-      makkahDistance: "Dedicated Luxury Shuttle",
-      madinahHotelName: "Crowne Plaza Madinah",
-      madinahDistance: "200m Southern Courtyard",
-      sharingPricePkr: 289999,
-      quadPricePkr: 299999,
-      triplePricePkr: 314999,
-      doublePricePkr: 334999,
-    },
-    {
-      pkgCode: "PKG 4",
-      label: "Package 4 — Swissôtel Al Maqam & The Biltmore Al Madinah",
-      makkahHotelName: "Swissôtel Al Maqam",
-      makkahDistance: "Direct Courtyard Access",
-      madinahHotelName: "The Biltmore Al Madinah",
-      madinahDistance: "Facing Green Dome",
-      sharingPricePkr: 419999,
-      quadPricePkr: 449999,
-      triplePricePkr: 489999,
-      doublePricePkr: 549999,
-    },
-  ]
 
   const giftedInclusions = [
     "Gifted Taif Ziyarat",
@@ -2398,577 +2550,666 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
     )
   }
 
-  // Package 1: Royal VIP
-  const pkg1Slug = "royal-ramadan-15-day-luxury-umrah"
-  let pkg1 = await db.query.groupPackages.findFirst({
-    where: eq(schema.groupPackages.slug, pkg1Slug),
-  })
-
-  if (!pkg1) {
-    const [created] = await db
-      .insert(schema.groupPackages)
-      .values({
-        title: "Royal Ramadan 15-Day Luxury Umrah",
-        slug: pkg1Slug,
-        tier: "vip_5star",
-        packageMode: "with_flight",
-        durationDays: 15,
-        makkahNights: 8,
-        madinahNights: 7,
-        airlineId: saudia?.id,
-        makkahHotelId: fairmont?.id,
-        madinahHotelId: biltmore?.id,
-        makkahHotelNameSnapshot:
-          fairmont?.name ?? "Fairmont Makkah Clock Royal Tower",
-        makkahDistanceMeters: fairmont?.distanceMeters ?? 0,
-        makkahStars: fairmont?.starRating ?? 5,
-        makkahIsShuttle: false,
-        madinahHotelNameSnapshot: biltmore?.name ?? "The Biltmore Al Madinah",
-        madinahDistanceMeters: biltmore?.distanceMeters ?? 50,
-        madinahStars: biltmore?.starRating ?? 5,
-        madinahIsShuttle: false,
-        includesVisa: true,
-        includesTransport: true,
-        includesZiyarat: true,
-        quadPricePkr: 485000,
-        triplePricePkr: 545000,
-        doublePricePkr: 635000,
-        sharingPricePkr: 419999,
-        quintPricePkr: 452000,
-        childWithoutBedPricePkr: 195000,
-        infantPricePkr: 65000,
-        giftedInclusions,
-        multiHotelOptions: sharedMultiHotelOptions,
-        highlights: [
-          "Direct Haram Courtyard Clock Tower Accommodations",
-          "Unobstructed Green Dome Suites at The Biltmore Al Madinah",
-          "Haramain High-Speed Train Business Class Tickets",
-          "Private GMC Yukon Ziyarat Transport",
-          "VIP Executive Haram Lounge Access",
-        ],
-        isFeatured: true,
-        sortOrder: 1,
-      })
-      .returning()
-    pkg1 = created
-  } else {
-    await db
-      .update(schema.groupPackages)
-      .set({
-        packageMode: "with_flight",
-        sharingPricePkr: 419999,
-        quintPricePkr: 452000,
-        childWithoutBedPricePkr: 195000,
-        infantPricePkr: 65000,
-        makkahHotelNameSnapshot:
-          fairmont?.name ?? "Fairmont Makkah Clock Royal Tower",
-        makkahDistanceMeters: fairmont?.distanceMeters ?? 0,
-        makkahStars: fairmont?.starRating ?? 5,
-        makkahIsShuttle: false,
-        madinahHotelNameSnapshot: biltmore?.name ?? "The Biltmore Al Madinah",
-        madinahDistanceMeters: biltmore?.distanceMeters ?? 50,
-        madinahStars: biltmore?.starRating ?? 5,
-        madinahIsShuttle: false,
-        giftedInclusions,
-        multiHotelOptions: sharedMultiHotelOptions,
-        highlights: [
-          "Direct Haram Courtyard Clock Tower Accommodations",
-          "Unobstructed Green Dome Suites at The Biltmore Al Madinah",
-          "Haramain High-Speed Train Business Class Tickets",
-          "Private GMC Yukon Ziyarat Transport",
-          "VIP Executive Haram Lounge Access",
-        ],
-      })
-      .where(eq(schema.groupPackages.id, pkg1.id))
-  }
-
-  // Package 2: Executive Gold
-  const pkg2Slug = "executive-gold-14-day-umrah"
-  let pkg2 = await db.query.groupPackages.findFirst({
-    where: eq(schema.groupPackages.slug, pkg2Slug),
-  })
-
-  if (!pkg2) {
-    const [created] = await db
-      .insert(schema.groupPackages)
-      .values({
-        title: "Executive Gold 14-Day Umrah",
-        slug: pkg2Slug,
-        tier: "gold",
-        packageMode: "with_flight",
-        durationDays: 14,
-        makkahNights: 7,
-        madinahNights: 7,
-        airlineId: saudia?.id,
-        makkahHotelId: hyatt?.id,
-        madinahHotelId: hilton?.id,
-        makkahHotelNameSnapshot:
-          hyatt?.name ?? "Jabal Omar Hyatt Regency Makkah",
-        makkahDistanceMeters: hyatt?.distanceMeters ?? 100,
-        makkahStars: hyatt?.starRating ?? 5,
-        makkahIsShuttle: false,
-        madinahHotelNameSnapshot: hilton?.name ?? "Madinah Hilton Hotel",
-        madinahDistanceMeters: hilton?.distanceMeters ?? 100,
-        madinahStars: hilton?.starRating ?? 5,
-        madinahIsShuttle: false,
-        includesVisa: true,
-        includesTransport: true,
-        includesZiyarat: true,
-        quadPricePkr: 385000,
-        triplePricePkr: 425000,
-        doublePricePkr: 485000,
-        sharingPricePkr: 345000,
-        quintPricePkr: 365000,
-        childWithoutBedPricePkr: 175000,
-        infantPricePkr: 65000,
-        giftedInclusions,
-        multiHotelOptions: sharedMultiHotelOptions,
-        highlights: [
-          "100m Walking Distance to King Fahad Gate",
-          "Five-Star Walking Proximity in Madinah Central",
-          "Complete Airport & Intercity Transport Included",
-          "Guided Ziyarat Tour with Certified Scholar",
-        ],
-        isFeatured: true,
-        sortOrder: 2,
-      })
-      .returning()
-    pkg2 = created
-  } else {
-    await db
-      .update(schema.groupPackages)
-      .set({
-        packageMode: "with_flight",
-        sharingPricePkr: 345000,
-        quintPricePkr: 365000,
-        childWithoutBedPricePkr: 175000,
-        infantPricePkr: 65000,
-        makkahHotelNameSnapshot:
-          hyatt?.name ?? "Jabal Omar Hyatt Regency Makkah",
-        makkahDistanceMeters: hyatt?.distanceMeters ?? 100,
-        makkahStars: hyatt?.starRating ?? 5,
-        makkahIsShuttle: false,
-        madinahHotelNameSnapshot: hilton?.name ?? "Madinah Hilton Hotel",
-        madinahDistanceMeters: hilton?.distanceMeters ?? 100,
-        madinahStars: hilton?.starRating ?? 5,
-        madinahIsShuttle: false,
-        giftedInclusions,
-        multiHotelOptions: sharedMultiHotelOptions,
-      })
-      .where(eq(schema.groupPackages.id, pkg2.id))
-  }
-
-  // Package 3: Classic Silver
-  const pkg3Slug = "classic-silver-14-day-family-umrah"
-  let pkg3 = await db.query.groupPackages.findFirst({
-    where: eq(schema.groupPackages.slug, pkg3Slug),
-  })
-
-  if (!pkg3) {
-    const [created] = await db
-      .insert(schema.groupPackages)
-      .values({
-        title: "Classic Silver 14-Day Family Umrah",
-        slug: pkg3Slug,
-        tier: "silver",
-        packageMode: "with_flight",
-        durationDays: 14,
-        makkahNights: 7,
-        madinahNights: 7,
-        airlineId: pia?.id,
-        makkahHotelId: movenpick?.id,
-        madinahHotelId: crowne?.id,
-        makkahHotelNameSnapshot:
-          movenpick?.name ?? "Mövenpick Hotel & Residences Hajar Tower Makkah",
-        makkahDistanceMeters: movenpick?.distanceMeters ?? 80,
-        makkahStars: movenpick?.starRating ?? 4,
-        makkahIsShuttle: false,
-        madinahHotelNameSnapshot: crowne?.name ?? "Crowne Plaza Madinah",
-        madinahDistanceMeters: crowne?.distanceMeters ?? 200,
-        madinahStars: crowne?.starRating ?? 4,
-        madinahIsShuttle: false,
-        includesVisa: true,
-        includesTransport: true,
-        includesZiyarat: true,
-        quadPricePkr: 310000,
-        triplePricePkr: 345000,
-        doublePricePkr: 395000,
-        sharingPricePkr: 289999,
-        quintPricePkr: 299999,
-        childWithoutBedPricePkr: 165000,
-        infantPricePkr: 65000,
-        giftedInclusions,
-        multiHotelOptions: sharedMultiHotelOptions,
-        highlights: [
-          "Walking Proximity in Makkah & Madinah Courtyards",
-          "Family Quad & Triple Friendly Rooms",
-          "Airblue / PIA Direct Flights Preference",
-          "Full Air Conditioned Group Coach Transport",
-        ],
-        isFeatured: false,
-        sortOrder: 3,
-      })
-      .returning()
-    pkg3 = created
-  } else {
-    await db
-      .update(schema.groupPackages)
-      .set({
-        packageMode: "with_flight",
-        sharingPricePkr: 289999,
-        quintPricePkr: 299999,
-        childWithoutBedPricePkr: 165000,
-        infantPricePkr: 65000,
-        makkahHotelNameSnapshot:
-          movenpick?.name ?? "Mövenpick Hotel & Residences Hajar Tower Makkah",
-        makkahDistanceMeters: movenpick?.distanceMeters ?? 80,
-        makkahStars: movenpick?.starRating ?? 4,
-        makkahIsShuttle: false,
-        madinahHotelNameSnapshot: crowne?.name ?? "Crowne Plaza Madinah",
-        madinahDistanceMeters: crowne?.distanceMeters ?? 200,
-        madinahStars: crowne?.starRating ?? 4,
-        madinahIsShuttle: false,
-        giftedInclusions,
-        multiHotelOptions: sharedMultiHotelOptions,
-      })
-      .where(eq(schema.groupPackages.id, pkg3.id))
-  }
-
-  // Package 4: Economy Bronze
-  const pkg4Slug = "economy-bronze-21-day-long-stay"
-  let pkg4 = await db.query.groupPackages.findFirst({
-    where: eq(schema.groupPackages.slug, pkg4Slug),
-  })
-
-  if (!pkg4) {
-    const [created] = await db
-      .insert(schema.groupPackages)
-      .values({
-        title: "Economy Bronze 21-Day Long Stay",
-        slug: pkg4Slug,
-        tier: "bronze",
-        packageMode: "with_flight",
-        durationDays: 21,
-        makkahNights: 11,
-        madinahNights: 10,
-        airlineId: pia?.id,
-        makkahHotelId: kiswah?.id,
-        madinahHotelId: emaar?.id,
-        makkahHotelNameSnapshot: kiswah?.name ?? "Al Kiswah Towers Hotel",
-        makkahDistanceMeters: kiswah?.distanceMeters ?? 1500,
-        makkahStars: kiswah?.starRating ?? 2,
-        makkahIsShuttle: true,
-        madinahHotelNameSnapshot: emaar?.name ?? "Emaar Elite Hotel Madinah",
-        madinahDistanceMeters: emaar?.distanceMeters ?? 450,
-        madinahStars: emaar?.starRating ?? 3,
-        madinahIsShuttle: false,
-        includesVisa: true,
-        includesTransport: true,
-        includesZiyarat: true,
-        quadPricePkr: 262099,
-        triplePricePkr: 268399,
-        doublePricePkr: 280999,
-        sharingPricePkr: 258299,
-        quintPricePkr: 260000,
-        childWithoutBedPricePkr: 155000,
-        infantPricePkr: 65000,
-        giftedInclusions,
-        multiHotelOptions: sharedMultiHotelOptions,
-        highlights: [
-          "21 Days Extended Spiritual Immersion",
-          "24-Hour Shuttle Service Direct to Haram",
-          "Includes 4 Gifted Ziyarat Excursions (Taif, Makkah, Madinah)",
-          "Comprehensive Saudi Visa & Health Insurance",
-        ],
-        isFeatured: false,
-        sortOrder: 4,
-      })
-      .returning()
-    pkg4 = created
-  } else {
-    await db
-      .update(schema.groupPackages)
-      .set({
-        packageMode: "with_flight",
-        quadPricePkr: 262099,
-        triplePricePkr: 268399,
-        doublePricePkr: 280999,
-        sharingPricePkr: 258299,
-        quintPricePkr: 260000,
-        childWithoutBedPricePkr: 155000,
-        infantPricePkr: 65000,
-        makkahHotelNameSnapshot: kiswah?.name ?? "Al Kiswah Towers Hotel",
-        makkahDistanceMeters: kiswah?.distanceMeters ?? 1500,
-        makkahStars: kiswah?.starRating ?? 2,
-        makkahIsShuttle: true,
-        madinahHotelNameSnapshot: emaar?.name ?? "Emaar Elite Hotel Madinah",
-        madinahDistanceMeters: emaar?.distanceMeters ?? 450,
-        madinahStars: emaar?.starRating ?? 3,
-        madinahIsShuttle: false,
-        giftedInclusions,
-        multiHotelOptions: sharedMultiHotelOptions,
-      })
-      .where(eq(schema.groupPackages.id, pkg4.id))
-  }
-
-  // Seed Rolling Future PKT Departures across Packages 1–4 covering LHE, KHI & ISB
-  const rollingDepartures: Array<typeof schema.groupDepartures.$inferInsert> =
-    []
-
-  if (pkg1 && isbCity && lheCity && khiCity) {
-    rollingDepartures.push(
-      {
-        packageId: pkg1.id,
-        batchCode: "ART-RAM-ISB-01",
-        departureCityId: isbCity.id,
-        departureDate: addPktDaysIso(todayPktIso, 35),
-        returnDate: addPktDaysIso(todayPktIso, 50),
-        totalSeats: 30,
-        bookedSeats: 24,
-        status: "filling_fast",
-        sharingPriceOverridePkr: 419999,
-        outboundFlightNumber: "SV-739",
-        returnFlightNumber: "SV-738",
-        flightScheduleSummary: "ISB-JED 03:15–06:20 | JED-ISB 18:30–01:10",
-        routingNote: "Direct Non-Stop (Saudi Airlines)",
-        baggageAllowance: "23-KG Outbound / 46-KG Return",
+  // 4 Flagship Rolling Umrah Packages across ISB, LHE & KHI -> V2 tables
+  const flagshipPackages: ReadonlyArray<{
+    slug: string
+    title: string
+    optionCodePrefix: string
+    tier: "vip_5star" | "5_star" | "4_star" | "3_star" | "economy"
+    durationDays: number
+    makkahNights: number
+    madinahNights: number
+    airline: typeof saudia
+    makkahHotel: typeof fairmont
+    makkahHotelFallbackName: string
+    makkahFallbackDist: number
+    makkahStars: number
+    makkahIsShuttle: boolean
+    madinahHotel: typeof biltmore
+    madinahHotelFallbackName: string
+    madinahFallbackDist: number
+    madinahStars: number
+    madinahIsShuttle: boolean
+    isFeatured: boolean
+    prices: {
+      sharing: number
+      quint: number
+      quad: number
+      triple: number
+      double: number
+      cwb: number
+      infant: number
+      netSharing: number
+      netQuint: number
+      netQuad: number
+      netTriple: number
+      netDouble: number
+      netCwb: number
+      netInfant: number
+    }
+    batches: ReadonlyArray<{
+      batchCode: string
+      city: typeof isbCity
+      cityCode: string
+      depOffsetDays: number
+      totalSeats: number
+      bookedSeats: number
+      status: "open" | "filling_fast"
+      airlineOverride?: typeof pia
+      outboundFlightNo: string
+      outboundDepTime: string
+      outboundArrTime: string
+      returnFlightNo: string
+      returnDepTime: string
+      returnArrTime: string
+      baggageLabel: string
+      isPrimarySlug?: boolean
+    }>
+  }> = [
+    {
+      slug: "royal-ramadan-15-day-luxury-umrah",
+      title: "Royal Ramadan 15-Day Luxury Umrah",
+      optionCodePrefix: "ART-OPT-RAM",
+      tier: "vip_5star",
+      durationDays: 15,
+      makkahNights: 8,
+      madinahNights: 7,
+      airline: saudia,
+      makkahHotel: fairmont,
+      makkahHotelFallbackName: "Fairmont Makkah Clock Royal Tower",
+      makkahFallbackDist: 50,
+      makkahStars: 5,
+      makkahIsShuttle: false,
+      madinahHotel: biltmore,
+      madinahHotelFallbackName: "The Biltmore Al Madinah",
+      madinahFallbackDist: 50,
+      madinahStars: 5,
+      madinahIsShuttle: false,
+      isFeatured: true,
+      prices: {
+        sharing: 419999,
+        quint: 452000,
+        quad: 485000,
+        triple: 545000,
+        double: 635000,
+        cwb: 195000,
+        infant: 65000,
+        netSharing: 395000,
+        netQuint: 425000,
+        netQuad: 455000,
+        netTriple: 512000,
+        netDouble: 595000,
+        netCwb: 180000,
+        netInfant: 58000,
       },
-      {
-        packageId: pkg1.id,
-        batchCode: "ART-RAM-LHE-01",
-        departureCityId: lheCity.id,
-        departureDate: addPktDaysIso(todayPktIso, 45),
-        returnDate: addPktDaysIso(todayPktIso, 60),
-        totalSeats: 35,
-        bookedSeats: 12,
-        status: "open",
-        sharingPriceOverridePkr: 419999,
-        outboundFlightNumber: "SV-737",
-        returnFlightNumber: "SV-734",
-        flightScheduleSummary: "LHE-JED 04:00–07:20 | JED-LHE 16:00–22:45",
-        routingNote: "Direct Non-Stop (Saudi Airlines)",
-        baggageAllowance: "23-KG Outbound / 46-KG Return",
-      },
-      {
-        packageId: pkg1.id,
-        batchCode: "ART-RAM-KHI-01",
-        departureCityId: khiCity.id,
-        departureDate: addPktDaysIso(todayPktIso, 75),
-        returnDate: addPktDaysIso(todayPktIso, 90),
-        totalSeats: 30,
-        bookedSeats: 10,
-        status: "open",
-        sharingPriceOverridePkr: 419999,
-        outboundFlightNumber: "SV-705",
-        returnFlightNumber: "SV-704",
-        flightScheduleSummary: "KHI-JED 05:30–08:15 | JED-KHI 19:30–01:55",
-        routingNote: "Direct Non-Stop (Saudi Airlines)",
-        baggageAllowance: "23-KG Outbound / 46-KG Return",
-      }
-    )
-  }
-
-  if (pkg2 && khiCity && isbCity && lheCity) {
-    rollingDepartures.push(
-      {
-        packageId: pkg2.id,
-        batchCode: "ART-GLD-KHI-01",
-        departureCityId: khiCity.id,
-        departureDate: addPktDaysIso(todayPktIso, 38),
-        returnDate: addPktDaysIso(todayPktIso, 52),
-        totalSeats: 40,
-        bookedSeats: 15,
-        status: "open",
-        sharingPriceOverridePkr: 345000,
-        outboundFlightNumber: "SV-701",
-        returnFlightNumber: "SV-700",
-        flightScheduleSummary: "KHI-JED 06:00–08:45 | JED-KHI 20:00–02:30",
-        routingNote: "Direct Non-Stop (Saudi Airlines)",
-        baggageAllowance: "23-KG Outbound / 46-KG Return",
-      },
-      {
-        packageId: pkg2.id,
-        batchCode: "ART-GLD-LHE-01",
-        departureCityId: lheCity.id,
-        departureDate: addPktDaysIso(todayPktIso, 62),
-        returnDate: addPktDaysIso(todayPktIso, 76),
-        totalSeats: 35,
-        bookedSeats: 14,
-        status: "open",
-        sharingPriceOverridePkr: 345000,
-        outboundFlightNumber: "SV-735",
-        returnFlightNumber: "SV-734",
-        flightScheduleSummary: "LHE-JED 03:45–06:55 | JED-LHE 17:10–23:50",
-        routingNote: "Direct Non-Stop (Saudi Airlines)",
-        baggageAllowance: "23-KG Outbound / 46-KG Return",
-      },
-      {
-        packageId: pkg2.id,
-        batchCode: "ART-GLD-ISB-02",
-        departureCityId: isbCity.id,
-        departureDate: addPktDaysIso(todayPktIso, 95),
-        returnDate: addPktDaysIso(todayPktIso, 109),
-        totalSeats: 30,
-        bookedSeats: 11,
-        status: "open",
-        sharingPriceOverridePkr: 345000,
-        outboundFlightNumber: "SV-739",
-        returnFlightNumber: "SV-738",
-        flightScheduleSummary: "ISB-JED 03:15–06:20 | JED-ISB 18:30–01:10",
-        routingNote: "Direct Non-Stop (Saudi Airlines)",
-        baggageAllowance: "23-KG Outbound / 46-KG Return",
-      }
-    )
-  }
-
-  if (pkg3 && lheCity && isbCity && khiCity) {
-    rollingDepartures.push(
-      {
-        packageId: pkg3.id,
-        batchCode: "ART-SLV-LHE-01",
-        departureCityId: lheCity.id,
-        departureDate: addPktDaysIso(todayPktIso, 50),
-        returnDate: addPktDaysIso(todayPktIso, 64),
-        totalSeats: 40,
-        bookedSeats: 16,
-        status: "open",
-        sharingPriceOverridePkr: 289999,
-        outboundFlightNumber: "PK-759",
-        returnFlightNumber: "PK-760",
-        flightScheduleSummary: "LHE-JED 07:30–11:00 | MED-LHE 15:00–21:45",
-        routingNote: "Direct Open-Jaw (PIA)",
-        baggageAllowance: "30-KG Outbound / 40-KG + 5L Zamzam Return",
-      },
-      {
-        packageId: pkg3.id,
-        batchCode: "ART-SLV-ISB-01",
-        departureCityId: isbCity.id,
-        departureDate: addPktDaysIso(todayPktIso, 82),
-        returnDate: addPktDaysIso(todayPktIso, 96),
-        totalSeats: 35,
-        bookedSeats: 12,
-        status: "open",
-        sharingPriceOverridePkr: 289999,
-        outboundFlightNumber: "PK-741",
-        returnFlightNumber: "PK-742",
-        flightScheduleSummary: "ISB-JED 08:15–11:40 | MED-ISB 16:30–23:10",
-        routingNote: "Direct Open-Jaw (PIA)",
-        baggageAllowance: "30-KG Outbound / 40-KG + 5L Zamzam Return",
-      },
-      {
-        packageId: pkg3.id,
-        batchCode: "ART-SLV-KHI-01",
-        departureCityId: khiCity.id,
-        departureDate: addPktDaysIso(todayPktIso, 115),
-        returnDate: addPktDaysIso(todayPktIso, 129),
-        totalSeats: 40,
-        bookedSeats: 9,
-        status: "open",
-        sharingPriceOverridePkr: 289999,
-        outboundFlightNumber: "PK-731",
-        returnFlightNumber: "PK-732",
-        flightScheduleSummary: "KHI-JED 09:00–11:55 | JED-KHI 14:20–20:15",
-        routingNote: "Direct Non-Stop (PIA)",
-        baggageAllowance: "30-KG Outbound / 40-KG + 5L Zamzam Return",
-      }
-    )
-  }
-
-  if (pkg4 && lheCity && khiCity && isbCity) {
-    rollingDepartures.push(
-      {
-        packageId: pkg4.id,
-        batchCode: "ART-BRZ-LHE-21",
-        departureCityId: lheCity.id,
-        departureDate: addPktDaysIso(todayPktIso, 32),
-        returnDate: addPktDaysIso(todayPktIso, 53),
-        totalSeats: 45,
-        bookedSeats: 18,
-        status: "open",
-        sharingPriceOverridePkr: 258299,
-        quadPriceOverridePkr: 262099,
-        triplePriceOverridePkr: 268399,
-        doublePriceOverridePkr: 280999,
-        outboundFlightNumber: "SV-739",
-        returnFlightNumber: "SV-738",
-        flightScheduleSummary: "LHE-JED 02:40–05:45 | JED-LHE 17:15–23:55",
-        routingNote: "Direct Non-Stop (Saudi Airlines 21-Day Schedule)",
-        baggageAllowance: "23-KG Outbound / 46-KG Return",
-      },
-      {
-        packageId: pkg4.id,
-        batchCode: "ART-BRZ-KHI-21",
-        departureCityId: khiCity.id,
-        departureDate: addPktDaysIso(todayPktIso, 68),
-        returnDate: addPktDaysIso(todayPktIso, 89),
-        totalSeats: 45,
-        bookedSeats: 14,
-        status: "open",
-        sharingPriceOverridePkr: 258299,
-        quadPriceOverridePkr: 262099,
-        triplePriceOverridePkr: 268399,
-        doublePriceOverridePkr: 280999,
-        outboundFlightNumber: "PK-731",
-        returnFlightNumber: "PK-732",
-        flightScheduleSummary: "KHI-JED 09:00–11:55 | JED-KHI 14:20–20:15",
-        routingNote: "Direct Non-Stop (PIA 21-Day Long Stay)",
-        baggageAllowance: "30-KG Outbound / 40-KG Return",
-      },
-      {
-        packageId: pkg4.id,
-        batchCode: "ART-BRZ-ISB-21",
-        departureCityId: isbCity.id,
-        departureDate: addPktDaysIso(todayPktIso, 140),
-        returnDate: addPktDaysIso(todayPktIso, 161),
-        totalSeats: 45,
-        bookedSeats: 10,
-        status: "open",
-        sharingPriceOverridePkr: 258299,
-        quadPriceOverridePkr: 262099,
-        triplePriceOverridePkr: 268399,
-        doublePriceOverridePkr: 280999,
-        outboundFlightNumber: "PK-741",
-        returnFlightNumber: "PK-742",
-        flightScheduleSummary: "ISB-JED 08:15–11:40 | JED-ISB 18:10–00:50",
-        routingNote: "Direct Non-Stop (PIA 21-Day Long Stay)",
-        baggageAllowance: "30-KG Outbound / 40-KG Return",
-      }
-    )
-  }
-
-  for (const dep of rollingDepartures) {
-    const departureInsert = db.insert(schema.groupDepartures).values(dep)
-    if (resetOperationalData) {
-      await departureInsert.onConflictDoUpdate({
-        target: schema.groupDepartures.batchCode,
-        set: {
-          packageId: dep.packageId,
-          departureCityId: dep.departureCityId,
-          departureDate: dep.departureDate,
-          returnDate: dep.returnDate,
-          totalSeats: dep.totalSeats,
-          bookedSeats: dep.bookedSeats,
-          status: dep.status,
-          sharingPriceOverridePkr: dep.sharingPriceOverridePkr ?? null,
-          quadPriceOverridePkr: dep.quadPriceOverridePkr ?? null,
-          triplePriceOverridePkr: dep.triplePriceOverridePkr ?? null,
-          doublePriceOverridePkr: dep.doublePriceOverridePkr ?? null,
-          outboundFlightNumber: dep.outboundFlightNumber ?? null,
-          returnFlightNumber: dep.returnFlightNumber ?? null,
-          flightScheduleSummary: dep.flightScheduleSummary ?? null,
-          routingNote: dep.routingNote ?? null,
-          baggageAllowance: dep.baggageAllowance ?? null,
-          updatedAt: new Date(),
+      batches: [
+        {
+          batchCode: "ART-RAM-ISB-01",
+          city: isbCity,
+          cityCode: "ISB",
+          depOffsetDays: 35,
+          totalSeats: 30,
+          bookedSeats: 24,
+          status: "filling_fast",
+          outboundFlightNo: "SV-739",
+          outboundDepTime: "03:15",
+          outboundArrTime: "06:20",
+          returnFlightNo: "SV-738",
+          returnDepTime: "18:30",
+          returnArrTime: "01:10",
+          baggageLabel: "23-KG Outbound / 46-KG Return",
+          isPrimarySlug: true,
         },
+        {
+          batchCode: "ART-RAM-LHE-01",
+          city: lheCity,
+          cityCode: "LHE",
+          depOffsetDays: 45,
+          totalSeats: 35,
+          bookedSeats: 12,
+          status: "open",
+          outboundFlightNo: "SV-737",
+          outboundDepTime: "04:00",
+          outboundArrTime: "07:20",
+          returnFlightNo: "SV-734",
+          returnDepTime: "16:00",
+          returnArrTime: "22:45",
+          baggageLabel: "23-KG Outbound / 46-KG Return",
+        },
+        {
+          batchCode: "ART-RAM-KHI-01",
+          city: khiCity,
+          cityCode: "KHI",
+          depOffsetDays: 75,
+          totalSeats: 30,
+          bookedSeats: 10,
+          status: "open",
+          outboundFlightNo: "SV-705",
+          outboundDepTime: "05:30",
+          outboundArrTime: "08:15",
+          returnFlightNo: "SV-704",
+          returnDepTime: "19:30",
+          returnArrTime: "01:55",
+          baggageLabel: "23-KG Outbound / 46-KG Return",
+        },
+      ],
+    },
+    {
+      slug: "executive-gold-14-day-umrah",
+      title: "Executive Gold 14-Day Umrah",
+      optionCodePrefix: "ART-OPT-GLD",
+      tier: "5_star",
+      durationDays: 14,
+      makkahNights: 7,
+      madinahNights: 7,
+      airline: saudia,
+      makkahHotel: hyatt,
+      makkahHotelFallbackName: "Jabal Omar Hyatt Regency Makkah",
+      makkahFallbackDist: 100,
+      makkahStars: 5,
+      makkahIsShuttle: false,
+      madinahHotel: hilton,
+      madinahHotelFallbackName: "Madinah Hilton Hotel",
+      madinahFallbackDist: 100,
+      madinahStars: 5,
+      madinahIsShuttle: false,
+      isFeatured: true,
+      prices: {
+        sharing: 345000,
+        quint: 365000,
+        quad: 385000,
+        triple: 425000,
+        double: 485000,
+        cwb: 175000,
+        infant: 65000,
+        netSharing: 322000,
+        netQuint: 342000,
+        netQuad: 360000,
+        netTriple: 398000,
+        netDouble: 455000,
+        netCwb: 162000,
+        netInfant: 58000,
+      },
+      batches: [
+        {
+          batchCode: "ART-GLD-KHI-01",
+          city: khiCity,
+          cityCode: "KHI",
+          depOffsetDays: 38,
+          totalSeats: 40,
+          bookedSeats: 15,
+          status: "open",
+          outboundFlightNo: "SV-701",
+          outboundDepTime: "06:00",
+          outboundArrTime: "08:45",
+          returnFlightNo: "SV-700",
+          returnDepTime: "20:00",
+          returnArrTime: "02:30",
+          baggageLabel: "23-KG Outbound / 46-KG Return",
+          isPrimarySlug: true,
+        },
+        {
+          batchCode: "ART-GLD-LHE-01",
+          city: lheCity,
+          cityCode: "LHE",
+          depOffsetDays: 62,
+          totalSeats: 35,
+          bookedSeats: 14,
+          status: "open",
+          outboundFlightNo: "SV-735",
+          outboundDepTime: "03:45",
+          outboundArrTime: "06:55",
+          returnFlightNo: "SV-734",
+          returnDepTime: "17:10",
+          returnArrTime: "23:50",
+          baggageLabel: "23-KG Outbound / 46-KG Return",
+        },
+        {
+          batchCode: "ART-GLD-ISB-02",
+          city: isbCity,
+          cityCode: "ISB",
+          depOffsetDays: 95,
+          totalSeats: 30,
+          bookedSeats: 11,
+          status: "open",
+          outboundFlightNo: "SV-739",
+          outboundDepTime: "03:15",
+          outboundArrTime: "06:20",
+          returnFlightNo: "SV-738",
+          returnDepTime: "18:30",
+          returnArrTime: "01:10",
+          baggageLabel: "23-KG Outbound / 46-KG Return",
+        },
+      ],
+    },
+    {
+      slug: "classic-silver-14-day-family-umrah",
+      title: "Classic Silver 14-Day Family Umrah",
+      optionCodePrefix: "ART-OPT-SLV",
+      tier: "4_star",
+      durationDays: 14,
+      makkahNights: 7,
+      madinahNights: 7,
+      airline: pia,
+      makkahHotel: movenpick,
+      makkahHotelFallbackName: "Mövenpick Hotel & Residences Hajar Tower Makkah",
+      makkahFallbackDist: 80,
+      makkahStars: 4,
+      makkahIsShuttle: false,
+      madinahHotel: crowne,
+      madinahHotelFallbackName: "Crowne Plaza Madinah",
+      madinahFallbackDist: 200,
+      madinahStars: 4,
+      madinahIsShuttle: false,
+      isFeatured: false,
+      prices: {
+        sharing: 289999,
+        quint: 299999,
+        quad: 310000,
+        triple: 345000,
+        double: 395000,
+        cwb: 165000,
+        infant: 65000,
+        netSharing: 270000,
+        netQuint: 280000,
+        netQuad: 290000,
+        netTriple: 322000,
+        netDouble: 370000,
+        netCwb: 152000,
+        netInfant: 58000,
+      },
+      batches: [
+        {
+          batchCode: "ART-SLV-LHE-01",
+          city: lheCity,
+          cityCode: "LHE",
+          depOffsetDays: 50,
+          totalSeats: 40,
+          bookedSeats: 16,
+          status: "open",
+          outboundFlightNo: "PK-759",
+          outboundDepTime: "07:30",
+          outboundArrTime: "11:00",
+          returnFlightNo: "PK-760",
+          returnDepTime: "15:00",
+          returnArrTime: "21:45",
+          baggageLabel: "30-KG Outbound / 40-KG + 5L Zamzam Return",
+          isPrimarySlug: true,
+        },
+        {
+          batchCode: "ART-SLV-ISB-01",
+          city: isbCity,
+          cityCode: "ISB",
+          depOffsetDays: 82,
+          totalSeats: 35,
+          bookedSeats: 12,
+          status: "open",
+          outboundFlightNo: "PK-741",
+          outboundDepTime: "08:15",
+          outboundArrTime: "11:40",
+          returnFlightNo: "PK-742",
+          returnDepTime: "16:30",
+          returnArrTime: "23:10",
+          baggageLabel: "30-KG Outbound / 40-KG + 5L Zamzam Return",
+        },
+        {
+          batchCode: "ART-SLV-KHI-01",
+          city: khiCity,
+          cityCode: "KHI",
+          depOffsetDays: 115,
+          totalSeats: 40,
+          bookedSeats: 9,
+          status: "open",
+          outboundFlightNo: "PK-731",
+          outboundDepTime: "09:00",
+          outboundArrTime: "11:55",
+          returnFlightNo: "PK-732",
+          returnDepTime: "14:20",
+          returnArrTime: "20:15",
+          baggageLabel: "30-KG Outbound / 40-KG + 5L Zamzam Return",
+        },
+      ],
+    },
+    {
+      slug: "economy-bronze-21-day-long-stay",
+      title: "Economy Bronze 21-Day Long Stay",
+      optionCodePrefix: "ART-OPT-BRZ",
+      tier: "3_star",
+      durationDays: 21,
+      makkahNights: 11,
+      madinahNights: 10,
+      airline: saudia,
+      makkahHotel: kiswah,
+      makkahHotelFallbackName: "Al Kiswah Towers Hotel",
+      makkahFallbackDist: 1500,
+      makkahStars: 2,
+      makkahIsShuttle: true,
+      madinahHotel: emaar,
+      madinahHotelFallbackName: "Emaar Elite Hotel Madinah",
+      madinahFallbackDist: 450,
+      madinahStars: 3,
+      madinahIsShuttle: false,
+      isFeatured: false,
+      prices: {
+        sharing: 258299,
+        quint: 260000,
+        quad: 262099,
+        triple: 268399,
+        double: 280999,
+        cwb: 155000,
+        infant: 65000,
+        netSharing: 240000,
+        netQuint: 242000,
+        netQuad: 244000,
+        netTriple: 250000,
+        netDouble: 262000,
+        netCwb: 142000,
+        netInfant: 58000,
+      },
+      batches: [
+        {
+          batchCode: "ART-BRZ-LHE-21",
+          city: lheCity,
+          cityCode: "LHE",
+          depOffsetDays: 32,
+          totalSeats: 45,
+          bookedSeats: 18,
+          status: "open",
+          outboundFlightNo: "SV-739",
+          outboundDepTime: "02:40",
+          outboundArrTime: "05:45",
+          returnFlightNo: "SV-738",
+          returnDepTime: "17:15",
+          returnArrTime: "23:55",
+          baggageLabel: "23-KG Outbound / 46-KG Return",
+          isPrimarySlug: true,
+        },
+        {
+          batchCode: "ART-BRZ-KHI-21",
+          city: khiCity,
+          cityCode: "KHI",
+          depOffsetDays: 68,
+          totalSeats: 45,
+          bookedSeats: 14,
+          status: "open",
+          airlineOverride: pia,
+          outboundFlightNo: "PK-731",
+          outboundDepTime: "09:00",
+          outboundArrTime: "11:55",
+          returnFlightNo: "PK-732",
+          returnDepTime: "14:20",
+          returnArrTime: "20:15",
+          baggageLabel: "30-KG Outbound / 40-KG Return",
+        },
+        {
+          batchCode: "ART-BRZ-ISB-21",
+          city: isbCity,
+          cityCode: "ISB",
+          depOffsetDays: 140,
+          totalSeats: 45,
+          bookedSeats: 10,
+          status: "open",
+          airlineOverride: pia,
+          outboundFlightNo: "PK-741",
+          outboundDepTime: "08:15",
+          outboundArrTime: "11:40",
+          returnFlightNo: "PK-742",
+          returnDepTime: "18:10",
+          returnArrTime: "00:50",
+          baggageLabel: "30-KG Outbound / 40-KG Return",
+        },
+      ],
+    },
+  ]
+
+  let v2FlagshipCount = 0
+  for (const pkg of flagshipPackages) {
+    const makkahDist =
+      pkg.makkahHotel?.distanceMeters && pkg.makkahHotel.distanceMeters > 0
+        ? pkg.makkahHotel.distanceMeters
+        : pkg.makkahFallbackDist
+    const madinahDist =
+      pkg.madinahHotel?.distanceMeters && pkg.madinahHotel.distanceMeters > 0
+        ? pkg.madinahHotel.distanceMeters
+        : pkg.madinahFallbackDist
+
+    for (const batch of pkg.batches) {
+      if (!batch.city) continue
+      const airlineRow = batch.airlineOverride ?? pkg.airline
+      const depDate = addPktDaysIso(todayPktIso, batch.depOffsetDays)
+      const retDate = addPktDaysIso(
+        todayPktIso,
+        batch.depOffsetDays + pkg.durationDays
+      )
+      const airlineCode = airlineRow?.iataCode ?? "SV"
+      const canonicalFlightKey = `${batch.cityCode}:JED:${depDate}:${retDate}:${airlineCode}:${batch.outboundFlightNo.replace("-", "")}:${batch.returnFlightNo.replace("-", "")}:0S`
+      const fgRef = `seed-fg-${batch.batchCode.toLowerCase()}`
+      const fgValues: typeof schema.umrahFlightGroups.$inferInsert = {
+        batchCode: batch.batchCode,
+        supplierId: directAdhocSupplierId,
+        vendorExternalRef: fgRef,
+        upstreamSource: "direct_adhoc",
+        canonicalFlightKey,
+        packageMode: "with_flight",
+        departureCityId: batch.city.id,
+        arrivalAirportCode: "JED",
+        airlineId: airlineRow?.id ?? null,
+        airlineNameSnapshot: airlineRow?.name ?? "Saudia (Saudi Arabian Airlines)",
+        departureDate: depDate,
+        returnDate: retDate,
+        durationDays: pkg.durationDays,
+        outboundFlightNo: batch.outboundFlightNo,
+        outboundDepTime: batch.outboundDepTime,
+        outboundArrTime: batch.outboundArrTime,
+        outboundArrivesNextDay: false,
+        returnFlightNo: batch.returnFlightNo,
+        returnDepTime: batch.returnDepTime,
+        returnArrTime: batch.returnArrTime,
+        returnArrivesNextDay: false,
+        isDirect: true,
+        stopsCount: 0,
+        viaAirportCode: null,
+        baggageLabel: batch.baggageLabel,
+        inFlightMealIncluded: true,
+        totalSeats: batch.totalSeats,
+        bookedSeats: batch.bookedSeats,
+        vendorAvailableSeats: batch.totalSeats - batch.bookedSeats,
+        localUnconfirmedHolds: 0,
+        vendorReportedSeats: batch.totalSeats - batch.bookedSeats,
+        seatsPlus: false,
+        status: batch.status,
+        visibilityMode: "live",
+        lastSyncedAt: new Date(),
+      }
+
+      let fgRow = await db.query.umrahFlightGroups.findFirst({
+        where: eq(schema.umrahFlightGroups.batchCode, batch.batchCode),
+        columns: { id: true },
       })
-    } else {
-      await departureInsert.onConflictDoNothing({
-        target: schema.groupDepartures.batchCode,
+      if (!fgRow) {
+        const [insertedFg] = await db
+          .insert(schema.umrahFlightGroups)
+          .values(fgValues)
+          .onConflictDoNothing({ target: schema.umrahFlightGroups.batchCode })
+          .returning({ id: schema.umrahFlightGroups.id })
+        fgRow = insertedFg
+      } else if (resetOperationalData) {
+        await db
+          .update(schema.umrahFlightGroups)
+          .set({
+            departureDate: depDate,
+            returnDate: retDate,
+            durationDays: pkg.durationDays,
+            canonicalFlightKey,
+            totalSeats: batch.totalSeats,
+            bookedSeats: batch.bookedSeats,
+            vendorAvailableSeats: batch.totalSeats - batch.bookedSeats,
+            vendorReportedSeats: batch.totalSeats - batch.bookedSeats,
+            status: batch.status,
+            visibilityMode: "live",
+            lastSyncedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.umrahFlightGroups.id, fgRow.id))
+      }
+      if (!fgRow) continue
+
+      const optionSlug = batch.isPrimarySlug
+        ? pkg.slug
+        : `${pkg.slug}-${batch.batchCode.toLowerCase()}`
+      const optionCode = `${pkg.optionCodePrefix}-${batch.cityCode}`.slice(
+        0,
+        64
+      )
+      const optRef = `seed-opt-${batch.batchCode.toLowerCase()}`
+      const optValues: typeof schema.umrahPackageOptions.$inferInsert = {
+        flightGroupId: fgRow.id,
+        slug: optionSlug,
+        optionCode,
+        title: `${pkg.title} (${batch.cityCode} → JED)`,
+        tier: pkg.tier,
+        supplierId: directAdhocSupplierId,
+        vendorExternalRef: optRef,
+        rawOptionRef: batch.batchCode,
+        upstreamSource: "direct_adhoc",
+        priceBasis: "b2b_net",
+        commissionDeductionPkr: 0,
+        totalMakkahNights: pkg.makkahNights,
+        totalMadinahNights: pkg.madinahNights,
+        hotelMealPlan: "room_only",
+        includesVisa: true,
+        includesTransport: true,
+        includesZiyarat: true,
+        giftedInclusions,
+        isLeadOption: true,
+        isFeatured: pkg.isFeatured,
+        isPublished: true,
+        visibilityMode: "live",
+        seoIndexable: true,
+        netSharingPkr: pkg.prices.netSharing,
+        netQuintPkr: pkg.prices.netQuint,
+        netQuadPkr: pkg.prices.netQuad,
+        netTriplePkr: pkg.prices.netTriple,
+        netDoublePkr: pkg.prices.netDouble,
+        netCwbPkr: pkg.prices.netCwb,
+        netInfantPkr: pkg.prices.netInfant,
+        sharingPkr: pkg.prices.sharing,
+        quintPkr: pkg.prices.quint,
+        quadPkr: pkg.prices.quad,
+        triplePkr: pkg.prices.triple,
+        doublePkr: pkg.prices.double,
+        cwbPkr: pkg.prices.cwb,
+        infantPkr: pkg.prices.infant,
+        leadPricePkr: pkg.prices.sharing,
+        lastSyncedAt: new Date(),
+      }
+
+      let optRow = await db.query.umrahPackageOptions.findFirst({
+        where: eq(schema.umrahPackageOptions.slug, optionSlug),
+        columns: { id: true },
       })
+      if (!optRow) {
+        const [insertedOpt] = await db
+          .insert(schema.umrahPackageOptions)
+          .values(optValues)
+          .onConflictDoNothing({ target: schema.umrahPackageOptions.slug })
+          .returning({ id: schema.umrahPackageOptions.id })
+        optRow = insertedOpt
+      } else if (resetOperationalData) {
+        await db
+          .update(schema.umrahPackageOptions)
+          .set({
+            flightGroupId: fgRow.id,
+            title: optValues.title,
+            tier: optValues.tier,
+            isFeatured: pkg.isFeatured,
+            isPublished: true,
+            visibilityMode: "live",
+            seoIndexable: true,
+            netSharingPkr: pkg.prices.netSharing,
+            netQuintPkr: pkg.prices.netQuint,
+            netQuadPkr: pkg.prices.netQuad,
+            netTriplePkr: pkg.prices.netTriple,
+            netDoublePkr: pkg.prices.netDouble,
+            netCwbPkr: pkg.prices.netCwb,
+            netInfantPkr: pkg.prices.netInfant,
+            sharingPkr: pkg.prices.sharing,
+            quintPkr: pkg.prices.quint,
+            quadPkr: pkg.prices.quad,
+            triplePkr: pkg.prices.triple,
+            doublePkr: pkg.prices.double,
+            cwbPkr: pkg.prices.cwb,
+            infantPkr: pkg.prices.infant,
+            leadPricePkr: pkg.prices.sharing,
+            lastSyncedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.umrahPackageOptions.id, optRow.id))
+      }
+      if (!optRow) continue
+
+      const midDate = addPktDaysIso(depDate, pkg.makkahNights)
+      const stayLegs: Array<typeof schema.umrahPackageStayLegs.$inferInsert> = [
+        {
+          packageOptionId: optRow.id,
+          legOrder: 1,
+          city: "makkah",
+          hotelId: pkg.makkahHotel?.id ?? null,
+          hotelNameSnapshot:
+            pkg.makkahHotel?.name ?? pkg.makkahHotelFallbackName,
+          starsSnapshot: pkg.makkahHotel?.starRating ?? pkg.makkahStars,
+          distanceMetersSnapshot: makkahDist,
+          isShuttle: pkg.makkahIsShuttle,
+          propertyGuarantee: "exact",
+          nights: pkg.makkahNights,
+          checkInDate: depDate,
+          checkOutDate: midDate,
+        },
+        {
+          packageOptionId: optRow.id,
+          legOrder: 2,
+          city: "madinah",
+          hotelId: pkg.madinahHotel?.id ?? null,
+          hotelNameSnapshot:
+            pkg.madinahHotel?.name ?? pkg.madinahHotelFallbackName,
+          starsSnapshot: pkg.madinahHotel?.starRating ?? pkg.madinahStars,
+          distanceMetersSnapshot: madinahDist,
+          isShuttle: pkg.madinahIsShuttle,
+          propertyGuarantee: "exact",
+          nights: pkg.madinahNights,
+          checkInDate: midDate,
+          checkOutDate: retDate,
+        },
+      ]
+
+      for (const leg of stayLegs) {
+        await db
+          .insert(schema.umrahPackageStayLegs)
+          .values(leg)
+          .onConflictDoUpdate({
+            target: [
+              schema.umrahPackageStayLegs.packageOptionId,
+              schema.umrahPackageStayLegs.legOrder,
+            ],
+            set: {
+              city: leg.city,
+              hotelId: leg.hotelId,
+              hotelNameSnapshot: leg.hotelNameSnapshot,
+              starsSnapshot: leg.starsSnapshot,
+              distanceMetersSnapshot: leg.distanceMetersSnapshot,
+              isShuttle: leg.isShuttle,
+              propertyGuarantee: leg.propertyGuarantee,
+              nights: leg.nights,
+              checkInDate: leg.checkInDate,
+              checkOutDate: leg.checkOutDate,
+            },
+          })
+      }
+      v2FlagshipCount++
     }
   }
   console.log(
-    "   ✅ 4 group packages and 12 rolling PKT departure batches seeded across LHE, KHI & ISB."
+    `   ✅ 4 flagship Umrah packages (${v2FlagshipCount} rolling V2 flight groups/options across LHE, KHI & ISB) seeded.`
   )
 
   // ==========================================
@@ -3472,6 +3713,9 @@ export async function runSeed(options?: RunSeedOptions): Promise<void> {
       })
   }
   console.log("   ✅ 3 indicative Hajj 2027 packages seeded.")
+
+  const { seedV2PlatformData } = await import("./seed-v2")
+  await seedV2PlatformData(db)
 
   console.log(
     "✨ Seed completed successfully! Core foundation catalog data populated."

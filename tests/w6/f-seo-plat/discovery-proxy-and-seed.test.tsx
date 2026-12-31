@@ -157,18 +157,13 @@ describe("W6A F-SEO-PLAT: Discovery (robots/sitemap/llms.txt), Edge X-Robots-Tag
     expect(
       redirects.some(
         (r) =>
-          r.source === "/admin/social" &&
-          r.destination === "/admin/campaigns?tab=social" &&
-          r.permanent === true
-      )
-    ).toBe(true)
-    expect(
-      redirects.some(
-        (r) =>
           r.destination === "https://alramlahtravels.com/:path*" &&
           r.permanent === true
       )
     ).toBe(true)
+    expect(redirects.some((r) => r.source === "/admin/social")).toBe(false)
+    expect(redirects.some((r) => r.source === "/admin/distribution")).toBe(false)
+    expect(redirects.some((r) => r.source === "/admin/outreach")).toBe(false)
 
     const nginxConf = fs.readFileSync(
       path.join(WEB_ROOT, "nginx/nginx.conf"),
@@ -265,10 +260,11 @@ describe("W6A F-SEO-PLAT: Discovery (robots/sitemap/llms.txt), Edge X-Robots-Tag
     expect(longTerm?.maxDays).toBe(90)
     expect(longTerm?.pricePkr).toBe(68000)
 
-    // Hotels have rolling validUntil > todayPkt
+    // Hotels are pure identity in V2 (tariff validity lives on hotel_rate_cards, never flat on hotels)
     expect(hotels.length).toBeGreaterThanOrEqual(18)
     for (const h of hotels) {
-      expect((h.validUntil ?? "") > todayPkt).toBe(true)
+      expect("validFrom" in h).toBe(false)
+      expect("validUntil" in h).toBe(false)
     }
 
     // Masjid Quba uses non-bedroom mosque image & 12+ FAQs exist & 0 fake testimonials

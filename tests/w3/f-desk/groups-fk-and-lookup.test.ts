@@ -31,7 +31,6 @@ if (process.env.NODE_ENV === "test") {
     "GEMINI_API_KEY",
     "GOOGLE_GENERATIVE_AI_API_KEY",
     "OPENAI_API_KEY",
-    "COMPOSIO_API_KEY",
   ]) {
     process.env[key] = ""
   }
@@ -127,15 +126,15 @@ describe("F-DESK T-061 (Spec 0032): SQL-Pushed Cmd+K Search (>15 Rows + Wildcard
         .delete(schema.applications)
         .where(inArray(schema.applications.id, createdAppIds))
     }
-    if (createdDepartureIds.length > 0) {
-      await db
-        .delete(schema.groupDepartures)
-        .where(inArray(schema.groupDepartures.id, createdDepartureIds))
-    }
     if (createdPackageIds.length > 0) {
       await db
-        .delete(schema.groupPackages)
-        .where(inArray(schema.groupPackages.id, createdPackageIds))
+        .delete(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, createdPackageIds))
+    }
+    if (createdDepartureIds.length > 0) {
+      await db
+        .delete(schema.umrahFlightGroups)
+        .where(inArray(schema.umrahFlightGroups.id, createdDepartureIds))
     }
     if (createdSupplierIds.length > 0) {
       await db
@@ -200,51 +199,21 @@ describe("F-DESK T-061 (Spec 0032): SQL-Pushed Cmd+K Search (>15 Rows + Wildcard
     const deepNeedlePostCode = `ART-DEEP-${tag.toUpperCase()}-000`
     const baseOldTime = new Date("2025-01-01T00:00:00Z")
 
-    const batchPackages = await db
-      .insert(schema.groupPackages)
+    const insertedFgs = await db
+      .insert(schema.umrahFlightGroups)
       .values(
-        Array.from({ length: 21 }, (_, idx) => {
-          const isDeepTarget = idx === 0
-          return {
-            title: `T061 Lookup ${tag} #${idx}`,
-            slug: `t061-lookup-${tag}-${idx}`,
-            supplierId: supplier.id,
-            tier: "silver" as const,
-            durationDays: 14,
-            makkahNights: 7,
-            madinahNights: 7,
-            makkahHotelNameSnapshot: isDeepTarget
-              ? `DeepNeedle_100%_Special_${tag}`
-              : "Filler Makkah Hotel",
-            makkahDistanceMeters: 100,
-            madinahHotelNameSnapshot: "Filler Madinah Hotel",
-            madinahDistanceMeters: 100,
-            sharingPricePkr: 280000,
-            quintPricePkr: 288000,
-            quadPricePkr: 295000,
-            triplePricePkr: 310000,
-            doublePricePkr: 330000,
-            netSharingPkr: 260000,
-            infantPricePkr: 65000,
-            isActive: true,
-          }
-        })
-      )
-      .returning()
-    createdPackageIds.push(...batchPackages.map((p) => p.id))
-
-    const insertedDeps = await db
-      .insert(schema.groupDepartures)
-      .values(
-        batchPackages.map((pkg, idx) => ({
-          packageId: pkg.id,
+        Array.from({ length: 21 }, (_, idx) => ({
           batchCode:
             idx === 0
               ? deepNeedlePostCode
               : `ART-FILL-${tag.toUpperCase()}-${String(idx).padStart(3, "0")}`,
+          supplierId: supplier.id,
+          vendorExternalRef: `t061-fg-${tag}-${idx}`,
+          packageMode: "with_flight" as const,
           departureCityId: city.id,
           departureDate: idx === 0 ? "2027-05-01" : "2027-06-01",
           returnDate: idx === 0 ? "2027-05-15" : "2027-06-15",
+          durationDays: 14,
           totalSeats: 30,
           bookedSeats: 0,
           status: "open" as const,
@@ -252,7 +221,40 @@ describe("F-DESK T-061 (Spec 0032): SQL-Pushed Cmd+K Search (>15 Rows + Wildcard
         }))
       )
       .returning()
-    createdDepartureIds.push(...insertedDeps.map((d) => d.id))
+    createdDepartureIds.push(...insertedFgs.map((d) => d.id))
+
+    const batchOptions = await db
+      .insert(schema.umrahPackageOptions)
+      .values(
+        insertedFgs.map((fg, idx) => {
+          const isDeepTarget = idx === 0
+          return {
+            flightGroupId: fg.id,
+            title: isDeepTarget
+              ? `T061 DeepNeedle_100%_Special_${tag}`
+              : `T061 Lookup ${tag} #${idx}`,
+            slug: `t061-lookup-${tag}-${idx}`,
+            optionCode: `OPT-61-${tag.toUpperCase()}-${String(idx).padStart(2, "0")}`,
+            supplierId: supplier.id,
+            vendorExternalRef: `t061-opt-${tag}-${idx}`,
+            tier: "4_star" as const,
+            totalMakkahNights: 7,
+            totalMadinahNights: 7,
+            sharingPkr: 280000,
+            quintPkr: 288000,
+            quadPkr: 295000,
+            triplePkr: 310000,
+            doublePkr: 330000,
+            netSharingPkr: 260000,
+            infantPkr: 65000,
+            leadPricePkr: 280000,
+            isLeadOption: true,
+            isPublished: true,
+          }
+        })
+      )
+      .returning()
+    createdPackageIds.push(...batchOptions.map((p) => p.id))
 
     // Search for the oldest batch (#0 behind 20 newer rows!) by exact batchCode
     const foundByCode = await runAs(cookie, () =>
@@ -271,47 +273,78 @@ describe("F-DESK T-061 (Spec 0032): SQL-Pushed Cmd+K Search (>15 Rows + Wildcard
     assert.equal(wildcardSearch.length, 1)
     assert.equal(wildcardSearch[0]!.postCode, deepNeedlePostCode)
 
-    // 2. DrizzleQueryError.cause (`23503`) FK violation on `deleteGroupPackage` -> clean soft-deactivation + close departures
-    const [groupPkg] = await db
-      .insert(schema.groupPackages)
+    // 2. DrizzleQueryError.cause (`23503`) FK violation on `deleteGroupPackage` -> clean soft-deactivation + close flight group
+    const [groupFg] = await db
+      .insert(schema.umrahFlightGroups)
       .values({
-        title: `T061 Booked Package ${tag}`,
-        slug: `t061-booked-${tag}`,
-        tier: "gold",
-        durationDays: 14,
-        makkahNights: 7,
-        madinahNights: 7,
-        quadPricePkr: 310000,
-        triplePricePkr: 330000,
-        doublePricePkr: 360000,
-        sharingPricePkr: 290000,
-        infantPricePkr: 65000,
-        isActive: true,
-      })
-      .returning()
-    createdPackageIds.push(groupPkg.id)
-
-    const [groupDep] = await db
-      .insert(schema.groupDepartures)
-      .values({
-        packageId: groupPkg.id,
         batchCode: `B61-${tag.toUpperCase()}`,
+        supplierId: supplier.id,
+        vendorExternalRef: `t061-fg-booked-${tag}`,
+        packageMode: "with_flight",
         departureCityId: city.id,
         departureDate: "2027-05-10",
         returnDate: "2027-05-24",
+        durationDays: 14,
         totalSeats: 20,
         bookedSeats: 8,
         status: "open",
       })
       .returning()
-    createdDepartureIds.push(groupDep.id)
+    createdDepartureIds.push(groupFg.id)
+
+    const [groupOpt] = await db
+      .insert(schema.umrahPackageOptions)
+      .values({
+        flightGroupId: groupFg.id,
+        title: `T061 Booked Package ${tag}`,
+        slug: `t061-booked-${tag}`,
+        optionCode: `OPT-B61-${tag.toUpperCase()}`,
+        supplierId: supplier.id,
+        vendorExternalRef: `t061-opt-booked-${tag}`,
+        tier: "5_star",
+        totalMakkahNights: 7,
+        totalMadinahNights: 7,
+        quadPkr: 310000,
+        triplePkr: 330000,
+        doublePkr: 360000,
+        sharingPkr: 290000,
+        infantPkr: 65000,
+        leadPricePkr: 290000,
+        isLeadOption: true,
+        isPublished: true,
+      })
+      .returning()
+    createdPackageIds.push(groupOpt.id)
+
+    // Create a referencing application so `applications.package_option_id` RESTRICT FK triggers 23503 on delete
+    const [fkApp] = await db
+      .insert(schema.applications)
+      .values({
+        referenceNumber: `ART-T061-${tag.toUpperCase()}`,
+        source: "group_booking",
+        presetMode: "group_package",
+        customerName: "FK Restrict Pilgrim",
+        customerPhone: "+923001112233",
+        customerWhatsapp: "+923001112233",
+        customerCity: "Multan",
+        adults: 2,
+        children: 0,
+        infants: 0,
+        totalPassportCount: 2,
+        bedAndSeatCount: 2,
+        flightGroupId: groupFg.id,
+        packageOptionId: groupOpt.id,
+        selectedRoomType: "quad",
+      })
+      .returning({ id: schema.applications.id })
+    createdAppIds.push(fkApp.id)
 
     // 3. `upsertGroupDeparture` must reject reducing `totalSeats` below live `bookedSeats` (8) AND preserve live `bookedSeats` on valid update
     const shrinkBelowBooked = await runAs(cookie, () =>
       upsertGroupDeparture({
-        id: groupDep.id,
-        packageId: groupPkg.id,
-        batchCode: groupDep.batchCode,
+        id: groupFg.id,
+        packageId: groupOpt.id,
+        batchCode: groupFg.batchCode,
         departureCityId: city.id,
         departureDate: "2027-05-10",
         returnDate: "2027-05-24",
@@ -327,9 +360,9 @@ describe("F-DESK T-061 (Spec 0032): SQL-Pushed Cmd+K Search (>15 Rows + Wildcard
 
     const validCapUpdate = await runAs(cookie, () =>
       upsertGroupDeparture({
-        id: groupDep.id,
-        packageId: groupPkg.id,
-        batchCode: groupDep.batchCode,
+        id: groupFg.id,
+        packageId: groupOpt.id,
+        batchCode: groupFg.batchCode,
         departureCityId: city.id,
         departureDate: "2027-05-10",
         returnDate: "2027-05-24",
@@ -342,25 +375,25 @@ describe("F-DESK T-061 (Spec 0032): SQL-Pushed Cmd+K Search (>15 Rows + Wildcard
 
     const [refreshedDep] = await db
       .select()
-      .from(schema.groupDepartures)
-      .where(eq(schema.groupDepartures.id, groupDep.id))
+      .from(schema.umrahFlightGroups)
+      .where(eq(schema.umrahFlightGroups.id, groupFg.id))
     assert.equal(refreshedDep.bookedSeats, 8, "Live bookedSeats must never be clobbered by stale form payload")
     assert.equal(refreshedDep.status, "filling_fast")
 
-    // Trigger 23503 FK constraint (`group_departures.package_id` has `onDelete: "restrict"`) via `deleteGroupPackage`
-    const delRes = await runAs(cookie, () => deleteGroupPackage(groupPkg.id))
+    // Trigger 23503 FK constraint (`applications.package_option_id` has `onDelete: "restrict"`) via `deleteGroupPackage`
+    const delRes = await runAs(cookie, () => deleteGroupPackage(groupOpt.id))
     assert.equal(delRes.softDeleted, true, "FK 23503 wrapped in DrizzleQueryError.cause must soft-deactivate cleanly")
 
     const [deactivatedPkg] = await db
       .select()
-      .from(schema.groupPackages)
-      .where(eq(schema.groupPackages.id, groupPkg.id))
-    assert.equal(deactivatedPkg.isActive, false)
+      .from(schema.umrahPackageOptions)
+      .where(eq(schema.umrahPackageOptions.id, groupOpt.id))
+    assert.equal(deactivatedPkg.isPublished, false)
 
     const [closedDep] = await db
       .select()
-      .from(schema.groupDepartures)
-      .where(eq(schema.groupDepartures.id, groupDep.id))
+      .from(schema.umrahFlightGroups)
+      .where(eq(schema.umrahFlightGroups.id, groupFg.id))
     assert.equal(closedDep.status, "closed", "Open/filling_fast child departures must close when parent package soft-deactivates")
   })
 })

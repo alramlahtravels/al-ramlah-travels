@@ -127,6 +127,34 @@
       "when": 1798116618299,
       "tag": "0017_travelnetwork_and_ticket_commissions",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798610964686,
+      "tag": "0018_drop_social_scheduler",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798616986944,
+      "tag": "0019_v2_additive_schema_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798643915640,
+      "tag": "0020_v2_booking_and_sync_fks",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798692248937,
+      "tag": "0021_v2_drop_legacy_v1_tables",
+      "breakpoints": true
     }
   ]
 }

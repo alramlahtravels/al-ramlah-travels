@@ -29,7 +29,6 @@ export {
 
 export const ALLOWED_UPLOAD_ROOT_FOLDERS = new Set([
   "uploads",
-  "social-media",
   "posters",
   "flyers",
   "hotels",
@@ -229,14 +228,6 @@ export const RECEIPT_ALLOWED_MIMES = new Set([
   "image/png",
   "image/webp",
   "application/pdf",
-])
-
-export const SOCIAL_MEDIA_ALLOWED_MIMES = new Set([
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-  "video/mp4",
-  "video/quicktime",
 ])
 
 export function isHeroSlidesUploadFolder(

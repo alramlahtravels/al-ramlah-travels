@@ -2,13 +2,6 @@ import { describe, expect, it } from "vitest"
 import { DEFAULT_COMPANY_INFO } from "@/lib/company-info"
 import { addDays, chainItineraryDates } from "@/lib/domain/date-chaining"
 import { calculateVisaTierAndCost } from "@/lib/domain/visa-calc"
-import {
-  findNextFreePostingSlot,
-  formatPktDateKey,
-  formatPktTime,
-  parsePktDateTimeLocal,
-  parsePktSlotToUtc,
-} from "@/lib/social/time-slots"
 
 describe("Timezone & Boundary Determinism Across PKT, KSA & UTC (T-093)", () => {
   const standardVisaTiers = {
@@ -52,24 +45,6 @@ describe("Timezone & Boundary Determinism Across PKT, KSA & UTC (T-093)", () => 
     expect(chained.chainedStays[0]?.checkOutDate).toBe("2027-01-02")
     expect(chained.chainedStays[1]?.checkInDate).toBe("2027-01-02")
     expect(chained.finalDepartureDate).toBe("2027-01-06")
-  })
-
-  it("anchors PKT (Asia/Karachi, UTC+5) slot parsing independent of host OS TZ", () => {
-    // 2026-11-15 19:30 UTC === 2026-11-16 00:30 PKT (next calendar day in Lahore)
-    const utcLateEvening = new Date("2026-11-15T19:30:00.000Z")
-    expect(formatPktDateKey(utcLateEvening)).toBe("2026-11-16")
-    expect(formatPktTime(utcLateEvening)).toBe("00:30")
-
-    // KSA (Asia/Riyadh, UTC+3) 22:30 AST === 19:30 UTC === 00:30 PKT next day
-    const parsedFromLocalInput = parsePktDateTimeLocal("2026-11-16T11:00")
-    expect(parsedFromLocalInput.toISOString()).toBe("2026-11-16T06:00:00.000Z")
-
-    const anchorNow = new Date("2026-11-15T05:50:00.000Z") // 10:50 PKT (< 15m lead to 11:00 PKT)
-    const nextSlot = findNextFreePostingSlot([], anchorNow)
-    // Skips 11:00 PKT (only 10m away) -> selects 16:00 PKT (11:00 UTC)
-    expect(nextSlot.toISOString()).toBe(
-      parsePktSlotToUtc("2026-11-15", "16:00").toISOString()
-    )
   })
 
   it("enforces Askari 10, Lahore Cantt canonical brand NAP across company defaults (OD-10)", () => {

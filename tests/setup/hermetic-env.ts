@@ -27,13 +27,6 @@ const HERMETIC_SENSITIVE_ENV_KEYS = [
   "OPENAI_API_KEY",
   "TRIGGER_SECRET_KEY",
   "NEXT_PUBLIC_TRIGGER_PUBLIC_API_KEY",
-  "FACEBOOK_CLIENT_ID",
-  "FACEBOOK_CLIENT_SECRET",
-  "TIKTOK_CLIENT_KEY",
-  "TIKTOK_CLIENT_SECRET",
-  "GOOGLE_OAUTH_CLIENT_ID",
-  "GOOGLE_OAUTH_CLIENT_SECRET",
-  "COMPOSIO_API_KEY",
   "RESEND_API_KEY",
 ] as const
 
@@ -49,7 +42,6 @@ const SAFE_AUDIT_DEFAULTS: Record<string, string> = {
   R2_BUCKET_NAME: "audit-local-bucket",
   R2_PUBLIC_URL: "http://127.0.0.1:3000/uploads/r2-local",
   TRIGGER_PROJECT_ID: "proj_audit_mock",
-  TIKTOK_REDIRECT_BASE_URL: "http://127.0.0.1:3000",
 }
 
 export class HermeticNetworkError extends Error {

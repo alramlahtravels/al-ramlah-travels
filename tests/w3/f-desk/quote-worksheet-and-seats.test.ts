@@ -32,7 +32,6 @@ if (process.env.NODE_ENV === "test") {
     "GEMINI_API_KEY",
     "GOOGLE_GENERATIVE_AI_API_KEY",
     "OPENAI_API_KEY",
-    "COMPOSIO_API_KEY",
   ]) {
     process.env[key] = ""
   }
@@ -119,6 +118,7 @@ describe("F-DESK T-022 (OD-09d, OD-03): Group Quote Preservation, Atomic Seat Re
   const createdAppIds: string[] = []
   const createdDepartureIds: string[] = []
   const createdPackageIds: string[] = []
+  const createdSupplierIds: string[] = []
   const createdCityIds: string[] = []
 
   after(async () => {
@@ -130,15 +130,20 @@ describe("F-DESK T-022 (OD-09d, OD-03): Group Quote Preservation, Atomic Seat Re
         .delete(schema.applications)
         .where(inArray(schema.applications.id, createdAppIds))
     }
-    if (createdDepartureIds.length > 0) {
-      await db
-        .delete(schema.groupDepartures)
-        .where(inArray(schema.groupDepartures.id, createdDepartureIds))
-    }
     if (createdPackageIds.length > 0) {
       await db
-        .delete(schema.groupPackages)
-        .where(inArray(schema.groupPackages.id, createdPackageIds))
+        .delete(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, createdPackageIds))
+    }
+    if (createdDepartureIds.length > 0) {
+      await db
+        .delete(schema.umrahFlightGroups)
+        .where(inArray(schema.umrahFlightGroups.id, createdDepartureIds))
+    }
+    if (createdSupplierIds.length > 0) {
+      await db
+        .delete(schema.suppliers)
+        .where(inArray(schema.suppliers.id, createdSupplierIds))
     }
     if (createdCityIds.length > 0) {
       await db
@@ -195,7 +200,19 @@ describe("F-DESK T-022 (OD-09d, OD-03): Group Quote Preservation, Atomic Seat Re
       "Unitemized group_booking initial quote must preserve PKR 840,000 across pillars"
     )
 
-    // Create test departure city, group package, and 5-seat departure batch
+    // Create test supplier, departure city, V2 flight group (5 seats), and package option
+    const [supplier] = await db
+      .insert(schema.suppliers)
+      .values({
+        name: `T022 Supplier ${tag}`,
+        slug: `t022-sup-${tag}`,
+        codePrefix: `T22${tag.slice(0, 2).toUpperCase()}`,
+        vendorAdapter: "manual",
+        isActive: true,
+      })
+      .returning()
+    createdSupplierIds.push(supplier.id)
+
     const [city] = await db
       .insert(schema.departureCities)
       .values({
@@ -207,39 +224,47 @@ describe("F-DESK T-022 (OD-09d, OD-03): Group Quote Preservation, Atomic Seat Re
       .returning()
     createdCityIds.push(city.id)
 
-    const [pkg] = await db
-      .insert(schema.groupPackages)
-      .values({
-        title: `T022 Executive Group ${tag}`,
-        slug: `t022-group-${tag}`,
-        tier: "gold",
-        durationDays: 14,
-        makkahNights: 7,
-        madinahNights: 7,
-        quadPricePkr: 320000,
-        triplePricePkr: 350000,
-        doublePricePkr: 390000,
-        sharingPricePkr: 295000,
-        infantPricePkr: 65000,
-        isActive: true,
-      })
-      .returning()
-    createdPackageIds.push(pkg.id)
-
     const [dep] = await db
-      .insert(schema.groupDepartures)
+      .insert(schema.umrahFlightGroups)
       .values({
-        packageId: pkg.id,
         batchCode: `B22-${tag.toUpperCase()}`,
+        supplierId: supplier.id,
+        vendorExternalRef: `t022-fg-${tag}`,
+        packageMode: "with_flight",
         departureCityId: city.id,
         departureDate: "2027-03-10",
         returnDate: "2027-03-24",
+        durationDays: 14,
         totalSeats: 5,
         bookedSeats: 0,
         status: "open",
       })
       .returning()
     createdDepartureIds.push(dep.id)
+
+    const [pkg] = await db
+      .insert(schema.umrahPackageOptions)
+      .values({
+        flightGroupId: dep.id,
+        title: `T022 Executive Group ${tag}`,
+        slug: `t022-group-${tag}`,
+        optionCode: `OPT-22-${tag.toUpperCase()}`,
+        supplierId: supplier.id,
+        vendorExternalRef: `t022-opt-${tag}`,
+        tier: "5_star",
+        totalMakkahNights: 7,
+        totalMadinahNights: 7,
+        quadPkr: 320000,
+        triplePkr: 350000,
+        doublePkr: 390000,
+        sharingPkr: 295000,
+        infantPkr: 65000,
+        leadPricePkr: 295000,
+        isLeadOption: true,
+        isPublished: true,
+      })
+      .returning()
+    createdPackageIds.push(pkg.id)
 
     // Application A: 2 adults + 1 child + 2 infants => 3 seats (infants take 0 seats!), 5 passports
     // Expected tier price (quad = 320,000 * 3 + infant 65,000 * 2 = 960,000 + 130,000 = 1,090,000)
@@ -264,8 +289,8 @@ describe("F-DESK T-022 (OD-09d, OD-03): Group Quote Preservation, Atomic Seat Re
         includeHotels: true,
         includeTransport: true,
         includeZiyarat: true,
-        groupPackageId: pkg.id,
-        groupDepartureId: dep.id,
+        packageOptionId: pkg.id,
+        flightGroupId: dep.id,
         selectedRoomType: "quad",
       })
       .returning()
@@ -307,8 +332,8 @@ describe("F-DESK T-022 (OD-09d, OD-03): Group Quote Preservation, Atomic Seat Re
         includeHotels: true,
         includeTransport: true,
         includeZiyarat: true,
-        groupPackageId: pkg.id,
-        groupDepartureId: dep.id,
+        packageOptionId: pkg.id,
+        flightGroupId: dep.id,
         selectedRoomType: "quad",
         agreedTotalPkr: 960000,
         depositRequiredPkr: 200000,
@@ -347,8 +372,8 @@ describe("F-DESK T-022 (OD-09d, OD-03): Group Quote Preservation, Atomic Seat Re
 
     const [depAfterApprove] = await db
       .select()
-      .from(schema.groupDepartures)
-      .where(eq(schema.groupDepartures.id, dep.id))
+      .from(schema.umrahFlightGroups)
+      .where(eq(schema.umrahFlightGroups.id, dep.id))
     assert.equal(
       depAfterApprove.bookedSeats,
       3,
@@ -368,8 +393,8 @@ describe("F-DESK T-022 (OD-09d, OD-03): Group Quote Preservation, Atomic Seat Re
 
     const [depAfterResave] = await db
       .select()
-      .from(schema.groupDepartures)
-      .where(eq(schema.groupDepartures.id, dep.id))
+      .from(schema.umrahFlightGroups)
+      .where(eq(schema.umrahFlightGroups.id, dep.id))
     assert.equal(depAfterResave.bookedSeats, 3)
 
     // Record manual payment (`OD-03`) — reject non-`receipts/` key first, then accept private `receipts/...`
@@ -414,8 +439,8 @@ describe("F-DESK T-022 (OD-09d, OD-03): Group Quote Preservation, Atomic Seat Re
 
     const [depAfterCancel] = await db
       .select()
-      .from(schema.groupDepartures)
-      .where(eq(schema.groupDepartures.id, dep.id))
+      .from(schema.umrahFlightGroups)
+      .where(eq(schema.umrahFlightGroups.id, dep.id))
     assert.equal(depAfterCancel.bookedSeats, 0, "Seats must release to 0 on cancellation")
 
     const reopenRes = await runAs(cookie, () =>
@@ -428,8 +453,8 @@ describe("F-DESK T-022 (OD-09d, OD-03): Group Quote Preservation, Atomic Seat Re
 
     const [depAfterReopen] = await db
       .select()
-      .from(schema.groupDepartures)
-      .where(eq(schema.groupDepartures.id, dep.id))
+      .from(schema.umrahFlightGroups)
+      .where(eq(schema.umrahFlightGroups.id, dep.id))
     assert.equal(depAfterReopen.bookedSeats, 0)
 
     // Verify transactional audit_logs were written

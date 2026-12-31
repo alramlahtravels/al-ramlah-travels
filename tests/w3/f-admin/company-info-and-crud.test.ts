@@ -45,7 +45,6 @@ if (process.env.NODE_ENV === "test") {
     "GEMINI_API_KEY",
     "GOOGLE_GENERATIVE_AI_API_KEY",
     "OPENAI_API_KEY",
-    "COMPOSIO_API_KEY",
   ]) {
     process.env[key] = ""
   }
@@ -283,10 +282,6 @@ describe("F-ADMIN T-077, OD-09e & OD-10: CompanyInfo Lahore HQ SSoT, Hajj 2027/G
         imageUrl: "https://alramlahtravels.com/images/lobby-cover.jpg",
         galleryUrls: ["https://alramlahtravels.com/images/lobby-1.jpg"],
         amenities: ["Kaaba View", "Executive Lounge"],
-        doublePriceSar: 800,
-        triplePriceSar: 900,
-        quadPriceSar: 1000,
-        sharingPriceSar: 280,
         isFeatured: true,
         isActive: true,
         sortOrder: 0,
@@ -410,8 +405,6 @@ describe("F-ADMIN T-077, OD-09e & OD-10: CompanyInfo Lahore HQ SSoT, Hajj 2027/G
         R2_BUCKET_NAME: "al-ramlah-private",
         RESEND_API_KEY: secretCanary,
         EMAIL_FROM: "noreply@alramlahtravels.com",
-        FACEBOOK_CLIENT_ID: "fb-id",
-        FACEBOOK_CLIENT_SECRET: secretCanary,
         TRIGGER_SECRET_KEY: secretCanary,
         OPENROUTER_API_KEY: secretCanary,
         VENDOR_SYNC_TOKEN: `vendor_${secretCanary}`,
@@ -422,11 +415,11 @@ describe("F-ADMIN T-077, OD-09e & OD-10: CompanyInfo Lahore HQ SSoT, Hajj 2027/G
         NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION: "gsc-verify-token-alramlah-1234",
         INDEXNOW_KEY: "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6",
       },
-      { activeSocialCount: 2, ibanVerified: true, activeVendorAdaptersCount: 3 }
+      { ibanVerified: true, activeVendorAdaptersCount: 3 }
     )
 
-    assert.equal(syntheticHealth.subsystems.length, 10)
-    assert.equal(syntheticHealth.readyCount, 10)
+    assert.equal(syntheticHealth.subsystems.length, 9)
+    assert.equal(syntheticHealth.readyCount, 9)
     const serialized = JSON.stringify(syntheticHealth)
     assert.ok(
       !serialized.includes(secretCanary),
@@ -437,6 +430,6 @@ describe("F-ADMIN T-077, OD-09e & OD-10: CompanyInfo Lahore HQ SSoT, Hajj 2027/G
       getSystemConfigHealthAction()
     )
     assert.equal(liveActionHealth.success, true)
-    assert.equal(liveActionHealth.data.subsystems.length, 10)
+    assert.equal(liveActionHealth.data.subsystems.length, 9)
   })
 })

@@ -9,6 +9,7 @@ import {
   ingestVendorSyncPayloadTx,
   type QuarantinedSyncItemInput,
 } from "@/lib/domain/vendor-sync"
+import type { V2SyncBridgeSummary } from "@/lib/v2-engine/v2-sync-bridge"
 import { enforceRateLimit, extractClientIp } from "@/lib/rate-limit"
 import { revalidateInventorySeoPaths } from "@/lib/seo/revalidate-public"
 import {
@@ -341,7 +342,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const summary = await withTransaction(async (tx) => {
+    const result = await withTransaction(async (tx) => {
       const ingestionSummary = await ingestVendorSyncPayloadTx(
         tx,
         sanitizedPayload,
@@ -366,6 +367,19 @@ export async function POST(request: Request) {
         autoPublishOverrides.legacyAutoPublish ??
         true
 
+      const v2SyncSummary: V2SyncBridgeSummary =
+        ingestionSummary.v2SyncSummary ?? {
+          flightGroupsUpserted: 0,
+          packageOptionsUpserted: 0,
+          stayLegsUpserted: 0,
+          hotelRateCardsUpserted: 0,
+          visaRateCardsUpserted: 0,
+          visaRateCardsQuarantined: 0,
+          transportRateCardsUpserted: 0,
+          scheduleAlertsCreated: 0,
+          warnings: [],
+        }
+
       await recordAuditLog(
         {
           actorId,
@@ -375,6 +389,7 @@ export async function POST(request: Request) {
           entityId: ingestionSummary.supplierId,
           after: {
             ...ingestionSummary,
+            v2SyncSummary,
             autoPublish: resolvedPkgAuto && resolvedTktAuto,
             autoPublishPackages: resolvedPkgAuto,
             autoPublishTickets: resolvedTktAuto,
@@ -384,13 +399,19 @@ export async function POST(request: Request) {
         tx
       )
 
-      return ingestionSummary
+      return { ingestionSummary, v2SyncSummary }
     })
+
+    const { ingestionSummary: summary, v2SyncSummary } = result
 
     if (!skipRevalidate) {
       try {
-        revalidatePath("/admin/studio")
+        revalidatePath("/admin/inventory")
+        revalidatePath("/admin/sync")
         revalidatePath("/admin/catalog")
+        revalidatePath("/umrah-packages")
+        revalidatePath("/umrah-packages/land-only")
+        revalidatePath("/group-tickets")
       } catch {
         // Safe no-op outside Next.js incremental cache runtime
       }
@@ -430,6 +451,7 @@ export async function POST(request: Request) {
       {
         success: true,
         ...summary,
+        v2SyncSummary,
         quarantinedRefs: summary.quarantinedRefs,
         autoPublish: resolvedAutoPublish,
         autoPublishPackages: resolvedAutoPublishPackages,

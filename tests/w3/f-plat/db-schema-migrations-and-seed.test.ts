@@ -6,8 +6,8 @@ import { PgTable } from "drizzle-orm/pg-core"
 import { closeDatabasePool, db, withTransaction } from "../../../db"
 import * as schema from "../../../db/schema"
 import {
-  parseMultiHotelOptionsJsonb,
   parsePrivateRoomAllocationJsonb,
+  parseStayLegsJsonb,
 } from "../../../db/schema/jsonb-parsers"
 import { recordAuditLog } from "../../../lib/audit-log"
 import { createLogger } from "../../../lib/logger"
@@ -17,6 +17,7 @@ import {
   hashIp,
 } from "../../../lib/rate-limit"
 import { runSeed } from "../../../db/seed"
+import { loadSynthesizedVisaRates } from "../../../lib/domain/v2-rate-helpers"
 import {
   assertSafeScriptTarget,
   UnsafeScriptTargetError,
@@ -45,16 +46,17 @@ describe("F-PLAT: Transactional DB, Schema Constraints, Audit/RateLimit & Seed I
     await closeDatabasePool()
   })
 
-  it("T-006 & T-079: verifies all 35 Drizzle tables exist in Postgres with zero duplicate single-column indexes", async () => {
+  it("T-006 & T-079: verifies exact 48 V2 Drizzle tables exist in Postgres (0 dropped V1 tables/enums) with zero duplicate single-column indexes", async () => {
     const schemaTableNames = new Set<string>()
     for (const val of Object.values(schema)) {
       if (val && is(val, PgTable)) {
         schemaTableNames.add(getTableName(val))
       }
     }
-    assert.ok(
-      schemaTableNames.size >= 35,
-      `Expected >=35 Drizzle tables, found ${schemaTableNames.size}`
+    assert.equal(
+      schemaTableNames.size,
+      48,
+      `Expected exactly 48 V2 Drizzle tables, found ${schemaTableNames.size}`
     )
 
     const dbTablesRes = await db.execute(sql`
@@ -66,6 +68,37 @@ describe("F-PLAT: Transactional DB, Schema Constraints, Audit/RateLimit & Seed I
       (dbTablesRes.rows as Array<{ table_name: string }>).map(
         (r) => r.table_name
       )
+    )
+    assert.equal(
+      dbTableSet.size,
+      48,
+      `Expected exactly 48 public base tables in PostgreSQL, found ${dbTableSet.size}`
+    )
+
+    for (const droppedTable of [
+      "group_packages",
+      "group_departures",
+      "vendor_catalog_rates",
+      "visa_rates",
+      "transport_rates",
+    ]) {
+      assert.equal(
+        dbTableSet.has(droppedTable),
+        false,
+        `Dropped V1 table "${droppedTable}" must not exist in public schema`
+      )
+    }
+
+    const droppedEnumsRes = await db.execute(sql`
+      SELECT typname FROM pg_type t
+      JOIN pg_namespace n ON n.oid = t.typnamespace
+      WHERE n.nspname = 'public'
+        AND typname IN ('package_tier', 'vendor_catalog_rate_kind')
+    `)
+    assert.equal(
+      droppedEnumsRes.rows.length,
+      0,
+      `Dropped V1 enums must not exist: ${JSON.stringify(droppedEnumsRes.rows)}`
     )
 
     for (const expectedTable of schemaTableNames) {
@@ -165,7 +198,19 @@ describe("F-PLAT: Transactional DB, Schema Constraints, Audit/RateLimit & Seed I
     // Run seed a second time back-to-back
     await runSeed({ closePool: false })
 
-    const visaRows = await db.query.visaRates.findMany()
+    const visaCardRows = await db.query.visaRateCards.findMany({
+      where: eq(schema.visaRateCards.hygieneStatus, "active"),
+    })
+    assert.ok(
+      visaCardRows.some((r) => r.durationBand === "short_term_30d"),
+      "Expected active short_term_30d row in visa_rate_cards"
+    )
+    assert.ok(
+      visaCardRows.some((r) => r.durationBand === "long_term_90d"),
+      "Expected active long_term_90d row in visa_rate_cards"
+    )
+
+    const visaRows = await loadSynthesizedVisaRates(db)
     const shortRate = visaRows.find((r) => r.tier === "short_term")
     const longRate = visaRows.find((r) => r.tier === "long_term")
 
@@ -352,16 +397,16 @@ describe("F-PLAT: Transactional DB, Schema Constraints, Audit/RateLimit & Seed I
         /violates foreign key constraint/
       )
 
-      // RESTRICT FK: deleting a group_package that has group_departures must fail
-      const pkgWithDeps = await db.query.groupPackages.findFirst({
-        with: { departures: true },
+      // RESTRICT FK: deleting a supplier referenced by V2 umrah_flight_groups / visa_rate_cards must fail
+      const fgWithSupplier = await db.query.umrahFlightGroups.findFirst({
+        columns: { id: true, supplierId: true },
       })
-      if (pkgWithDeps && pkgWithDeps.departures.length > 0) {
+      if (fgWithSupplier) {
         await expectPgError(
           () =>
             db
-              .delete(schema.groupPackages)
-              .where(eq(schema.groupPackages.id, pkgWithDeps.id)),
+              .delete(schema.suppliers)
+              .where(eq(schema.suppliers.id, fgWithSupplier.supplierId)),
           /violates foreign key constraint/
         )
       }
@@ -479,6 +524,6 @@ describe("F-PLAT: Transactional DB, Schema Constraints, Audit/RateLimit & Seed I
       triple: 0,
       quad: 0,
     })
-    assert.deepEqual(parseMultiHotelOptionsJsonb("corrupted"), [])
+    assert.deepEqual(parseStayLegsJsonb("corrupted"), [])
   })
 })

@@ -31,13 +31,13 @@ describe("F-PUB T-053: Planner Invariant #2 (Zero Raw Hotel Rates), Date Sync & 
     const [sampleHotel] = await db.select().from(schema.hotels).limit(1)
     assert.ok(sampleHotel)
 
-    const hotelWithDistinctivePrices: typeof schema.hotels.$inferSelect = {
+    const hotelWithDistinctivePrices = {
       ...sampleHotel,
       sharingPriceSar: 4321,
       quadPriceSar: 5432,
       triplePriceSar: 6543,
       doublePriceSar: 7654,
-    }
+    } as typeof schema.hotels.$inferSelect
 
     const cardHtml = renderToStaticMarkup(
       React.createElement(HotelCard, {

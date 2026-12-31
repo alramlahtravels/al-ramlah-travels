@@ -10,7 +10,6 @@ import {
 } from "@aws-sdk/client-s3"
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
 import { NodeHttpHandler } from "@smithy/node-http-handler"
-import sharp from "sharp"
 import { isAuditLocalE2eMode } from "@/lib/env"
 
 export interface UploadAssetResult {
@@ -33,14 +32,6 @@ export interface PresignedUploadUrlResult {
   key: string
   mode: "r2_presigned" | "local_put"
   expiresInSeconds: number
-}
-
-export interface OptimizedSocialAssetResult {
-  socialJpegUrl: string
-  key: string
-  width: number
-  height: number
-  sizeBytes: number
 }
 
 export interface DeleteR2ObjectsResult {
@@ -76,7 +67,6 @@ export const R2_LIFECYCLE_RULES = Object.freeze({
 
 const S3_CONNECTION_TIMEOUT_MS = 10_000
 const S3_REQUEST_TIMEOUT_MS = 30_000
-const MAX_SHARP_INPUT_PIXELS = 67_108_864 // 8192 x 8192 decompression-bomb guard
 const DEFAULT_MEDIA_TOKEN_TTL_SECONDS = 600 // 10 minutes
 const MIN_PRESIGNED_READ_TTL_SECONDS = 300 // 5 minutes
 const MAX_PRESIGNED_READ_TTL_SECONDS = 900 // 15 minutes
@@ -1296,73 +1286,5 @@ export async function createPilgrimDocumentPresignedPutUrl(
     key: safeKey,
     mode: "local_put",
     expiresInSeconds,
-  }
-}
-
-/**
- * Resizes a high-resolution 4K poster PNG/JPEG using Sharp with pixel-count bounds,
- * EXIF-oriented dimensions, Warm Ivory alpha flattening (`#FDFBF6`), and single-pass
- * progressive MozJPEG (`1080x1520` portrait) encoding before uploading to R2.
- */
-export async function optimizePosterForSocialToR2(
-  sourceBuffer: Buffer,
-  baseKey: string
-): Promise<OptimizedSocialAssetResult> {
-  const sanitizedBaseKey = sanitizeStorageKey(baseKey)
-  const socialKey = `${sanitizedBaseKey}_${Date.now().toString(36)}_social.jpg`
-
-  const image = sharp(sourceBuffer, {
-    limitInputPixels: MAX_SHARP_INPUT_PIXELS,
-    sequentialRead: true,
-  })
-  const meta = await image.metadata()
-  const rawWidth = meta.width ?? 1080
-  const rawHeight = meta.height ?? 1520
-  const swappedByExif = (meta.orientation ?? 1) >= 5
-  const orientedWidth = swappedByExif ? rawHeight : rawWidth
-  const orientedHeight = swappedByExif ? rawWidth : rawHeight
-
-  let pipeline = image
-    .rotate()
-    .flatten({ background: "#FDFBF6" })
-    .toColorspace("srgb")
-
-  if (Math.min(orientedWidth, orientedHeight) > 1080) {
-    if (orientedWidth < orientedHeight) {
-      pipeline = pipeline.resize({
-        width: 1080,
-        height: 1520,
-        fit: "cover",
-        position: "center",
-      })
-    } else {
-      pipeline = pipeline.resize({
-        width: Math.round((orientedWidth / orientedHeight) * 1080),
-        height: 1080,
-        fit: "inside",
-      })
-    }
-  }
-
-  const { data: jpegBuffer, info } = await pipeline
-    .jpeg({
-      quality: 90,
-      progressive: true,
-      mozjpeg: true,
-    })
-    .toBuffer({ resolveWithObject: true })
-
-  const uploadResult = await uploadAssetToR2(
-    socialKey,
-    jpegBuffer,
-    "image/jpeg"
-  )
-
-  return {
-    socialJpegUrl: uploadResult.url,
-    key: uploadResult.key,
-    width: info.width || 1080,
-    height: info.height || 1520,
-    sizeBytes: jpegBuffer.byteLength,
   }
 }

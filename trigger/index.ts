@@ -5,6 +5,5 @@
 export * from "./queues"
 export * from "./errors"
 export * from "./metadata"
-export * from "./publish-social-post.task"
 export * from "./schedules.task"
 export * from "./dispatch"

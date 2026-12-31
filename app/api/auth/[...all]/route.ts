@@ -17,10 +17,10 @@ function isPublicSignUpRoute(pathname: string): boolean {
   )
 }
 
-function prepareAuthRequest(request: NextRequest): {
-  forwardedRequest: NextRequest
+function sanitizeAuthHeaders(request: NextRequest): {
   sanitizedHeaders: Headers
   clientIp: string
+  shouldRebuildRequest: boolean
 } {
   const sanitizedHeaders = new Headers(request.headers)
   const hadClientTrustedIpHeader = sanitizedHeaders.has("x-trusted-client-ip")
@@ -33,10 +33,41 @@ function prepareAuthRequest(request: NextRequest): {
     sanitizedHeaders.set("x-trusted-client-ip", clientIp)
   }
 
-  const forwardedRequest =
-    needsSynthesizedTrustedHeader || hadClientTrustedIpHeader
-      ? new NextRequest(request, { headers: sanitizedHeaders })
-      : request
+  return {
+    sanitizedHeaders,
+    clientIp,
+    shouldRebuildRequest:
+      needsSynthesizedTrustedHeader || hadClientTrustedIpHeader,
+  }
+}
+
+async function prepareAuthRequest(request: NextRequest): Promise<{
+  forwardedRequest: NextRequest
+  sanitizedHeaders: Headers
+  clientIp: string
+}> {
+  const { sanitizedHeaders, clientIp, shouldRebuildRequest } =
+    sanitizeAuthHeaders(request)
+
+  if (!shouldRebuildRequest) {
+    return { forwardedRequest: request, sanitizedHeaders, clientIp }
+  }
+
+  // Pass a URL string (not the NextRequest instance) to avoid Node 24 / undici
+  // private `#state` brand-check failures inside `super(input, init)`.
+  const method = request.method.toUpperCase()
+  const hasBody = method !== "GET" && method !== "HEAD"
+  const body = hasBody ? await request.arrayBuffer() : undefined
+  if (hasBody && body && body.byteLength > 0) {
+    sanitizedHeaders.delete("transfer-encoding")
+    sanitizedHeaders.set("content-length", String(body.byteLength))
+  }
+
+  const forwardedRequest = new NextRequest(request.url, {
+    method: request.method,
+    headers: sanitizedHeaders,
+    ...(hasBody && body && body.byteLength > 0 ? { body } : {}),
+  })
 
   return { forwardedRequest, sanitizedHeaders, clientIp }
 }
@@ -51,17 +82,16 @@ export async function GET(request: NextRequest): Promise<Response> {
       { status: 403 }
     )
   }
-  const { forwardedRequest } = prepareAuthRequest(request)
+  const { forwardedRequest } = await prepareAuthRequest(request)
   return handler.GET(forwardedRequest)
 }
 
 export async function POST(request: NextRequest): Promise<Response> {
   const pathname = request.nextUrl.pathname
-  const { forwardedRequest, sanitizedHeaders, clientIp } =
-    prepareAuthRequest(request)
 
   // Defense-in-depth route-level block on public sign-up (`T-004`)
   if (isPublicSignUpRoute(pathname)) {
+    const { clientIp } = sanitizeAuthHeaders(request)
     await recordAuditLog({
       action: "auth.public_signup_blocked",
       entityType: "auth_endpoint",
@@ -77,6 +107,9 @@ export async function POST(request: NextRequest): Promise<Response> {
       { status: 403 }
     )
   }
+
+  const { forwardedRequest, sanitizedHeaders, clientIp } =
+    await prepareAuthRequest(request)
 
   const normalizedPath = pathname.replace(/\/+$/, "").toLowerCase()
   const isChangePasswordRoute = normalizedPath === "/api/auth/change-password"

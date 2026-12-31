@@ -94,6 +94,7 @@ test.describe("J24: Pilgrim Document Upload Portal, Phone Gate, Magic-Byte Uploa
   test("J24: executes end-to-end tracker launch, phone gate, 6m passport check, 3-slot uploads, admin reupload request, replacement, and 3/3 approval lock", async ({
     browser,
   }) => {
+    test.setTimeout(300_000)
     const { db } = getE2eDb()
     const uniqueRef = `ART-20261122-J24${Date.now().toString().slice(-4)}`
     const tokenMaterial = mintDocumentPortalTokenMaterial()

@@ -495,7 +495,8 @@ describe("Slice 79 (Spec 0059): Travel-Grade Calendars & Date Pickers", () => {
       "components/public/quick-hotel-quote-drawer.tsx"
     )
     expect(quickDrawerSource).not.toContain('type="date"')
-    expect(quickDrawerSource).toContain("<ThemedDatePicker")
+    expect(quickDrawerSource).toContain("mod.ThemedDatePicker")
+    expect(quickDrawerSource).toContain("<LazyThemedDatePicker")
     expect(quickDrawerSource).toContain("formatDisplayDate(")
 
     const portalSource = readWebFile(

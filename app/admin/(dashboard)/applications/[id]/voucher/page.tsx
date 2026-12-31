@@ -37,7 +37,11 @@ import { getCompanyInfo } from "@/lib/company-info"
 import { formatCitySequence } from "@/lib/domain/date-chaining"
 import { sanitizeInquirySnapshotForRole } from "@/lib/domain/inquiry-snapshot"
 import { summarizeLedgerEntries } from "@/lib/domain/payment-ledger"
-import { resolveGroupBookingItineraryWithSync } from "@/lib/domain/voucher-itinerary"
+import {
+  resolveGroupBookingItineraryWithSync,
+  type GroupItineraryDepartureInput,
+  type GroupItineraryPackageInput,
+} from "@/lib/domain/voucher-itinerary"
 import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
 
 export const metadata = {
@@ -173,16 +177,17 @@ export default async function ApplicationVoucherPage({
         },
         departureCity: true,
         preferredAirline: true,
-        groupPackage: {
+        packageOption: {
           with: {
-            makkahHotel: true,
-            madinahHotel: true,
-            airline: true,
+            stayLegs: {
+              orderBy: [asc(schema.umrahPackageStayLegs.legOrder)],
+            },
           },
         },
-        groupDeparture: {
+        flightGroup: {
           with: {
             departureCity: true,
+            airline: true,
           },
         },
         groupTicket: true,
@@ -325,15 +330,89 @@ export default async function ApplicationVoucherPage({
     return maskPublicVendorCode(trimmed)
   }
 
+  const projectedGroupPackage: GroupItineraryPackageInput | null =
+    app.packageOption
+      ? (() => {
+          const legs = app.packageOption.stayLegs ?? []
+          const makkahLeg = legs.find((l) => l.city === "makkah") ?? null
+          const madinahLeg = legs.find((l) => l.city === "madinah") ?? null
+          return {
+            id: app.packageOption.id,
+            title: app.packageOption.title,
+            packageMode: app.flightGroup?.packageMode ?? null,
+            makkahNights: app.packageOption.totalMakkahNights,
+            madinahNights: app.packageOption.totalMadinahNights,
+            stayLegs: legs.map((leg) => ({
+              legOrder: leg.legOrder,
+              city: leg.city,
+              hotelNameSnapshot: leg.hotelNameSnapshot,
+              starsSnapshot: leg.starsSnapshot,
+              distanceMetersSnapshot: leg.distanceMetersSnapshot,
+              isShuttle: leg.isShuttle,
+              propertyGuarantee: leg.propertyGuarantee,
+              nights: leg.nights,
+              checkInDate: leg.checkInDate,
+              checkOutDate: leg.checkOutDate,
+            })),
+            makkahHotelNameSnapshot: makkahLeg?.hotelNameSnapshot ?? null,
+            madinahHotelNameSnapshot: madinahLeg?.hotelNameSnapshot ?? null,
+            makkahStars: makkahLeg?.starsSnapshot ?? null,
+            madinahStars: madinahLeg?.starsSnapshot ?? null,
+            makkahDistanceMeters: makkahLeg?.distanceMetersSnapshot ?? null,
+            madinahDistanceMeters: madinahLeg?.distanceMetersSnapshot ?? null,
+            makkahIsShuttle: makkahLeg?.isShuttle ?? null,
+            madinahIsShuttle: madinahLeg?.isShuttle ?? null,
+            airline: app.flightGroup?.airline
+              ? {
+                  name: app.flightGroup.airline.name,
+                  iataCode: app.flightGroup.airline.iataCode,
+                }
+              : app.flightGroup?.airlineNameSnapshot
+                ? { name: app.flightGroup.airlineNameSnapshot }
+                : null,
+          }
+        })()
+      : null
+
+  const projectedGroupDeparture: GroupItineraryDepartureInput | null =
+    app.flightGroup
+      ? {
+          batchCode: app.flightGroup.batchCode,
+          departureDate: app.flightGroup.departureDate,
+          returnDate: app.flightGroup.returnDate,
+          arrivalAirportCode: app.flightGroup.arrivalAirportCode,
+          outboundFlightNumber: app.flightGroup.outboundFlightNo,
+          returnFlightNumber: app.flightGroup.returnFlightNo,
+          flightScheduleSummary:
+            [app.flightGroup.outboundFlightNo, app.flightGroup.returnFlightNo]
+              .filter(Boolean)
+              .join(" / ") || null,
+          routingNote: app.flightGroup.viaAirportCode
+            ? `Via ${app.flightGroup.viaAirportCode}`
+            : null,
+          baggageAllowance: app.flightGroup.baggageLabel,
+          isDirect: app.flightGroup.isDirect,
+          stopsCount: app.flightGroup.stopsCount,
+          viaAirportCode: app.flightGroup.viaAirportCode,
+          segmentsJson: app.flightGroup.segmentsJson,
+          departureCity: app.flightGroup.departureCity
+            ? {
+                cityName: app.flightGroup.departureCity.cityName,
+                airportCode: app.flightGroup.departureCity.airportCode,
+              }
+            : null,
+        }
+      : null
+
   const resolvedItinerary = await resolveGroupBookingItineraryWithSync({
     inquirySnapshotJson: sanitizeInquirySnapshotForRole(
       app.inquirySnapshotJson,
       "public"
     ),
-    groupPackage: app.groupPackage,
+    groupPackage: projectedGroupPackage,
     selectedHotelOptionCode: app.selectedHotelOptionCode,
     selectedRoomType: app.selectedRoomType,
-    groupDeparture: app.groupDeparture,
+    groupDeparture: projectedGroupDeparture,
     groupTicket: app.groupTicket,
     customerPriceNotes: app.customerPriceNotes,
     departureCity: app.departureCity,
@@ -346,7 +425,7 @@ export default async function ApplicationVoucherPage({
   const displayBatchCode = formatVoucherCode(
     isSnapshot
       ? resolvedFlight?.batchCode
-      : (resolvedFlight?.batchCode ?? app.groupDeparture?.batchCode)
+      : (resolvedFlight?.batchCode ?? projectedGroupDeparture?.batchCode)
   )
   const displayTicketCode = formatVoucherCode(
     isSnapshot
@@ -357,7 +436,7 @@ export default async function ApplicationVoucherPage({
     app.source !== "group_ticket" &&
     (resolvedItinerary.packageMode === "land_only" ||
       !app.includeFlights ||
-      app.groupPackage?.packageMode === "land_only")
+      projectedGroupPackage?.packageMode === "land_only")
   const isTicketBooking =
     app.source === "group_ticket" ||
     resolvedFlight?.kind === "group_ticket" ||
@@ -405,8 +484,12 @@ export default async function ApplicationVoucherPage({
           ? `${resolvedFlight.departureDate}${
               resolvedFlight.returnDate ? ` → ${resolvedFlight.returnDate}` : ""
             }`
-          : app.groupDeparture
-            ? `${app.groupDeparture.departureDate} → ${app.groupDeparture.returnDate}`
+          : projectedGroupDeparture?.departureDate
+            ? `${projectedGroupDeparture.departureDate}${
+                projectedGroupDeparture.returnDate
+                  ? ` → ${projectedGroupDeparture.returnDate}`
+                  : ""
+              }`
             : app.groupTicket
               ? `${app.groupTicket.outboundDate}${
                   app.groupTicket.returnDate
@@ -481,20 +564,21 @@ export default async function ApplicationVoucherPage({
     resolvedFlight?.segments ??
     parseFlightSegmentsJsonb(app.groupTicket?.segmentsJson ?? null)
   const packageConnectingBadge = formatVoucherConnectingBadge({
-    isDirect: resolvedFlight?.isDirect ?? app.groupDeparture?.isDirect ?? null,
+    isDirect:
+      resolvedFlight?.isDirect ?? projectedGroupDeparture?.isDirect ?? null,
     stopsCount:
-      resolvedFlight?.stopsCount ?? app.groupDeparture?.stopsCount ?? null,
+      resolvedFlight?.stopsCount ?? projectedGroupDeparture?.stopsCount ?? null,
     viaAirportCode:
       resolvedFlight?.viaAirportCode ??
-      app.groupDeparture?.viaAirportCode ??
+      projectedGroupDeparture?.viaAirportCode ??
       null,
   })
   const packageSegments: FlightSegmentsJson | null =
     resolvedFlight?.segments ??
-    parseFlightSegmentsJsonb(app.groupDeparture?.segmentsJson ?? null)
+    parseFlightSegmentsJsonb(projectedGroupDeparture?.segmentsJson ?? null)
   const effectiveEntryAirport =
     resolvedFlight?.arrivalAirportCode ??
-    app.groupDeparture?.arrivalAirportCode ??
+    projectedGroupDeparture?.arrivalAirportCode ??
     app.entryAirport ??
     (isMadinahFirstSequence ? "MED" : "JED")
   const effectiveExitAirport =
@@ -601,9 +685,9 @@ export default async function ApplicationVoucherPage({
               </p>
               <p className="text-xs text-muted-foreground">
                 {app.totalKsaDays ? `${app.totalKsaDays} Days` : "Confirmed"} •{" "}
-                {app.groupPackage?.title
+                {projectedGroupPackage?.title
                   ? [
-                      `${app.groupPackage.title}${
+                      `${projectedGroupPackage.title}${
                         displayBatchCode ? ` (${displayBatchCode})` : ""
                       }`,
                       resolvedItinerary.selectedRoomTierLabel,
@@ -909,7 +993,7 @@ export default async function ApplicationVoucherPage({
                     <span className="block text-muted-foreground">Airline</span>
                     <span className="font-semibold">
                       {app.preferredAirline?.name ||
-                        app.groupPackage?.airline?.name ||
+                        projectedGroupPackage?.airline?.name ||
                         "Confirmed Carrier"}
                     </span>
                   </div>

@@ -121,7 +121,7 @@ describe("T-040: Isolated PostgreSQL Migrations, Idempotent Seed, Constraints & 
   }, 60_000)
 
   it(
-    "applies all Drizzle SQL migrations cleanly onto a blank database and creates all 37 schema tables + unique indexes",
+    "applies all 22 Drizzle SQL migrations cleanly onto a blank database and creates exactly 48 schema tables (31 surviving V1 + 17 V2) with zero legacy V1 drops remaining",
     async () => {
       await runMigrations({ connectionString: migTestUrl, argv: [] })
 
@@ -136,9 +136,23 @@ describe("T-040: Isolated PostgreSQL Migrations, Idempotent Seed, Constraints & 
           ORDER BY table_name ASC`
       )
       const tableNames = tablesRes.rows.map((r) => r.table_name)
-      expect(tableNames.length).toBe(37)
+      expect(tableNames).toHaveLength(48)
 
-      for (const expectedTable of [
+      // Spec 0077 + Spec 0087 (Migration 0021): dropped social & legacy V1 tables MUST be absent
+      for (const droppedTable of [
+        "scheduled_post_targets",
+        "scheduled_posts",
+        "social_integrations",
+        "group_packages",
+        "group_departures",
+        "vendor_catalog_rates",
+        "visa_rates",
+        "transport_rates",
+      ]) {
+        expect(tableNames).not.toContain(droppedTable)
+      }
+
+      const expectedAll48Tables = [
         "account",
         "agency_settings",
         "airlines",
@@ -149,52 +163,126 @@ describe("T-040: Isolated PostgreSQL Migrations, Idempotent Seed, Constraints & 
         "application_travellers",
         "applications",
         "audit_logs",
+        "booking_fulfillment_lines",
         "contact_messages",
+        "customer_quote_options",
+        "customer_quotes",
+        "customers",
         "departure_cities",
         "faqs",
-        "group_departures",
-        "group_packages",
+        "flight_schedule_alerts",
+        "generated_documents",
         "group_tickets",
         "hajj_packages",
         "hero_slides",
         "hotel_aliases",
+        "hotel_rate_cards",
         "hotels",
+        "live_gds_quotes",
         "rate_limit",
         "rate_limit_buckets",
-        "scheduled_post_targets",
-        "scheduled_posts",
         "session",
-        "social_integrations",
+        "supplier_payment_allocations",
+        "supplier_payments",
         "suppliers",
         "testimonials",
-        "transport_rates",
+        "transport_rate_cards",
         "transport_sectors",
+        "umrah_flight_groups",
+        "umrah_package_options",
+        "umrah_package_stay_legs",
         "user",
+        "vehicle_aliases",
         "vehicles",
-        "vendor_catalog_rates",
+        "vendor_rate_limit_state",
         "vendor_sync_items",
+        "vendor_sync_runs",
+        "vendor_sync_settings",
         "verification",
-        "visa_rates",
+        "visa_rate_cards",
         "ziyarat_places",
+      ] as const
+      expect(tableNames).toEqual([...expectedAll48Tables])
+
+      // Verify Migration 0021 dropped the 11 flat legacy tariff columns from `hotels`
+      const hotelColsRes = await migClient.query<{ column_name: string }>(
+        `SELECT column_name
+           FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'hotels'`
+      )
+      const hotelCols = hotelColsRes.rows.map((r) => r.column_name)
+      for (const droppedHotelCol of [
+        "breakfast_price_sar_per_pax",
+        "lunch_price_sar_per_pax",
+        "dinner_price_sar_per_pax",
+        "full_board_price_sar_per_pax",
+        "sharing_price_sar",
+        "room_price_sar",
+        "quad_price_sar",
+        "triple_price_sar",
+        "double_price_sar",
+        "valid_from",
+        "valid_until",
       ]) {
-        expect(tableNames).toContain(expectedTable)
+        expect(hotelCols).not.toContain(droppedHotelCol)
       }
 
+      // Verify Migration 0021 dropped the 4 legacy V1 FKs and kept the 4 V2 FKs
+      const fkColsRes = await migClient.query<{
+        table_name: string
+        column_name: string
+      }>(
+        `SELECT table_name, column_name
+           FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name IN ('applications', 'vendor_sync_items')
+            AND column_name = ANY($1::text[])`,
+        [
+          [
+            "group_package_id",
+            "group_departure_id",
+            "flight_group_id",
+            "package_option_id",
+            "published_package_id",
+            "published_departure_id",
+            "published_flight_group_id",
+            "published_option_id",
+          ],
+        ]
+      )
+      const foundFkCols = fkColsRes.rows.map(
+        (r) => `${r.table_name}.${r.column_name}`
+      )
+      expect(foundFkCols).not.toContain("applications.group_package_id")
+      expect(foundFkCols).not.toContain("applications.group_departure_id")
+      expect(foundFkCols).not.toContain("vendor_sync_items.published_package_id")
+      expect(foundFkCols).not.toContain("vendor_sync_items.published_departure_id")
+      expect(foundFkCols).toContain("applications.flight_group_id")
+      expect(foundFkCols).toContain("applications.package_option_id")
+      expect(foundFkCols).toContain("vendor_sync_items.published_flight_group_id")
+      expect(foundFkCols).toContain("vendor_sync_items.published_option_id")
+
       const expectedUniqueIndexes = [
-        "idx_scheduled_post_targets_idempotency",
-        "idx_social_integrations_provider_acc",
-        "idx_transport_rate_sector_vehicle",
+        "uq_app_payments_non_voided_bank_ref",
         "uq_app_traveller_cat_ord",
         "uq_app_traveller_slot",
         "uq_app_travellers_passport_per_booking",
-        "uq_group_packages_supplier_ref",
         "uq_group_tickets_supplier_ref",
-        "uq_hotel_aliases_city_normalized",
+        "uq_hotel_aliases_global_city_normalized",
+        "uq_hotel_aliases_supplier_city_normalized",
+        "uq_hotel_aliases_supplier_vendor_ref",
         "uq_hotels_city_canonical_key",
+        "uq_hrc_supplier_natural_key",
+        "uq_supplier_payments_non_voided_bank_ref",
         "uq_suppliers_vendor_adapter_non_manual",
         "uq_traveller_doc_type",
-        "uq_vendor_catalog_rates_supplier_kind_ref",
+        "uq_trc_supplier_ref_vehicle",
+        "uq_umrah_fg_supplier_ref",
+        "uq_umrah_opt_supplier_ref",
+        "uq_umrah_stay_leg_order",
         "uq_vendor_sync_supplier_ref",
+        "uq_vrc_supplier_ref_band",
       ] as const
       const indexRes = await migClient.query<{ indexname: string }>(
         `SELECT indexname
@@ -207,12 +295,31 @@ describe("T-040: Isolated PostgreSQL Migrations, Idempotent Seed, Constraints & 
       for (const expectedIndex of expectedUniqueIndexes) {
         expect(foundIndexes).toContain(expectedIndex)
       }
+
+      // Spec 0077 (AC-1) + Spec 0087 (Migration 0021): confirm all 7 social enums + 2 obsolete V1 enums are dropped cleanly
+      const droppedEnumsRes = await migClient.query<{ typname: string }>(
+        `SELECT typname FROM pg_type WHERE typname = ANY($1::text[])`,
+        [
+          [
+            "social_provider",
+            "social_integration_status",
+            "social_post_format",
+            "scheduled_post_type",
+            "scheduled_post_campaign_stage",
+            "scheduled_post_status",
+            "scheduled_post_target_status",
+            "package_tier",
+            "vendor_catalog_rate_kind",
+          ],
+        ]
+      )
+      expect(droppedEnumsRes.rows.map((r) => r.typname)).toEqual([])
     },
     60_000
   )
 
   it(
-    "executes db/seed.ts twice back-to-back idempotently and preserves OD-09a long_term visa (90d / PKR 68,000) + OD-10 Lahore HQ address",
+    "executes db/seed.ts twice back-to-back idempotently and preserves visa_rate_cards (30d PKR 42,500 / 90d PKR 68,000) + OD-10 Lahore HQ address",
     async () => {
       expect(migClient).not.toBeNull()
       const client = migClient!
@@ -234,20 +341,27 @@ describe("T-040: Isolated PostgreSQL Migrations, Idempotent Seed, Constraints & 
       expect(countsAfterSecond).toEqual(countsAfterFirst)
       expect(countsAfterSecond.user).toBeGreaterThanOrEqual(2)
       expect(countsAfterSecond.hotels).toBeGreaterThan(0)
-      expect(countsAfterSecond.group_packages).toBeGreaterThan(0)
+      expect(countsAfterSecond.umrah_flight_groups).toBeGreaterThan(0)
+      expect(countsAfterSecond.umrah_package_options).toBeGreaterThan(0)
 
       const visaRes = await client.query<{
-        tier: string
-        max_days: number
-        price_pkr: number
+        duration_band: string
+        retail_standalone_pkr: string
       }>(
-        `SELECT tier, max_days, price_pkr
-           FROM visa_rates
-          WHERE tier = 'long_term'`
+        `SELECT duration_band, retail_standalone_pkr::text
+           FROM visa_rate_cards
+          WHERE vendor_rate_ref IN ('direct:visa:short_term_30d', 'direct:visa:long_term_90d')
+          ORDER BY duration_band ASC`
       )
-      expect(visaRes.rowCount).toBe(1)
-      expect(visaRes.rows[0]?.max_days).toBe(90)
-      expect(visaRes.rows[0]?.price_pkr).toBe(68000)
+      expect(visaRes.rowCount).toBe(2)
+      const shortTermRow = visaRes.rows.find(
+        (r) => r.duration_band === "short_term_30d"
+      )
+      const longTermRow = visaRes.rows.find(
+        (r) => r.duration_band === "long_term_90d"
+      )
+      expect(Number(shortTermRow?.retail_standalone_pkr)).toBe(42500)
+      expect(Number(longTermRow?.retail_standalone_pkr)).toBe(68000)
 
       const agencyRes = await client.query<{ office_address: string }>(
         `SELECT office_address FROM agency_settings WHERE id = 'default'`
@@ -259,21 +373,27 @@ describe("T-040: Isolated PostgreSQL Migrations, Idempotent Seed, Constraints & 
     420_000
   )
 
-  it("enforces SQL CHECK constraints on negative money, group_departures oversold seats, 0004 pilgrim document portal constraints, and blocks UPDATE/DELETE on audit_logs", async () => {
+  it("enforces SQL CHECK constraints on negative money, umrah_flight_groups oversold seats, 0004 pilgrim document portal constraints, and blocks UPDATE/DELETE on audit_logs", async () => {
     expect(migClient).not.toBeNull()
     const client = migClient!
 
-    // 1. Negative money CHECK constraint on visa_rates
-    await expect(
-      client.query(`UPDATE visa_rates SET price_pkr = -100 WHERE tier = 'short_term'`)
-    ).rejects.toThrow(/chk_visa_rates_positive|violates check constraint/i)
-
-    // 2. Seat capacity CHECK constraint (booked_seats <= total_seats) on group_departures
+    // 1. Negative money CHECK constraint on visa_rate_cards
     await expect(
       client.query(
-        `UPDATE group_departures SET booked_seats = total_seats + 1`
+        `UPDATE visa_rate_cards
+            SET retail_standalone_pkr = -100
+          WHERE vendor_rate_ref = 'direct:visa:short_term_30d'`
       )
-    ).rejects.toThrow(/booked_seats|violates check constraint/i)
+    ).rejects.toThrow(/chk_vrc_payables_and_typo_cap|violates check constraint/i)
+
+    // 2. Seat capacity CHECK constraint (booked_seats <= total_seats) on umrah_flight_groups
+    await expect(
+      client.query(
+        `UPDATE umrah_flight_groups SET booked_seats = total_seats + 1`
+      )
+    ).rejects.toThrow(
+      /chk_umrah_fg_seats_and_stops|booked_seats|violates check constraint/i
+    )
 
     // 2b. Verify all five 0004_pilgrim_document_portal CHECK constraints exist in pg_constraint
     const expectedPortalChecks = [

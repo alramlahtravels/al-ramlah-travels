@@ -55,6 +55,7 @@ export interface QuickHotelQuoteDrawerProps {
   triggerVariant?: "default" | "outline" | "secondary" | "ghost"
   triggerSize?: "default" | "sm" | "lg"
   triggerClassName?: string
+  defaultOpen?: boolean
 }
 
 interface SubmittedQuoteSummary {
@@ -87,12 +88,13 @@ export function QuickHotelQuoteDrawer({
   triggerVariant = "default",
   triggerSize = "default",
   triggerClassName,
+  defaultOpen = false,
 }: QuickHotelQuoteDrawerProps): React.ReactElement {
   const uid = useId()
   const cityLabel = city === "makkah" ? "Makkah" : "Madinah"
   const cleanDistance = distanceLabel?.trim() || null
 
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
   const minCheckInDate = useMemo(() => getTodayPktIso(), [])
 
   const [name, setName] = useState("")

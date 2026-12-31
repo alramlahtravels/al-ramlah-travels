@@ -257,11 +257,6 @@ export function buildNextConfig(
           permanent: true,
         },
         {
-          source: "/admin/social",
-          destination: "/admin/campaigns?tab=social",
-          permanent: true,
-        },
-        {
           source: "/admin/hotels",
           destination: "/admin/catalog?tab=hotels",
           permanent: true,
@@ -273,17 +268,17 @@ export function buildNextConfig(
         },
         {
           source: "/admin/groups",
-          destination: "/admin/studio?tab=packages",
+          destination: "/admin/inventory",
           permanent: true,
         },
         {
           source: "/admin/visa",
-          destination: "/admin/catalog?tab=visa",
+          destination: "/admin/inventory?tab=rates",
           permanent: true,
         },
         {
           source: "/admin/transport",
-          destination: "/admin/catalog?tab=transport",
+          destination: "/admin/inventory?tab=rates",
           permanent: true,
         },
         {
@@ -308,22 +303,12 @@ export function buildNextConfig(
         },
         {
           source: "/admin/post-lookup",
-          destination: "/admin/studio",
+          destination: "/admin/inventory/studio",
           permanent: true,
         },
         {
           source: "/admin/supplier-flyers",
-          destination: "/admin/studio",
-          permanent: true,
-        },
-        {
-          source: "/admin/distribution",
-          destination: "/admin/campaigns",
-          permanent: true,
-        },
-        {
-          source: "/admin/outreach",
-          destination: "/admin/campaigns",
+          destination: "/admin/inventory/studio",
           permanent: true,
         },
       ]

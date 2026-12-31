@@ -104,8 +104,9 @@ async function runInRequestContext<T>(
 
 describe("T-078: Concurrency Seat Locking (Zero Oversells) & FK Soft-Archive Guard (23503)", () => {
   const createdApplicationIds: string[] = []
-  const createdDepartureIds: string[] = []
-  const createdPackageIds: string[] = []
+  const createdOptionIds: string[] = []
+  const createdFlightGroupIds: string[] = []
+  const createdSupplierIds: string[] = []
   const createdHotelIds: string[] = []
   const createdCityIds: string[] = []
   const createdUserIds: string[] = []
@@ -145,15 +146,20 @@ describe("T-078: Concurrency Seat Locking (Zero Oversells) & FK Soft-Archive Gua
         .delete(schema.applications)
         .where(inArray(schema.applications.id, createdApplicationIds))
     }
-    if (createdDepartureIds.length > 0) {
+    if (createdOptionIds.length > 0) {
       await db
-        .delete(schema.groupDepartures)
-        .where(inArray(schema.groupDepartures.id, createdDepartureIds))
+        .delete(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, createdOptionIds))
     }
-    if (createdPackageIds.length > 0) {
+    if (createdFlightGroupIds.length > 0) {
       await db
-        .delete(schema.groupPackages)
-        .where(inArray(schema.groupPackages.id, createdPackageIds))
+        .delete(schema.umrahFlightGroups)
+        .where(inArray(schema.umrahFlightGroups.id, createdFlightGroupIds))
+    }
+    if (createdSupplierIds.length > 0) {
+      await db
+        .delete(schema.suppliers)
+        .where(inArray(schema.suppliers.id, createdSupplierIds))
     }
     if (createdHotelIds.length > 0) {
       await db
@@ -203,24 +209,24 @@ describe("T-078: Concurrency Seat Locking (Zero Oversells) & FK Soft-Archive Gua
       createdCityIds.push(departureCityId)
     }
 
-    const [pkg] = await db
-      .insert(schema.groupPackages)
-      .values({
-        title: `QA Race Package ${suffix}`,
-        slug: `qa-race-pkg-${suffix.toLowerCase()}`,
-        tier: "silver",
-        durationDays: 14,
-        makkahNights: 7,
-        madinahNights: 7,
-        quadPricePkr: 310000,
-        triplePricePkr: 335000,
-        doublePricePkr: 375000,
-        sharingPricePkr: 295000,
-        infantPricePkr: 65000,
-        isActive: true,
-      })
-      .returning()
-    createdPackageIds.push(pkg!.id)
+    let [supplier] = await db
+      .select()
+      .from(schema.suppliers)
+      .where(eq(schema.suppliers.vendorAdapter, "manual"))
+      .limit(1)
+    if (!supplier) {
+      ;[supplier] = await db
+        .insert(schema.suppliers)
+        .values({
+          name: `QA Race Supplier ${suffix}`,
+          slug: `qa-race-sup-${suffix.toLowerCase()}`,
+          codePrefix: "QAR",
+          vendorAdapter: "manual",
+          isActive: true,
+        })
+        .returning()
+      createdSupplierIds.push(supplier!.id)
+    }
 
     const futureDep = new Date(Date.now() + 45 * 86_400_000)
       .toISOString()
@@ -229,20 +235,48 @@ describe("T-078: Concurrency Seat Locking (Zero Oversells) & FK Soft-Archive Gua
       .toISOString()
       .slice(0, 10)
 
-    const [departure] = await db
-      .insert(schema.groupDepartures)
+    const [flightGroup] = await db
+      .insert(schema.umrahFlightGroups)
       .values({
-        packageId: pkg!.id,
         batchCode: `QARACE-${suffix}`,
+        supplierId: supplier!.id,
+        vendorExternalRef: `qa-race-fg-${suffix.toLowerCase()}`,
+        packageMode: "with_flight",
         departureCityId,
+        arrivalAirportCode: "JED",
         departureDate: futureDep,
         returnDate: futureRet,
+        durationDays: 14,
         totalSeats: 2,
         bookedSeats: 0,
         status: "open",
       })
       .returning()
-    createdDepartureIds.push(departure!.id)
+    createdFlightGroupIds.push(flightGroup!.id)
+
+    const [pkgOption] = await db
+      .insert(schema.umrahPackageOptions)
+      .values({
+        flightGroupId: flightGroup!.id,
+        title: `QA Race Package ${suffix}`,
+        slug: `qa-race-pkg-${suffix.toLowerCase()}`,
+        optionCode: `QAR-${suffix}`,
+        tier: "3_star",
+        supplierId: supplier!.id,
+        vendorExternalRef: `qa-race-opt-${suffix.toLowerCase()}`,
+        totalMakkahNights: 7,
+        totalMadinahNights: 7,
+        quadPkr: 310000,
+        triplePkr: 335000,
+        doublePkr: 375000,
+        sharingPkr: 295000,
+        infantPkr: 65000,
+        leadPricePkr: 295000,
+        isLeadOption: true,
+        isPublished: true,
+      })
+      .returning()
+    createdOptionIds.push(pkgOption!.id)
 
     // Fire 5 parallel 1-seat group booking attempts from distinct client IPs
     const attempts = Array.from({ length: 5 }, (_, idx) => {
@@ -251,8 +285,8 @@ describe("T-078: Concurrency Seat Locking (Zero Oversells) & FK Soft-Archive Gua
       return runInRequestContext("", ip, () =>
         submitGroupBookingApplication({
           clientSubmissionId: `qa-race-${suffix.toLowerCase()}-${idx}`,
-          groupPackageId: pkg!.id,
-          groupDepartureId: departure!.id,
+          packageOptionId: pkgOption!.id,
+          flightGroupId: flightGroup!.id,
           // Sharing requires 1 hotel bed (matching 1 adult), so booking gets an immediate quoted rate and approved transition exercises FOR UPDATE seat locking
           roomOccupancyTier: "sharing",
           passengers: { adults: 1, children: 0, infants: 0 },
@@ -277,14 +311,14 @@ describe("T-078: Concurrency Seat Locking (Zero Oversells) & FK Soft-Archive Gua
     }
     expect(createdApplicationIds.length).toBe(5)
 
-    // OD-09d: Unverified web inquiries must NOT consume departure seats prematurely
+    // OD-09d: Unverified web inquiries must NOT consume flight group seats prematurely
     const [afterInquiriesDep] = await db
       .select()
-      .from(schema.groupDepartures)
-      .where(eq(schema.groupDepartures.id, departure!.id))
+      .from(schema.umrahFlightGroups)
+      .where(eq(schema.umrahFlightGroups.id, flightGroup!.id))
     expect(afterInquiriesDep?.bookedSeats).toBe(0)
 
-    // T-019 / T-078: Fire 5 concurrent admin approvals racing on FOR UPDATE departure row lock
+    // T-019 / T-078: Fire 5 concurrent admin approvals racing on FOR UPDATE flight group row lock
     const approvalResults = await Promise.all(
       createdApplicationIds.map((applicationId, idx) => {
         const ip = `203.0.113.${150 + idx}`
@@ -311,8 +345,8 @@ describe("T-078: Concurrency Seat Locking (Zero Oversells) & FK Soft-Archive Gua
 
     const [updatedDep] = await db
       .select()
-      .from(schema.groupDepartures)
-      .where(eq(schema.groupDepartures.id, departure!.id))
+      .from(schema.umrahFlightGroups)
+      .where(eq(schema.umrahFlightGroups.id, flightGroup!.id))
     expect(updatedDep?.bookedSeats).toBe(2)
     expect(updatedDep?.status).toBe("sold_out")
   })

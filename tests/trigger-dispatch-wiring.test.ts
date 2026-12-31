@@ -43,8 +43,8 @@ describe("Trigger.dev Server-Action Dispatch Wiring", () => {
     })
 
     const res = await triggerByIdAndAwaitOrInline({
-      taskId: "publish-social-post",
-      payload: { scheduledPostId: "post_prod_001" },
+      taskId: "sla-overdue-quote-monitor",
+      payload: { slaHours: 24 },
       inlineRunner: async () => {
         inlineCalled = true
         return { pdfUrl: "inline.pdf" }
@@ -77,8 +77,8 @@ describe("Trigger.dev Server-Action Dispatch Wiring", () => {
     })
 
     const res = await triggerByIdBackgroundOrInline({
-      taskId: "publish-social-post",
-      payload: { scheduledPostId: "post_123" },
+      taskId: "sla-overdue-quote-monitor",
+      payload: { slaHours: 24 },
       isFutureScheduled: true,
       inlineRunner: async () => {
         inlineCalled = true
@@ -118,8 +118,8 @@ describe("Trigger.dev Server-Action Dispatch Wiring", () => {
     delete process.env.TRIGGER_SECRET_KEY
 
     const res = await triggerByIdAndAwaitOrInline({
-      taskId: "publish-social-post",
-      payload: { scheduledPostId: "post_inline_001" },
+      taskId: "sla-overdue-quote-monitor",
+      payload: { slaHours: 24 },
       inlineRunner: async () => ({ extractedCount: 4 }),
     })
 

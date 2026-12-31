@@ -472,7 +472,8 @@ describe("Spec 0035 AC-1: Schema Sync, Migration 0009 & Supplier ON DELETE RESTR
       softDeleted: true,
     })
     expect(mockControls.queriedTables).toContain(schema.vendorSyncItems)
-    expect(mockControls.queriedTables).toContain(schema.groupPackages)
+    expect(mockControls.queriedTables).toContain(schema.umrahFlightGroups)
+    expect(mockControls.queriedTables).toContain(schema.umrahPackageOptions)
     expect(mockControls.queriedTables).toContain(schema.groupTickets)
     expect(mockControls.queriedTables).toContain(schema.applications)
     expect(
@@ -1157,8 +1158,8 @@ describe("Spec 0035 AC-4: Seat Status Formula & Traveller Repricing / Closed-Bat
             adults: 1,
             children: 0,
             infants: 0,
-            group_package_id: PACKAGE_ID,
-            group_departure_id: BATCH_ID,
+            package_option_id: PACKAGE_ID,
+            flight_group_id: BATCH_ID,
             group_ticket_id: null,
             selected_room_type: "quad",
             selected_hotel_option_code: null,
@@ -1179,16 +1180,18 @@ describe("Spec 0035 AC-4: Seat Status Formula & Traveller Repricing / Closed-Bat
         rows: [
           {
             id: BATCH_ID,
-            package_id: PACKAGE_ID,
             total_seats: 20,
             booked_seats: 5,
             status: "closed",
+            archived_at: null,
           },
         ],
       },
     ]
     mockControls.selectHandler = (table) => {
-      if (table === schema.groupPackages) return [{ isActive: true }]
+      if (table === schema.umrahPackageOptions) {
+        return [{ isPublished: true, archivedAt: null }]
+      }
       return []
     }
     const closedBatchRes = await updateApplicationTravellerCountsAction({
@@ -1325,13 +1328,21 @@ describe("Spec 0035 AC-5: Rate Hints, <=90d Visa Guard, CSV Export, Duplicate Pa
           id: hotelId,
           name: "Swissotel Makkah",
           city: "makkah" as const,
+        },
+      ],
+      hotelTariffHints: {
+        [hotelId]: {
           sharingPriceSar: 45,
+          roomPriceSar: 400,
           doublePriceSar: 400,
           triplePriceSar: 450,
           quadPriceSar: 480,
+          breakfastPriceSarPerPax: 0,
+          halfBoardPriceSarPerPax: 0,
+          fullBoardPriceSarPerPax: 0,
         },
-      ],
-      visaRates: [
+      },
+      visaRateCards: [
         {
           tier: "short_term" as const,
           pricePkr: 42_500,

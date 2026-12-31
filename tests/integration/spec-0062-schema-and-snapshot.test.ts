@@ -80,7 +80,7 @@ describe("Spec 0062 Integration (.env.audit PG 16): Migration 0014, Pricing Casc
       WHERE table_schema = 'public'
         AND (
           (table_name = 'applications' AND column_name IN ('inquiry_snapshot_json', 'children_without_bed', 'vendor_external_ref_snapshot', 'raw_option_ref_snapshot', 'upstream_source_snapshot'))
-          OR (table_name = 'group_packages' AND column_name IN ('lock_retail_prices', 'lock_curated_hotels', 'upstream_source', 'price_basis'))
+          OR (table_name = 'umrah_package_options' AND column_name IN ('lock_retail_prices', 'lock_curated_hotels', 'upstream_source', 'price_basis'))
           OR (table_name = 'agency_settings' AND column_name = 'inventory_revision')
         )
     `)
@@ -132,23 +132,63 @@ describe("Spec 0062 Integration (.env.audit PG 16): Migration 0014, Pricing Casc
         })
         .returning()
 
+      const [commFg, nonCommFg, lockedFg] = await tx
+        .insert(schema.umrahFlightGroups)
+        .values([
+          {
+            batchCode: `S62C-${runSuffix.toUpperCase()}`,
+            supplierId: sup!.id,
+            vendorExternalRef: `spec62-comm-${runSuffix}`,
+            upstreamSource: "commission",
+            packageMode: "land_only",
+            durationDays: 14,
+            totalSeats: 0,
+            bookedSeats: 0,
+            status: "open",
+          },
+          {
+            batchCode: `S62N-${runSuffix.toUpperCase()}`,
+            supplierId: sup!.id,
+            vendorExternalRef: `spec62-noncomm-${runSuffix}`,
+            upstreamSource: "non_commission",
+            packageMode: "land_only",
+            durationDays: 14,
+            totalSeats: 0,
+            bookedSeats: 0,
+            status: "open",
+          },
+          {
+            batchCode: `S62L-${runSuffix.toUpperCase()}`,
+            supplierId: sup!.id,
+            vendorExternalRef: `spec62-locked-${runSuffix}`,
+            upstreamSource: "commission",
+            packageMode: "land_only",
+            durationDays: 14,
+            totalSeats: 0,
+            bookedSeats: 0,
+            status: "open",
+          },
+        ])
+        .returning()
+
       const [commPkg] = await tx
-        .insert(schema.groupPackages)
+        .insert(schema.umrahPackageOptions)
         .values({
+          flightGroupId: commFg!.id,
           title: `Comm Pkg ${runSuffix}`,
           slug: `comm-pkg-${runSuffix}`,
-          tier: "silver",
-          packageMode: "land_only",
-          durationDays: 14,
-          makkahNights: 7,
-          madinahNights: 6,
-          quadPricePkr: 280_000,
-          triplePricePkr: 300_000,
-          doublePricePkr: 330_000,
-          sharingPricePkr: 260_000,
-          quintPricePkr: 270_000,
-          childWithoutBedPricePkr: 145_000,
-          infantPricePkr: 60_000,
+          optionCode: `S62OC-${runSuffix.toUpperCase()}`,
+          tier: "3_star",
+          totalMakkahNights: 7,
+          totalMadinahNights: 6,
+          quadPkr: 280_000,
+          triplePkr: 300_000,
+          doublePkr: 330_000,
+          sharingPkr: 260_000,
+          quintPkr: 270_000,
+          cwbPkr: 145_000,
+          infantPkr: 60_000,
+          leadPricePkr: 260_000,
           supplierId: sup!.id,
           vendorExternalRef: `spec62-comm-${runSuffix}`,
           upstreamSource: "commission",
@@ -158,30 +198,32 @@ describe("Spec 0062 Integration (.env.audit PG 16): Migration 0014, Pricing Casc
           netQuadPkr: 260_000,
           netTriplePkr: 280_000,
           netDoublePkr: 310_000,
-          netChildWithoutBedPkr: null,
+          netCwbPkr: null,
           netInfantPkr: 60_000,
           lockRetailPrices: false,
-          hasCustomMarkup: false,
+          isLeadOption: true,
+          isPublished: true,
         })
         .returning()
 
       const [nonCommPkg] = await tx
-        .insert(schema.groupPackages)
+        .insert(schema.umrahPackageOptions)
         .values({
+          flightGroupId: nonCommFg!.id,
           title: `NonComm Pkg ${runSuffix}`,
           slug: `noncomm-pkg-${runSuffix}`,
-          tier: "bronze",
-          packageMode: "land_only",
-          durationDays: 14,
-          makkahNights: 7,
-          madinahNights: 6,
-          quadPricePkr: 270_000,
-          triplePricePkr: 290_000,
-          doublePricePkr: 320_000,
-          sharingPricePkr: 250_000,
-          quintPricePkr: 260_000,
-          childWithoutBedPricePkr: 120_000,
-          infantPricePkr: 55_000,
+          optionCode: `S62ON-${runSuffix.toUpperCase()}`,
+          tier: "economy",
+          totalMakkahNights: 7,
+          totalMadinahNights: 6,
+          quadPkr: 270_000,
+          triplePkr: 290_000,
+          doublePkr: 320_000,
+          sharingPkr: 250_000,
+          quintPkr: 260_000,
+          cwbPkr: 120_000,
+          infantPkr: 55_000,
+          leadPricePkr: 250_000,
           supplierId: sup!.id,
           vendorExternalRef: `spec62-noncomm-${runSuffix}`,
           upstreamSource: "non_commission",
@@ -191,30 +233,32 @@ describe("Spec 0062 Integration (.env.audit PG 16): Migration 0014, Pricing Casc
           netQuadPkr: 250_000,
           netTriplePkr: 270_000,
           netDoublePkr: 300_000,
-          netChildWithoutBedPkr: 100_000,
+          netCwbPkr: 100_000,
           netInfantPkr: 55_000,
           lockRetailPrices: false,
-          hasCustomMarkup: false,
+          isLeadOption: true,
+          isPublished: true,
         })
         .returning()
 
       const [lockedPkg] = await tx
-        .insert(schema.groupPackages)
+        .insert(schema.umrahPackageOptions)
         .values({
+          flightGroupId: lockedFg!.id,
           title: `Locked Pkg ${runSuffix}`,
           slug: `locked-pkg-${runSuffix}`,
-          tier: "gold",
-          packageMode: "land_only",
-          durationDays: 14,
-          makkahNights: 7,
-          madinahNights: 6,
-          quadPricePkr: 350_000,
-          triplePricePkr: 370_000,
-          doublePricePkr: 400_000,
-          sharingPricePkr: 330_000,
-          quintPricePkr: 340_000,
-          childWithoutBedPricePkr: 150_000,
-          infantPricePkr: 65_000,
+          optionCode: `S62OL-${runSuffix.toUpperCase()}`,
+          tier: "4_star",
+          totalMakkahNights: 7,
+          totalMadinahNights: 6,
+          quadPkr: 350_000,
+          triplePkr: 370_000,
+          doublePkr: 400_000,
+          sharingPkr: 330_000,
+          quintPkr: 340_000,
+          cwbPkr: 150_000,
+          infantPkr: 65_000,
+          leadPricePkr: 330_000,
           supplierId: sup!.id,
           vendorExternalRef: `spec62-locked-${runSuffix}`,
           upstreamSource: "commission",
@@ -225,7 +269,8 @@ describe("Spec 0062 Integration (.env.audit PG 16): Migration 0014, Pricing Casc
           netTriplePkr: 280_000,
           netDoublePkr: 310_000,
           lockRetailPrices: true,
-          hasCustomMarkup: false,
+          isLeadOption: true,
+          isPublished: true,
         })
         .returning()
 
@@ -285,25 +330,25 @@ describe("Spec 0062 Integration (.env.audit PG 16): Migration 0014, Pricing Casc
 
       const [afterComm] = await tx
         .select()
-        .from(schema.groupPackages)
-        .where(eq(schema.groupPackages.id, commPkg!.id))
+        .from(schema.umrahPackageOptions)
+        .where(eq(schema.umrahPackageOptions.id, commPkg!.id))
       expect(afterComm?.netSharingPkr).toBe(232_000)
-      expect(afterComm?.sharingPricePkr).toBe(257_000)
-      expect(afterComm?.childWithoutBedPricePkr).toBe(145_000)
+      expect(afterComm?.sharingPkr).toBe(257_000)
+      expect(afterComm?.cwbPkr).toBe(145_000)
 
       const [afterNonComm] = await tx
         .select()
-        .from(schema.groupPackages)
-        .where(eq(schema.groupPackages.id, nonCommPkg!.id))
+        .from(schema.umrahPackageOptions)
+        .where(eq(schema.umrahPackageOptions.id, nonCommPkg!.id))
       expect(afterNonComm?.netSharingPkr).toBe(230_000)
-      expect(afterNonComm?.sharingPricePkr).toBe(255_000)
-      expect(afterNonComm?.childWithoutBedPricePkr).toBe(125_000)
+      expect(afterNonComm?.sharingPkr).toBe(255_000)
+      expect(afterNonComm?.cwbPkr).toBe(125_000)
 
       const [afterLocked] = await tx
         .select()
-        .from(schema.groupPackages)
-        .where(eq(schema.groupPackages.id, lockedPkg!.id))
-      expect(afterLocked?.sharingPricePkr).toBe(330_000)
+        .from(schema.umrahPackageOptions)
+        .where(eq(schema.umrahPackageOptions.id, lockedPkg!.id))
+      expect(afterLocked?.sharingPkr).toBe(330_000)
 
       const [afterTicket] = await tx
         .select()
@@ -388,45 +433,78 @@ describe("Spec 0062 Integration (.env.audit PG 16): Migration 0014, Pricing Casc
         const ref = `spec62-bulk-${runSuffix}-${i}`
         const flightKey = `SV-LHE-2027-04-${String(10 + i).padStart(2, "0")}-${runSuffix}`
         const isLockedRow = i === 0
-        const [pkg] = await tx
-          .insert(schema.groupPackages)
+        const [fg] = await tx
+          .insert(schema.umrahFlightGroups)
           .values({
+            batchCode: `S62B${i}-${runSuffix.toUpperCase()}`,
+            supplierId: upsky!.id,
+            vendorExternalRef: ref,
+            upstreamSource: "commission",
+            packageMode: "land_only",
+            durationDays: 14,
+            totalSeats: 0,
+            bookedSeats: 0,
+            status: "open",
+          })
+          .returning()
+
+        const [opt] = await tx
+          .insert(schema.umrahPackageOptions)
+          .values({
+            flightGroupId: fg!.id,
             title: isLockedRow
               ? `Locked VIP Title ${runSuffix}`
               : `Old Auto Title ${i} ${runSuffix}`,
             slug: `spec62-bulk-${runSuffix}-${i}`,
+            optionCode: `S62BO${i}-${runSuffix.toUpperCase()}`,
             tier: isLockedRow ? "vip_5star" : "economy",
-            packageMode: "land_only",
-            durationDays: 14,
-            makkahNights: 7,
-            madinahNights: 6,
-            makkahHotelNameSnapshot: isLockedRow
-              ? "Locked Makkah Swissotel"
-              : "Old Makkah Hotel",
-            madinahHotelNameSnapshot: isLockedRow
-              ? "Locked Madinah Oberoi"
-              : "Old Madinah Hotel",
-            quadPricePkr: 340_000 + i * 1_000,
-            triplePricePkr: 360_000 + i * 1_000,
-            doublePricePkr: 390_000 + i * 1_000,
-            sharingPricePkr: 320_000 + i * 1_000,
-            quintPricePkr: 330_000 + i * 1_000,
-            childWithoutBedPricePkr: 150_000,
-            infantPricePkr: 60_000,
+            totalMakkahNights: 7,
+            totalMadinahNights: 6,
+            quadPkr: 340_000 + i * 1_000,
+            triplePkr: 360_000 + i * 1_000,
+            doublePkr: 390_000 + i * 1_000,
+            sharingPkr: 320_000 + i * 1_000,
+            quintPkr: 330_000 + i * 1_000,
+            cwbPkr: 150_000,
+            infantPkr: 60_000,
+            leadPricePkr: 320_000 + i * 1_000,
             supplierId: upsky!.id,
             vendorExternalRef: ref,
             upstreamSource: "commission",
             priceBasis: "commission_gross",
             lockRetailPrices: isLockedRow,
             lockCuratedHotels: isLockedRow,
-            highlights: isLockedRow
+            giftedInclusions: isLockedRow
               ? ["Locked VIP Highlight"]
               : ["Old Highlight"],
-            multiHotelOptions: [],
-            isCuratedInStudio: false,
+            isLeadOption: true,
+            isPublished: true,
           })
           .returning()
-        pkgIds.push(pkg!.id)
+        pkgIds.push(opt!.id)
+
+        await tx.insert(schema.umrahPackageStayLegs).values([
+          {
+            packageOptionId: opt!.id,
+            legOrder: 1,
+            city: "makkah",
+            hotelNameSnapshot: isLockedRow
+              ? "Locked Makkah Swissotel"
+              : "Old Makkah Hotel",
+            starsSnapshot: isLockedRow ? 5 : 3,
+            nights: 7,
+          },
+          {
+            packageOptionId: opt!.id,
+            legOrder: 2,
+            city: "madinah",
+            hotelNameSnapshot: isLockedRow
+              ? "Locked Madinah Oberoi"
+              : "Old Madinah Hotel",
+            starsSnapshot: isLockedRow ? 5 : 3,
+            nights: 6,
+          },
+        ])
 
         await tx.insert(schema.vendorSyncItems).values({
           supplierId: upsky!.id,
@@ -436,7 +514,8 @@ describe("Spec 0062 Integration (.env.audit PG 16): Migration 0014, Pricing Casc
           upstreamSource: "commission",
           payloadJson: {},
           status: "published",
-          publishedPackageId: pkg!.id,
+          publishedFlightGroupId: fg!.id,
+          publishedOptionId: opt!.id,
         })
 
         payloadPackages.push({
@@ -499,24 +578,34 @@ describe("Spec 0062 Integration (.env.audit PG 16): Migration 0014, Pricing Casc
 
       const [lockedAfter] = await tx
         .select()
-        .from(schema.groupPackages)
-        .where(eq(schema.groupPackages.id, pkgIds[0]!))
+        .from(schema.umrahPackageOptions)
+        .where(eq(schema.umrahPackageOptions.id, pkgIds[0]!))
+      const lockedLegs = await tx
+        .select()
+        .from(schema.umrahPackageStayLegs)
+        .where(eq(schema.umrahPackageStayLegs.packageOptionId, pkgIds[0]!))
       expect(lockedAfter?.title).toBe(`Locked VIP Title ${runSuffix}`)
       expect(lockedAfter?.tier).toBe("vip_5star")
-      expect(lockedAfter?.highlights).toEqual(["Locked VIP Highlight"])
-      expect(lockedAfter?.makkahHotelNameSnapshot).toBe("Locked Makkah Swissotel")
-      expect(lockedAfter?.sharingPricePkr).toBe(320_000)
+      expect(lockedAfter?.giftedInclusions).toEqual(["Locked VIP Highlight"])
+      expect(
+        lockedLegs.find((l) => l.city === "makkah")?.hotelNameSnapshot
+      ).toBe("Locked Makkah Swissotel")
+      expect(lockedAfter?.sharingPkr).toBe(320_000)
       expect(lockedAfter?.netSharingPkr).toBe(210_000)
 
       const [unlockedAfter] = await tx
         .select()
-        .from(schema.groupPackages)
-        .where(eq(schema.groupPackages.id, pkgIds[1]!))
-      expect(unlockedAfter?.makkahHotelNameSnapshot).toBe(
-        "Incoming 3-Star Shuttle Makkah"
-      )
+        .from(schema.umrahPackageOptions)
+        .where(eq(schema.umrahPackageOptions.id, pkgIds[1]!))
+      const unlockedLegs = await tx
+        .select()
+        .from(schema.umrahPackageStayLegs)
+        .where(eq(schema.umrahPackageStayLegs.packageOptionId, pkgIds[1]!))
+      expect(
+        unlockedLegs.find((l) => l.city === "makkah")?.hotelNameSnapshot
+      ).toBe("Incoming 3-Star Shuttle Makkah")
       expect(unlockedAfter?.netSharingPkr).toBe(211_000)
-      expect(unlockedAfter?.sharingPricePkr).toBe(231_000)
+      expect(unlockedAfter?.sharingPkr).toBe(231_000)
     })
   })
 
@@ -535,30 +624,75 @@ describe("Spec 0062 Integration (.env.audit PG 16): Migration 0014, Pricing Casc
         })
         .returning()
 
-      const [pkg] = await tx
-        .insert(schema.groupPackages)
+      const [fg] = await tx
+        .insert(schema.umrahFlightGroups)
         .values({
-          title: `Snapshot Roundtrip ${runSuffix}`,
-          slug: `snapshot-roundtrip-${runSuffix}`,
-          tier: "gold",
+          batchCode: `S62SNAP-${runSuffix.toUpperCase()}`,
+          supplierId: sup!.id,
+          vendorExternalRef: `RHM-SNAP-${runSuffix}`,
+          upstreamSource: "direct_contract",
           packageMode: "land_only",
           durationDays: 14,
-          makkahNights: 7,
-          madinahNights: 6,
-          makkahHotelNameSnapshot: "Original Frozen Makkah",
-          madinahHotelNameSnapshot: "Original Frozen Madinah",
-          quadPricePkr: 280_000,
-          triplePricePkr: 300_000,
-          doublePricePkr: 330_000,
-          sharingPricePkr: 260_000,
-          quintPricePkr: 270_000,
-          childWithoutBedPricePkr: 130_000,
-          infantPricePkr: 60_000,
+          totalSeats: 0,
+          bookedSeats: 0,
+          status: "open",
+        })
+        .returning()
+
+      const [pkg] = await tx
+        .insert(schema.umrahPackageOptions)
+        .values({
+          flightGroupId: fg!.id,
+          title: `Snapshot Roundtrip ${runSuffix}`,
+          slug: `snapshot-roundtrip-${runSuffix}`,
+          optionCode: `raw-opt-${runSuffix}`,
+          rawOptionRef: `raw-opt-${runSuffix}`,
+          tier: "4_star",
+          totalMakkahNights: 7,
+          totalMadinahNights: 6,
+          quadPkr: 280_000,
+          triplePkr: 300_000,
+          doublePkr: 330_000,
+          sharingPkr: 260_000,
+          quintPkr: 270_000,
+          cwbPkr: 130_000,
+          infantPkr: 60_000,
+          leadPricePkr: 260_000,
           supplierId: sup!.id,
           vendorExternalRef: `RHM-SNAP-${runSuffix}`,
           upstreamSource: "direct_contract",
           priceBasis: "b2b_net",
+          isLeadOption: true,
+          isPublished: true,
         })
+        .returning()
+
+      const stayLegs = await tx
+        .insert(schema.umrahPackageStayLegs)
+        .values([
+          {
+            packageOptionId: pkg!.id,
+            legOrder: 1,
+            city: "makkah",
+            hotelNameSnapshot: "Original Frozen Makkah",
+            starsSnapshot: 5,
+            distanceMetersSnapshot: 120,
+            isShuttle: false,
+            propertyGuarantee: "exact",
+            nights: 7,
+          },
+          {
+            packageOptionId: pkg!.id,
+            legOrder: 2,
+            city: "madinah",
+            hotelNameSnapshot: "Original Frozen Madinah",
+            starsSnapshot: 5,
+            distanceMetersSnapshot: 150,
+            isShuttle: false,
+            propertyGuarantee: "exact",
+            nights: 6,
+          },
+        ])
         .returning()
 
       await tx.insert(schema.vendorSyncItems).values({
@@ -599,11 +733,14 @@ describe("Spec 0062 Integration (.env.audit PG 16): Migration 0014, Pricing Casc
           ],
         },
         status: "published",
-        publishedPackageId: pkg!.id,
+        publishedFlightGroupId: fg!.id,
+        publishedOptionId: pkg!.id,
       })
 
       const bundle = await captureGroupPackageSnapshotTx(tx, {
-        packageRow: pkg!,
+        optionRow: pkg!,
+        flightGroupRow: fg!,
+        stayLegs,
         supplierId: sup!.id,
         airlineId: null,
         departureCityId: null,
@@ -649,7 +786,8 @@ describe("Spec 0062 Integration (.env.audit PG 16): Migration 0014, Pricing Casc
           infants: 1,
           bedAndSeatCount: 4,
           totalPassportCount: 5,
-          groupPackageId: pkg!.id,
+          packageOptionId: pkg!.id,
+          flightGroupId: fg!.id,
           supplierId: sup!.id,
           inquirySnapshotJson: bundle.inquirySnapshotJson,
           vendorExternalRefSnapshot: bundle.vendorExternalRefSnapshot,
@@ -660,14 +798,13 @@ describe("Spec 0062 Integration (.env.audit PG 16): Migration 0014, Pricing Casc
         })
         .returning()
 
-      // Mutate live package hotels AFTER booking
+      // Mutate live stay legs AFTER booking
       await tx
-        .update(schema.groupPackages)
-        .set({
-          makkahHotelNameSnapshot: "Tampered Post-Booking Makkah",
-          madinahHotelNameSnapshot: "Tampered Post-Booking Madinah",
-        })
-        .where(eq(schema.groupPackages.id, pkg!.id))
+        .update(schema.umrahPackageStayLegs)
+        .set({ hotelNameSnapshot: "Tampered Post-Booking Makkah" })
+        .where(
+          eq(schema.umrahPackageStayLegs.packageOptionId, pkg!.id)
+        )
 
       const [reloaded] = await tx
         .select()

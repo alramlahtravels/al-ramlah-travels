@@ -5,8 +5,8 @@ set -euo pipefail
 # Al Ramlah Travels — Read-Only Linux Sync VM Health & Security Diagnostics
 # Spec 0073 | CONST-SYNC-01..03 | RB-14
 #
-# STRICTLY READ-ONLY: checks 8 loopback MCP health endpoints, 2 CDP endpoints
-# (upsky + tfctours ONLY), loopback socket binding, systemd --user unit states,
+# STRICTLY READ-ONLY: checks 12 Pure-HTTP loopback MCP health endpoints
+# (:8788-:8799, Zero-Chrome), loopback socket binding, systemd --user unit states,
 # chrony NTP skew (< 5s for KPT TOTP), secret file permissions, disk/memory,
 # and canonical `npm run vendor:sync -- status` / `schedule:status`.
 # NEVER triggers a sync write or modifies service state.
@@ -24,7 +24,7 @@ pass() { printf '  [PASS] %s\n' "$1"; }
 warn() { printf '  [WARN] %s\n' "$1"; WARNINGS=$((WARNINGS + 1)); }
 fail() { printf '  [FAIL] %s\n' "$1"; FAILURES=$((FAILURES + 1)); }
 
-echo "=== 1. Loopback MCP Coordinator Health Endpoints (127.0.0.1:8788-8795) ==="
+echo "=== 1. Loopback Pure-HTTP MCP Coordinator Health Endpoints (127.0.0.1:8788-8799) ==="
 # Format: vendor_dir|port|expected_health_name
 MCP_CHECKS=(
   "upsky|8788|upsky-mcp"
@@ -35,6 +35,10 @@ MCP_CHECKS=(
   "kpttravels|8793|kpttravels-mcp"
   "skypass|8794|skypass-mcp"
   "travelnetwork|8795|travelnetwork-mcp"
+  "alhaider|8796|alhaider-mcp"
+  "alsaboor|8797|alsaboor-mcp"
+  "mct|8798|mct-mcp"
+  "amaarshoaib|8799|amaarshoaib-mcp"
 )
 
 for entry in "${MCP_CHECKS[@]}"; do
@@ -71,28 +75,11 @@ for entry in "${MCP_CHECKS[@]}"; do
 done
 
 echo ""
-echo "=== 2. Loopback Chromium CDP Endpoints (UpSky :9334 & TFC Tours :9336 ONLY) ==="
-CDP_CHECKS=(
-  "upsky|9334"
-  "tfctours|9336"
-)
-
-for entry in "${CDP_CHECKS[@]}"; do
-  IFS='|' read -r vendor cdp_port <<< "${entry}"
-  cdp_url="http://127.0.0.1:${cdp_port}/json/version"
-  if curl -fsS --max-time 3 "${cdp_url}" >/dev/null 2>&1; then
-    pass "${vendor} CDP browser responding at ${cdp_url}"
-  else
-    fail "${vendor} CDP browser unreachable at ${cdp_url}"
-  fi
-done
-
-echo ""
-echo "=== 3. Loopback-Only Socket Binding Verification (zero 0.0.0.0 / [::] exposure) ==="
+echo "=== 2. Loopback-Only Socket Binding Verification (zero 0.0.0.0 / [::] exposure) ==="
 if command -v ss >/dev/null 2>&1; then
-  EXPOSED_PORTS="$(ss -ltnH | awk '$4 ~ /:(8788|8789|8790|8791|8792|8793|8794|8795|9334|9336)$/ && $4 !~ /^(127\.0\.0\.1|\[::1\]):/ { print $4 }')"
+  EXPOSED_PORTS="$(ss -ltnH | awk '$4 ~ /:(8788|8789|8790|8791|8792|8793|8794|8795|8796|8797|8798|8799)$/ && $4 !~ /^(127\.0\.0\.1|\[::1\]):/ { print $4 }')"
   if [[ -z "${EXPOSED_PORTS}" ]]; then
-    pass "All listening MCP (:8788-:8795) and CDP (:9334, :9336) sockets are bound strictly to loopback"
+    pass "All listening Pure-HTTP MCP (:8788-:8799) sockets are bound strictly to loopback"
   else
     fail "Non-loopback socket exposure detected: ${EXPOSED_PORTS}"
   fi
@@ -101,12 +88,10 @@ else
 fi
 
 echo ""
-echo "=== 4. Systemd User Service & Timer States ==="
+echo "=== 3. Systemd User Service & Timer States ==="
 if command -v systemctl >/dev/null 2>&1; then
   SYSTEMD_UNITS=(
     "alramlah-mcp-coordinators.target"
-    "alramlah-cdp-upsky.service"
-    "alramlah-cdp-tfctours.service"
     "alramlah-mcp-upsky.service"
     "alramlah-mcp-saer.service"
     "alramlah-mcp-tfctours.service"
@@ -115,6 +100,10 @@ if command -v systemctl >/dev/null 2>&1; then
     "alramlah-mcp-kpttravels.service"
     "alramlah-mcp-skypass.service"
     "alramlah-mcp-travelnetwork.service"
+    "alramlah-mcp-alhaider.service"
+    "alramlah-mcp-alsaboor.service"
+    "alramlah-mcp-mct.service"
+    "alramlah-mcp-amaarshoaib.service"
     "alramlah-vendor-sync.timer"
     "alramlah-sync-backup.timer"
   )
@@ -134,7 +123,7 @@ else
 fi
 
 echo ""
-echo "=== 5. Chrony NTP Clock Skew Check (< ${MAX_NTP_OFFSET_SECONDS}s required for KPT RFC 6238 TOTP) ==="
+echo "=== 4. Chrony NTP Clock Skew Check (< ${MAX_NTP_OFFSET_SECONDS}s required for KPT RFC 6238 TOTP) ==="
 if command -v chronyc >/dev/null 2>&1; then
   tracking_out="$(chronyc tracking 2>/dev/null || true)"
   offset_sec="$(printf '%s\n' "${tracking_out}" | awk '/System time/ { print $4 }')"
@@ -153,7 +142,7 @@ else
 fi
 
 echo ""
-echo "=== 6. Secret File Permissions, Disk & Memory Headroom ==="
+echo "=== 5. Secret File Permissions, Disk & Memory Headroom ==="
 if [[ -d "${ENV_ROOT}" ]]; then
   env_dir_mode="$(stat -c '%a' "${ENV_ROOT}" 2>/dev/null || echo 'unknown')"
   if [[ "${env_dir_mode}" == "700" ]]; then
@@ -178,7 +167,7 @@ df -h "${DATA_ROOT}" "${WEB_DIR}" 2>/dev/null || df -h /
 free -h || true
 
 echo ""
-echo "=== 7. Canonical Runner Read-Only Status (CONST-SYNC-01) ==="
+echo "=== 6. Canonical Runner Read-Only Status (CONST-SYNC-01) ==="
 if [[ -f "${WEB_DIR}/package.json" ]]; then
   (
     export ALRAMLAH_MCP_ROOT="${ALRAMLAH_CODE_ROOT:-/opt/alramlah}"

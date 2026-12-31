@@ -239,7 +239,6 @@ describe("Slice 73 (Spec 0053): Brand Trust, Haramain Photos, CTA Restraint & Te
       "lib/seo/og-card.tsx",
       "lib/security/mailer.ts",
       "lib/seo/google-review-qr.ts",
-      "lib/social/normalize-media.ts",
       "app/global-error.tsx",
       "app/(public)/voucher/[token]/page.tsx",
       "app/admin/(dashboard)/applications/[id]/voucher/page.tsx",

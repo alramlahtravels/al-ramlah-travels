@@ -133,11 +133,12 @@ function summarizeBookedHotelsForDesk(
           departureCity: {
             columns: { cityName: true, airportCode: true },
           },
-          groupPackage: {
-            columns: { title: true, packageMode: true },
+          packageOption: {
+            columns: { title: true },
           },
-          groupDeparture: {
+          flightGroup: {
             columns: {
+              packageMode: true,
               arrivalAirportCode: true,
               isDirect: true,
               stopsCount: true,
@@ -177,11 +178,12 @@ function summarizeBookedHotelsForDesk(
           departureCity: {
             columns: { cityName: true, airportCode: true },
           },
-          groupPackage: {
-            columns: { title: true, packageMode: true },
+          packageOption: {
+            columns: { title: true },
           },
-          groupDeparture: {
+          flightGroup: {
             columns: {
+              packageMode: true,
               arrivalAirportCode: true,
               isDirect: true,
               stopsCount: true,
@@ -357,7 +359,7 @@ function summarizeBookedHotelsForDesk(
           ? app.childrenWithoutBed
           : (safeSnapshot?.pricing.pax.childrenWithoutBed ?? 0)
       const effectivePackageMode =
-        app.groupPackage?.packageMode ?? safeSnapshot?.packageMode ?? undefined
+        app.flightGroup?.packageMode ?? safeSnapshot?.packageMode ?? undefined
 
       return {
         id: app.id,
@@ -387,7 +389,7 @@ function summarizeBookedHotelsForDesk(
         entryAirport:
           app.entryAirport ??
           safeSnapshot?.flight?.arrivalAirportCode ??
-          app.groupDeparture?.arrivalAirportCode ??
+          app.flightGroup?.arrivalAirportCode ??
           null,
         exitAirport: app.exitAirport ?? null,
         preferredArrivalDate:
@@ -395,7 +397,7 @@ function summarizeBookedHotelsForDesk(
         ownFlightDetails: safeSnapshot?.landOnly?.ownFlightDetails ?? null,
         isDirectFlight:
           safeSnapshot?.flight?.isDirect ??
-          app.groupDeparture?.isDirect ??
+          app.flightGroup?.isDirect ??
           app.groupTicket?.isDirect ??
           (app.flightRouteType === "direct"
             ? true
@@ -404,12 +406,12 @@ function summarizeBookedHotelsForDesk(
               : null),
         flightStopsCount:
           safeSnapshot?.flight?.stopsCount ??
-          app.groupDeparture?.stopsCount ??
+          app.flightGroup?.stopsCount ??
           app.groupTicket?.stopsCount ??
           null,
         viaAirportCode:
           safeSnapshot?.flight?.viaAirportCode ??
-          app.groupDeparture?.viaAirportCode ??
+          app.flightGroup?.viaAirportCode ??
           app.groupTicket?.viaAirportCode ??
           null,
         ticketMealIncluded:
@@ -456,9 +458,9 @@ function summarizeBookedHotelsForDesk(
               airportCode: app.departureCity.airportCode,
             }
           : null,
-        groupPackage: app.groupPackage
+        groupPackage: app.packageOption
           ? {
-              title: app.groupPackage.title,
+              title: app.packageOption.title,
               packageMode: effectivePackageMode,
             }
           : null,

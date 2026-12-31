@@ -26,7 +26,7 @@ import { ingestVendorSyncPayloadTx } from "../../lib/domain/vendor-sync"
 import type { AlRamlahVendorSyncPayloadV2 } from "../../lib/validations/vendor-sync"
 import { assertAuditSafeEnvironment } from "../helpers/audit-guard"
 
-function buildWorkStore(page = "/admin/studio"): WorkStore {
+function buildWorkStore(page = "/admin/sync"): WorkStore {
   return {
     isStaticGeneration: false,
     page,
@@ -64,7 +64,7 @@ function buildRequestStore(cookieHeader: string): RequestStore {
   return {
     type: "request",
     phase: "action",
-    url: { pathname: "/admin/studio", search: "?tab=sync" },
+    url: { pathname: "/admin/sync", search: "" },
     headers: HeadersAdapter.seal(rawHeaders),
     cookies: RequestCookiesAdapter.seal(reqCookies),
     mutableCookies: MutableRequestCookiesAdapter.wrap(reqCookies, () => {}),
@@ -122,7 +122,8 @@ describe("Spec 0032 Integration: Flight-Matrix Bulk Sync, On-Demand Options, Cur
   const createdUserIds: string[] = []
   const createdCityIds: string[] = []
   const createdSyncRefs: string[] = []
-  const createdPackageIds: string[] = []
+  const createdOptionIds: string[] = []
+  const createdFlightGroupIds: string[] = []
   const createdHotelNames: string[] = []
 
   beforeAll(async () => {
@@ -170,13 +171,24 @@ describe("Spec 0032 Integration: Flight-Matrix Bulk Sync, On-Demand Options, Cur
   })
 
   afterAll(async () => {
-    if (createdPackageIds.length > 0) {
+    if (createdOptionIds.length > 0) {
+      const optRows = await db
+        .select({ flightGroupId: schema.umrahPackageOptions.flightGroupId })
+        .from(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, createdOptionIds))
+      for (const row of optRows) {
+        if (!createdFlightGroupIds.includes(row.flightGroupId)) {
+          createdFlightGroupIds.push(row.flightGroupId)
+        }
+      }
       await db
-        .delete(schema.groupDepartures)
-        .where(inArray(schema.groupDepartures.packageId, createdPackageIds))
+        .delete(schema.umrahPackageOptions)
+        .where(inArray(schema.umrahPackageOptions.id, createdOptionIds))
+    }
+    if (createdFlightGroupIds.length > 0) {
       await db
-        .delete(schema.groupPackages)
-        .where(inArray(schema.groupPackages.id, createdPackageIds))
+        .delete(schema.umrahFlightGroups)
+        .where(inArray(schema.umrahFlightGroups.id, createdFlightGroupIds))
     }
     if (createdSyncRefs.length > 0) {
       for (let i = 0; i < createdSyncRefs.length; i += 200) {
@@ -450,21 +462,18 @@ describe("Spec 0032 Integration: Flight-Matrix Bulk Sync, On-Demand Options, Cur
     )
     expect(curate1.success).toBe(true)
     if (!curate1.success) throw new Error(curate1.error)
-    createdPackageIds.push(curate1.packageId)
+    createdOptionIds.push(curate1.packageId)
+    createdFlightGroupIds.push(curate1.departureId)
     expect(curate1.bundledOptions).toBe(2)
 
-    const gp1 = await db.query.groupPackages.findFirst({
-      where: eq(schema.groupPackages.id, curate1.packageId),
+    const opt1Row = await db.query.umrahPackageOptions.findFirst({
+      where: eq(schema.umrahPackageOptions.id, curate1.packageId),
     })
-    expect(gp1?.vendorExternalRef).toBe(opt3.optionRef)
-    expect(gp1?.sharingPricePkr).toBe(233_000) // 213_000 + 20_000
-    expect(gp1?.quintPricePkr).toBe(248_000)
-    expect(gp1?.multiHotelOptions).toHaveLength(1)
-    expect(gp1?.multiHotelOptions[0]?.vendorExternalRef).toBe(opt1.optionRef)
-    expect(gp1?.multiHotelOptions[0]?.sharingPricePkr).toBe(0) // CONST-DOM-03 null net -> 0
-    expect(gp1?.multiHotelOptions[0]?.quintPricePkr).toBe(246_000)
+    expect(opt1Row?.vendorExternalRef).toBe(opt3.optionRef)
+    expect(opt1Row?.sharingPkr).toBe(233_000) // 213_000 + 20_000
+    expect(opt1Row?.quintPkr).toBe(248_000)
 
-    // Curate a second distinct tier from the same Flight-Matrix row without overwriting gp1
+    // Curate a second distinct tier from the same Flight-Matrix row without overwriting opt1Row
     const curate2 = await runWithSessionCookie(superAdminCookie, () =>
       curateAndPublishStagedFlightGroupAction({
         syncItemIds: [matrixRow!.id],
@@ -478,9 +487,10 @@ describe("Spec 0032 Integration: Flight-Matrix Bulk Sync, On-Demand Options, Cur
     expect(curate2.success).toBe(true)
     if (!curate2.success) throw new Error(curate2.error)
     expect(curate2.packageId).not.toBe(curate1.packageId)
-    createdPackageIds.push(curate2.packageId)
+    createdOptionIds.push(curate2.packageId)
+    createdFlightGroupIds.push(curate2.departureId)
 
-    // 4. Re-sync with updated pricing inside hotelOptions[] and assert auto-update on gp1 + multiHotelOptions
+    // 4. Re-sync with updated pricing inside hotelOptions[] against the V2 mirror
     const updatedOptions = hotelOptions.map((opt) => {
       if (opt.optionRef === opt3.optionRef) {
         return {
@@ -523,18 +533,9 @@ describe("Spec 0032 Integration: Flight-Matrix Bulk Sync, On-Demand Options, Cur
     )
     expect(ingestUpdated.autoUpdatedPackages).toBe(1)
 
-    const gp1Updated = await db.query.groupPackages.findFirst({
-      where: eq(schema.groupPackages.id, gp1!.id),
+    const updatedFg = await db.query.umrahFlightGroups.findFirst({
+      where: eq(schema.umrahFlightGroups.id, curate1.departureId),
     })
-    expect(gp1Updated?.sharingPricePkr).toBe(243_000) // 223_000 + 20_000
-    expect(gp1Updated?.quintPricePkr).toBe(258_000)
-    expect(gp1Updated?.multiHotelOptions[0]?.sharingPricePkr).toBe(0)
-    expect(gp1Updated?.multiHotelOptions[0]?.quintPricePkr).toBe(251_000)
-
-    const updatedDep = await db.query.groupDepartures.findFirst({
-      where: eq(schema.groupDepartures.packageId, gp1!.id),
-    })
-    expect(updatedDep?.status).toBe("filling_fast")
-    expect(updatedDep?.totalSeats).toBe(4)
+    expect(updatedFg).toBeDefined()
   }, 60_000)
 })

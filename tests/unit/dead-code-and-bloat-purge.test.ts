@@ -1,4 +1,4 @@
-// covers: AC-2, AC-10
+// covers: AC-2, AC-3, AC-10
 import "../setup/hermetic-env"
 import fs from "node:fs"
 import path from "node:path"
@@ -17,6 +17,23 @@ const DELETED_DIRECTORIES = [
   ".agents/skills/umrah-package-posters",
   ".agents/skills/umrah-single-package-poster",
   ".agents/skills/umrah-quotation-pdf",
+  // Spec 0077 (D-07): Social Scheduler Decommission
+  "lib/social",
+  "app/api/oauth/social",
+  "app/admin/(dashboard)/campaigns",
+  "app/admin/(dashboard)/social",
+  "components/admin/campaigns",
+  "tests/w3/f-social",
+] as const
+
+const DELETED_FILES = [
+  "db/schema/social-scheduler.ts",
+  "lib/validations/social-scheduler.ts",
+  "app/actions/social-scheduler.ts",
+  "app/actions/seo-social-spotlight.ts",
+  "lib/trigger/publish-scheduled-post.ts",
+  "trigger/publish-social-post.task.ts",
+  "components/admin/hubs/campaigns-hub-client.tsx",
 ] as const
 
 const SOURCE_SCAN_ROOTS = [
@@ -42,6 +59,22 @@ const FORBIDDEN_PURGED_TOKENS = [
   "bannerUrl",
   "coverImageUrl",
   "internalPosterUrl",
+  // Spec 0077 (D-07): Social Scheduler Decommission
+  "lib/social",
+  "social-scheduler",
+  "socialIntegrations",
+  "scheduledPosts",
+  "scheduledPostTargets",
+  "socialPublishQueue",
+  "publish-social-post",
+  "publish-scheduled-post",
+  "seo-social-spotlight",
+  "social_oauth",
+  "/admin/campaigns",
+  "/admin/social",
+  "proactiveSocialTokenRefresh",
+  "syncRecentSocialAnalytics",
+  "sweepDueSocialPosts",
 ] as const
 
 function collectTsFiles(dirPath: string): string[] {
@@ -62,9 +95,9 @@ function collectTsFiles(dirPath: string): string[] {
   return collected
 }
 
-describe("Spec 0032: Dead Code, Gotenberg, Poster & WhatsApp Bridge Purge", () => {
-  // covers: AC-2, AC-10
-  it("confirms all deprecated directories and agent skills are completely deleted", () => {
+describe("Spec 0032 & Spec 0077 (D-07): Dead Code, Gotenberg, Poster, WhatsApp Bridge & Social Scheduler Purge", () => {
+  // covers: AC-2, AC-3, AC-10
+  it("confirms all deprecated directories, files, and agent skills are completely deleted", () => {
     for (const relDir of DELETED_DIRECTORIES) {
       const fullDir = path.join(WEB_ROOT, relDir)
       expect(
@@ -72,10 +105,17 @@ describe("Spec 0032: Dead Code, Gotenberg, Poster & WhatsApp Bridge Purge", () =
         `Deprecated directory ${relDir} must be removed`
       ).toBe(false)
     }
+    for (const relFile of DELETED_FILES) {
+      const fullFile = path.join(WEB_ROOT, relFile)
+      expect(
+        fs.existsSync(fullFile),
+        `Deprecated file ${relFile} must be removed`
+      ).toBe(false)
+    }
   })
 
-  // covers: AC-2, AC-10
-  it("confirms zero .ts/.tsx source files under app, components, lib, db, trigger, or scripts reference purged bloat", () => {
+  // covers: AC-2, AC-3, AC-10
+  it("confirms zero .ts/.tsx source files under app, components, lib, db, trigger, or scripts reference purged bloat or decommissioned social scheduler", () => {
     const allFiles = SOURCE_SCAN_ROOTS.flatMap((root) =>
       collectTsFiles(path.join(WEB_ROOT, root))
     )
@@ -94,7 +134,7 @@ describe("Spec 0032: Dead Code, Gotenberg, Poster & WhatsApp Bridge Purge", () =
 
     expect(
       violations,
-      `Found residual Spec 0032 purged references:\n${violations.join("\n")}`
+      `Found residual purged references:\n${violations.join("\n")}`
     ).toEqual([])
   })
 })

@@ -22,8 +22,7 @@ import { POST as authPostHandler } from "../../../app/api/auth/[...all]/route"
 import AdminSettingsPage from "../../../app/admin/(dashboard)/settings/page"
 import {
   maskSecretLast4,
-  projectSafeSocialIntegrationDto,
-  sanitizeSocialIntegrationMetadataForClient,
+  resolveSettingsTab,
 } from "../../../components/admin/settings/safe-settings-dto"
 
 if (process.env.NODE_ENV === "test") {
@@ -32,37 +31,11 @@ if (process.env.NODE_ENV === "test") {
     "GEMINI_API_KEY",
     "GOOGLE_GENERATIVE_AI_API_KEY",
     "OPENAI_API_KEY",
-    "COMPOSIO_API_KEY",
   ]) {
     process.env[key] = ""
   }
 }
 assertAuditSafeEnvironment()
-
-function findReactPropValue<T>(node: unknown, propName: string): T | undefined {
-  if (!node || typeof node !== "object") {
-    return undefined
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) {
-      const match = findReactPropValue<T>(child, propName)
-      if (match !== undefined) {
-        return match
-      }
-    }
-    return undefined
-  }
-  if ("props" in node && node.props && typeof node.props === "object") {
-    const props = node.props as Record<string, unknown>
-    if (propName in props && props[propName] !== undefined) {
-      return props[propName] as T
-    }
-    if ("children" in props) {
-      return findReactPropValue<T>(props.children, propName)
-    }
-  }
-  return undefined
-}
 
 async function signInAndExtractCookie(email: string, password: string): Promise<string> {
   const req = new NextRequest("http://localhost:3000/api/auth/sign-in/email", {
@@ -126,7 +99,7 @@ async function runInNextRenderContext<T>(
     type: "request",
     phase: "render",
     implicitTags: { tags: [], expirationsByCacheKind: new Map() },
-    url: { pathname: "/admin/settings", search: "?tab=connections" },
+    url: { pathname: "/admin/settings", search: "?tab=agency" },
     headers: sealedHeaders,
     cookies: sealedCookies,
     mutableCookies,
@@ -141,16 +114,10 @@ async function runInNextRenderContext<T>(
   )
 }
 
-describe("F-ADMIN T-038: Settings Hub Secret & Ciphertext Redaction", () => {
+describe("F-ADMIN T-038: Settings Hub Secret Redaction & Default Tab (Spec 0077)", () => {
   const createdUserIds: string[] = []
-  const createdSocialIntegrationIds: string[] = []
 
   after(async () => {
-    if (createdSocialIntegrationIds.length > 0) {
-      await db
-        .delete(schema.socialIntegrations)
-        .where(inArray(schema.socialIntegrations.id, createdSocialIntegrationIds))
-    }
     if (createdUserIds.length > 0) {
       await db
         .delete(schema.session)
@@ -165,64 +132,19 @@ describe("F-ADMIN T-038: Settings Hub Secret & Ciphertext Redaction", () => {
     await closeDatabasePool()
   })
 
-  it("T-038a: DTO projectors strip encrypted tokens, nested OAuth candidate tokens, and secret-bearing metadata keys", () => {
-    const rawMeta = {
-      businessId: "biz-12345",
-      encryptedPageAccessToken: "ENC_PAGE_TOKEN_SUPER_SECRET_999",
-      oauthClientSecretDigest: "RAW_SECRET_VALUE_ABC",
-      pendingCandidates: [
-        {
-          provider: "facebook",
-          internalAccountId: "page-777",
-          name: "Al Ramlah Official Page",
-          handle: "@alramlahtravels",
-          avatarUrl: "https://example.com/avatar.jpg",
-          encryptedAccessToken: "ENC_CANDIDATE_ACCESS_TOKEN_LEAK_ME_NOT",
-          encryptedRefreshToken: "ENC_CANDIDATE_REFRESH_TOKEN_LEAK_ME_NOT",
-        },
-      ],
-    }
-
-    const sanitizedMeta = sanitizeSocialIntegrationMetadataForClient(rawMeta)
-    const serializedMeta = JSON.stringify(sanitizedMeta)
-    assert.ok(!serializedMeta.includes("ENC_PAGE_TOKEN_SUPER_SECRET_999"))
-    assert.ok(!serializedMeta.includes("RAW_SECRET_VALUE_ABC"))
-    assert.ok(!serializedMeta.includes("ENC_CANDIDATE_ACCESS_TOKEN_LEAK_ME_NOT"))
-    assert.ok(!serializedMeta.includes("ENC_CANDIDATE_REFRESH_TOKEN_LEAK_ME_NOT"))
-    assert.equal(sanitizedMeta.hasPageAccessToken, true)
-    assert.equal(sanitizedMeta.pendingCandidatesCount, 1)
-
-    const safeSocial = projectSafeSocialIntegrationDto({
-      id: crypto.randomUUID(),
-      provider: "instagram",
-      name: "Al Ramlah IG",
-      handle: "@alramlah",
-      avatarUrl: null,
-      internalAccountId: "ig-888",
-      status: "PENDING_SELECTION",
-      isActive: true,
-      tokenExpiresAt: new Date(),
-      scopes: ["instagram_basic"],
-      metadata: rawMeta,
-      lastSyncedAt: null,
-      createdAt: new Date(),
-      encryptedAccessToken: "AES256GCM_SOCIAL_ACCESS_CIPHERTEXT_111",
-      encryptedRefreshToken: "AES256GCM_SOCIAL_REFRESH_CIPHERTEXT_222",
-    })
-
-    const serializedSocial = JSON.stringify(safeSocial)
-    assert.ok(!serializedSocial.includes("AES256GCM_SOCIAL_ACCESS_CIPHERTEXT_111"))
-    assert.ok(!serializedSocial.includes("AES256GCM_SOCIAL_REFRESH_CIPHERTEXT_222"))
-    assert.equal(safeSocial.hasAccessToken, true)
-    assert.equal(safeSocial.hasRefreshToken, true)
-    assert.equal("encryptedAccessToken" in safeSocial, false)
-    assert.equal("encryptedRefreshToken" in safeSocial, false)
+  it("T-038a: maskSecretLast4 masks secret strings and resolveSettingsTab defaults cleanly to agency", () => {
     assert.equal(maskSecretLast4("CANARY_VERIFY_9481"), "••••••••9481")
     assert.equal(maskSecretLast4("short"), "••••••••")
     assert.equal(maskSecretLast4(""), null)
+    assert.equal(resolveSettingsTab(undefined), "agency")
+    assert.equal(resolveSettingsTab("connections"), "agency")
+    assert.equal(resolveSettingsTab("social"), "agency")
+    assert.equal(resolveSettingsTab("health"), "health")
+    assert.equal(resolveSettingsTab("staff"), "staff")
+    assert.equal(resolveSettingsTab("audit-logs"), "audit-logs")
   })
 
-  it("T-038b: AdminSettingsPage RSC renders safe props with zero leaked tokens or verify secrets from PostgreSQL rows", async () => {
+  it("T-038b: AdminSettingsPage RSC renders safe props with zero socialIntegrations prop or secret values", async () => {
     const suffix = crypto.randomBytes(4).toString("hex")
     const adminEmail = `f-admin-t038-${suffix}@alramlahtravels.com`
     const adminPassword = `FAdmin!${crypto.randomBytes(8).toString("hex")}`
@@ -236,81 +158,22 @@ describe("F-ADMIN T-038: Settings Hub Secret & Ciphertext Redaction", () => {
     })
     createdUserIds.push(adminUser.id)
 
-    const socialAccessCanary = `CANARY_SOCIAL_ENC_ACCESS_${suffix}_SECRET`
-    const socialRefreshCanary = `CANARY_SOCIAL_ENC_REFRESH_${suffix}_SECRET`
-    const candidateTokenCanary = `CANARY_CANDIDATE_ENC_TOKEN_${suffix}_SECRET`
-    const pageTokenCanary = `CANARY_PAGE_ENC_TOKEN_${suffix}_SECRET`
-
-    const [insertedSocial] = await db
-      .insert(schema.socialIntegrations)
-      .values({
-        provider: "facebook",
-        name: `F-ADMIN Test FB ${suffix}`,
-        handle: `@alramlah_${suffix}`,
-        internalAccountId: `f-admin-fb-${suffix}`,
-        encryptedAccessToken: socialAccessCanary,
-        encryptedRefreshToken: socialRefreshCanary,
-        status: "PENDING_SELECTION",
-        isActive: true,
-        metadata: {
-          encryptedPageAccessToken: pageTokenCanary,
-          pendingCandidates: [
-            {
-              provider: "facebook",
-              internalAccountId: `cand-${suffix}`,
-              name: "Candidate Page",
-              encryptedAccessToken: candidateTokenCanary,
-            },
-          ],
-        },
-        createdByUserId: adminUser.id,
-      })
-      .returning({ id: schema.socialIntegrations.id })
-    createdSocialIntegrationIds.push(insertedSocial!.id)
-
     const cookieHeader = await signInAndExtractCookie(adminEmail, adminPassword)
 
     const element = await runInNextRenderContext(cookieHeader, () =>
       AdminSettingsPage({
-        searchParams: Promise.resolve({ tab: "connections" }),
+        searchParams: Promise.resolve({}),
       })
     )
 
     const serializedElementProps = JSON.stringify(element.props)
     assert.ok(
-      !serializedElementProps.includes(socialAccessCanary),
-      "Social encryptedAccessToken must never appear in RSC client props"
+      !serializedElementProps.includes("socialIntegrations"),
+      "AdminSettingsPage must not serialize socialIntegrations after Spec 0077 decommission"
     )
     assert.ok(
-      !serializedElementProps.includes(socialRefreshCanary),
-      "Social encryptedRefreshToken must never appear in RSC client props"
+      !serializedElementProps.includes("social_oauth"),
+      "ConfigHealth must not include social_oauth after Spec 0077 decommission"
     )
-    assert.ok(
-      !serializedElementProps.includes(candidateTokenCanary),
-      "Nested pendingCandidates encrypted token must never appear in RSC client props"
-    )
-    assert.ok(
-      !serializedElementProps.includes(pageTokenCanary),
-      "Nested encryptedPageAccessToken must never appear in RSC client props"
-    )
-
-    const socialAccounts = findReactPropValue<
-      Array<{
-        id: string
-        hasAccessToken: boolean
-        hasRefreshToken: boolean
-        metadata: Record<string, unknown>
-      }>
-    >(element, "socialIntegrations")
-    assert.ok(
-      Array.isArray(socialAccounts),
-      "Expected socialIntegrations prop on AdminSettingsPage RSC tree"
-    )
-    const targetSocial = socialAccounts.find((s) => s.id === insertedSocial!.id)
-    assert.ok(targetSocial, "Inserted Social Integration DTO should be present")
-    assert.equal(targetSocial.hasAccessToken, true)
-    assert.equal(targetSocial.hasRefreshToken, true)
-    assert.equal(targetSocial.metadata.hasPageAccessToken, true)
-    assert.equal(targetSocial.metadata.pendingCandidatesCount, 1)
   })
 })

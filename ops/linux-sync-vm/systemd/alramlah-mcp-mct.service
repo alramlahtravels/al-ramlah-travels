@@ -1,0 +1,33 @@
+[Unit]
+Description=Al Ramlah Travels MCT Travels MCP Coordinator (127.0.0.1:8798, Pure HTTP)
+After=network-online.target
+PartOf=alramlah-mcp-coordinators.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/alramlah/mct-mcp
+Environment=NODE_ENV=production
+Environment=MCT_MCP_PORT=8798
+Environment=MCT_MCP_HOME=/var/lib/alramlah/mcp/mct
+Environment=MCT_MCP_ENV_FILE=/etc/alramlah/env/mcp-mct.env
+EnvironmentFile=/etc/alramlah/env/mcp-mct.env
+Environment=MCT_MCP_HOST=127.0.0.1
+# Canonical non-symlinked entrypoint for pure-HTTP Upheld Laravel JSON coordinator.
+ExecStart=/usr/bin/node /opt/alramlah/mct-mcp/dist/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+UMask=0077
+MemoryHigh=96M
+MemoryMax=128M
+CPUQuota=50%
+TasksMax=64
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=alramlah-mcp-mct
+
+[Install]
+WantedBy=alramlah-mcp-coordinators.target

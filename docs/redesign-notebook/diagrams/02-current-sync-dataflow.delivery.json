@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "24363eca-a36b-4d25-9442-69fec61aa0e6",
+  "status": "current",
+  "command": "deliver",
+  "type": "dataflow",
+  "input": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\02-current-sync-dataflow.candidate.json",
+  "output": "C:\\dev\\al-ramlah-travels\\web\\docs\\redesign-notebook\\diagrams\\02-current-sync-dataflow.html",
+  "specification": {
+    "sha256": "974a60daf27d2de5f110584a6627cb92b62651fdf426a1f089f88ca6e158bb2e",
+    "bytes": 8048
+  },
+  "artifact": {
+    "sha256": "e8c69390e74390a605153e7f42dbc8c5636e0612531fbd474d47a3429e6d0ee5",
+    "bytes": 1230415
+  }
+}

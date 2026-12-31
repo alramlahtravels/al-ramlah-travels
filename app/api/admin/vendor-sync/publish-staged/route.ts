@@ -279,7 +279,8 @@ export async function POST(request: Request) {
     const hotelsMutated = summary.cleanedHotels > 0
     if (packagesMutated || ticketsMutated || hotelsMutated) {
       try {
-        revalidatePath("/admin/studio")
+        revalidatePath("/admin/inventory")
+        revalidatePath("/admin/sync")
         revalidatePath("/admin/catalog")
       } catch {
         // Safe no-op outside Next.js incremental cache runtime

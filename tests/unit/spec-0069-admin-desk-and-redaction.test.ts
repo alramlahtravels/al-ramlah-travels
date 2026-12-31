@@ -203,7 +203,16 @@ vi.mock("@/db", () => {
       return {
         where: () => makeThenableResult(rows),
         innerJoin: () => ({
+          leftJoin: () => ({
+            where: () => makeThenableResult(rows),
+            orderBy: () => makeThenableResult(rows),
+          }),
           where: () => makeThenableResult(rows),
+          orderBy: () => makeThenableResult(rows),
+        }),
+        leftJoin: () => ({
+          where: () => makeThenableResult(rows),
+          orderBy: () => makeThenableResult(rows),
         }),
         orderBy: () => makeThenableResult(rows),
         limit: () => Promise.resolve(rows),
@@ -243,6 +252,12 @@ vi.mock("@/db", () => {
           findMany: vi.fn(async () => []),
         },
         vendorSyncItems: {
+          findMany: vi.fn(async () => []),
+        },
+        bookingFulfillmentLines: {
+          findMany: vi.fn(async () => []),
+        },
+        applicationTravellers: {
           findMany: vi.fn(async () => []),
         },
       },
@@ -758,6 +773,16 @@ describe("Spec 0069 — FLOW-09 & T-061 Portal Booking Refs & Staff Redaction", 
     mockState.applicationRow = buildMockDbApplicationRow({
       supplierPnr: null,
     })
+    mockState.selectOverride = (table) => {
+      if (
+        table === schema.visaRateCards ||
+        table === schema.hotelRateCards ||
+        table === schema.transportRateCards
+      ) {
+        return []
+      }
+      return mockState.paymentRows
+    }
 
     // 1. Staff render
     mockState.role = "staff"
@@ -1692,7 +1717,20 @@ describe("Admin Overview, Desk, Applications & Settings Audit Regressions", () =
         if (table === schema.agencySettings) {
           return [{ slaOverdueHours: 24, sarToPkrRate: "76" }]
         }
-        if (table === schema.groupDepartures) {
+        if (table === schema.visaRateCards) {
+          return [
+            {
+              adultPayable: 40_000,
+              childPayable: 35_000,
+              currency: "PKR",
+              vendorRoePkrPerSar: null,
+              visaBundleType: "visa_only",
+              durationBand: "short_term_30d",
+              supplierName: "SAER",
+            },
+          ]
+        }
+        if (table === schema.umrahFlightGroups) {
           depCalls += 1
           if (depCalls === 1) {
             return [
@@ -1704,9 +1742,10 @@ describe("Admin Overview, Desk, Applications & Settings Audit Regressions", () =
                 totalSeats: 20,
                 bookedSeats: 18,
                 status: "filling_fast",
-                pkgTitle: "14-Day Gold Umrah",
-                pkgTier: "gold",
-                pkgDurationDays: 14,
+                durationDays: 14,
+                airlineNameSnapshot: "Saudia",
+                leadOptionTitle: "14-Day Gold Umrah",
+                leadOptionTier: "gold",
               },
             ]
           }
@@ -1829,7 +1868,8 @@ describe("Admin Overview, Desk, Applications & Settings Audit Regressions", () =
     const connectionsSrc = readWeb(
       "components/admin/hubs/connections-settings-client.tsx"
     )
-    expect(connectionsSrc).toContain("10-subsystem config readiness")
+    expect(connectionsSrc).toContain("9-subsystem config readiness")
+    expect(connectionsSrc).not.toContain("10-subsystem")
     expect(connectionsSrc).not.toContain("8-subsystem")
 
     const auditLogsHtml = renderToStaticMarkup(

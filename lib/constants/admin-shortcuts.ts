@@ -3,30 +3,21 @@ export interface CommandHubShortcut {
   title: string
   category: string
   href: string
-  icon: "Sparkles" | "Share2" | "Inbox" | "Boxes" | "Settings"
+  icon: "Sparkles" | "Inbox" | "Boxes" | "Settings"
   description: string
   badge?: string
 }
 
 export const ADMIN_HUB_SHORTCUTS: CommandHubShortcut[] = [
   {
-    id: "hub-studio",
-    title: "Packages, Tickets & Sync",
+    id: "hub-inventory",
+    title: "Inventory & D-10 Rates",
     category: "Operational Hubs",
-    href: "/admin/studio",
+    href: "/admin/inventory",
     icon: "Sparkles",
     description:
-      "5-tier Umrah packages, group tickets & B2B vendor sync inbox",
-    badge: "Studio",
-  },
-  {
-    id: "hub-campaigns",
-    title: "Social Campaigns",
-    category: "Operational Hubs",
-    href: "/admin/campaigns",
-    icon: "Share2",
-    description: "Core 5 social media scheduler, media uploads & live analytics",
-    badge: "Campaigns",
+      "Grouped Umrah flight groups, hotel options, group tickets & D-10 rate cards",
+    badge: "Inventory",
   },
   {
     id: "hub-desk",
@@ -54,7 +45,7 @@ export const ADMIN_HUB_SHORTCUTS: CommandHubShortcut[] = [
     category: "System",
     href: "/admin/settings",
     icon: "Settings",
-    description: "Social accounts, agency branding, staff access & health",
+    description: "Agency branding, banking parameters, staff access & health",
     badge: "Settings",
   },
 ]

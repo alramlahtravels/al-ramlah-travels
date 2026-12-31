@@ -409,17 +409,16 @@ Five purposefully paired Google Fonts load via `next/font/google` in `web/app/la
 - **4-Column Midnight Sanctuary Footer (`public-footer.tsx`)**: `#071A26` backdrop with `.bg-haramain-dark-pattern` lattice watermark, verified Askari 10 NAP & contact block (`data-wa-surface="footer"`), **Umrah & Departures** hub links, **Popular Flight Corridors**, **Haramain Hotels & Agency**, dynamic DB-gated accreditation strip (`DTS`, `MoRA / HGO`, `IATA`, `NTN` pills **only** when configured by `super_admin`), and canonical legal links (`/privacy`, `/terms`, `/refund-policy`, `/cancellation-charges`, `/chargeback-policy`).
 - **Calm Floating WhatsApp Concierge FAB (`whatsapp-fab.tsx`)**: Fixed `bottom-6 right-6 z-30` `56×56px` circular Royal Midnight Petrol Teal (`#0A2433`) action badge with crisp Champagne Gold (`#D4B06A`) ring, zero pulsing `animate-ping` dot, hover desktop tooltip, `data-wa-surface="fab" data-wa-self-tracked="true"`, and **hidden (`null`) on `/custom-umrah`, `/contact`, `/voucher`, `/documents`, and `/quote`**.
 
-#### 2. 4-Hub Admin Portal Shell (`web/app/admin/(dashboard)/layout.tsx` — High-Density `Operate`)
+#### 2. Admin Portal Shell (`web/app/admin/(dashboard)/layout.tsx` — High-Density `Operate`)
 
-- **Midnight Sanctuary Petrol Sidebar (`admin-sidebar.tsx`)**: Anchored on `--sidebar` (`#071A26`) with `AL RAMLAH` (`font-display font-normal` `Marcellus` `400`), consolidated into three operational groups across six primary destinations:
+- **Midnight Sanctuary Petrol Sidebar (`admin-sidebar.tsx`)**: Anchored on `--sidebar` (`#071A26`) with `AL RAMLAH` (`font-display font-normal` `Marcellus` `400`), consolidated into three operational groups across five primary destinations (`D-07` retired `/admin/campaigns`):
   1. **Command Overview**: **Executive Dashboard** (`/admin`) — pipeline KPIs, overdue counts, and operational metrics.
   2. **Daily Operational Hubs**:
      - **Package & Poster Studio** (`/admin/studio` — tabs `studio`, `vault`, `packages`): Supplier inventory staging, markup rules, and direct group package / ticket publishing.
-     - **Campaigns & Outreach** (`/admin/campaigns` — tabs `social`, `whatsapp`, `outreach`): Core 5 social calendar & composer, manual WhatsApp copy-pack queue, and VIP outreach CRM.
      - **Pilgrim Inbox & Quote Desk** (`/admin/desk` — tabs `pipeline` Kanban/table + `/admin/applications/[id]` quoting worksheet & payment ledger, `web_messages` website & hotel inquiries) with live combined pending/unread count badge.
   3. **Inventory & Administration**:
      - **Catalog & Suppliers** (`/admin/catalog` — tabs `hotels`, `visa`, `transport`, `ziyarat`, `flights`, `hajj`, `suppliers`, `cms`, `messages`): Full rate matrices and CMS content.
-     - **Connections & Settings** (`/admin/settings` — tabs `connections`, `infrastructure`, `agency`, `staff`, `health`): Social OAuth, R2/Resend health, Askari 10 NAP & corporate IBAN verification gate, `super_admin` staff RBAC, and deep health checks.
+     - **Settings & Governance** (`/admin/settings` — tabs `agency`, `health`, `staff`, `audit-logs`): Askari 10 NAP & corporate IBAN verification gate, `super_admin` staff RBAC, immutable audit logs, and deep health checks.
   - Legacy direct routes (`/admin/applications`, `/admin/groups`, `/admin/hotels`, `/admin/messages`, etc.) resolve as clean server-side `redirect()` stubs into their unified hub tabs.
 - **Executive Topbar (`admin-topbar.tsx`)**: Sticky `56px` Crisp Alabaster header (`bg-card border-b border-border`) housing sidebar toggle, route breadcrumb, `Search Post Ref / Price (⌘K)` trigger for the lazy-loaded `<CommandPalette>`, live SLA status pill (`All Quotes Within SLA` vs. `N Overdue Quote(s)`), notifications popover, and role-badged staff account menu.
 
@@ -460,7 +459,7 @@ Driven by `--radius: 0.625rem` (`10px`) in `web/app/globals.css`:
 ### Sacred Geometry, Off-Site Brand Cards & Print Framing
 
 - Architectural watermarks apply `24px`/`28px` dot-lattice patterns at subtle opacity across Warm Canvas and Midnight Sanctuary Petrol bands without competing with typography.
-- **Off-Site Brand Surfaces (`og-card.tsx`, `mailer.ts`, `google-review-qr.ts`, `normalize-media.ts`, `local-authority-kit-card.tsx`)**: All `1200×630` Open Graph cards, transactional Resend emails, Google Review QR SVGs/placards (`#0A2433` on `#FAF9F6`), and social image letterbox padding (`#FAF9F6`, `rgb(250, 249, 246)`) share the identical Royal Midnight Petrol Teal (`#0A2433` / `#11374B` / `#071A26`) and Brushed Champagne Gold (`#D4B06A`) identity.
+- **Off-Site Brand Surfaces (`og-card.tsx`, `mailer.ts`, `google-review-qr.ts`, `local-authority-kit-card.tsx`)**: All `1200×630` Open Graph cards, transactional Resend emails, and Google Review QR SVGs/placards (`#0A2433` on `#FAF9F6`) share the identical Royal Midnight Petrol Teal (`#0A2433` / `#11374B` / `#071A26`) and Brushed Champagne Gold (`#D4B06A`) identity.
 
 ---
 

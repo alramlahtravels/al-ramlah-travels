@@ -166,7 +166,9 @@ function buildMockTx(params: {
             }
           }
         } else if (
-          (table === schema.groupPackages || table === schema.groupTickets) &&
+          (table === schema.umrahPackageOptions ||
+            table === schema.umrahFlightGroups ||
+            table === schema.groupTickets) &&
           p.length > 0
         ) {
           const supParams = p.filter(
@@ -205,6 +207,34 @@ function buildMockTx(params: {
     return chain
   }
 
+  const normalizedSyncItems = syncItems.map((s) => ({
+    ...s,
+    publishedFlightGroupId:
+      (s as unknown as Record<string, unknown>).publishedFlightGroupId ??
+      s.publishedPackageId ??
+      s.publishedDepartureId ??
+      null,
+    publishedOptionId:
+      (s as unknown as Record<string, unknown>).publishedOptionId ??
+      s.publishedPackageId ??
+      null,
+  }))
+
+  const normalizedFlightGroups = groupPackages.map((p) => {
+    const dep = groupDepartures.find((d) => d.packageId === p.id)
+    return {
+      ...dep,
+      ...p,
+      id: p.id,
+      supplierId: p.supplierId,
+      vendorExternalRef: p.vendorExternalRef,
+      packageMode: p.packageMode ?? "with_flight",
+      bookedSeats: dep?.bookedSeats ?? p.bookedSeats ?? 0,
+      status: dep?.status ?? p.status ?? "open",
+      closedReason: null,
+    }
+  })
+
   const tx = {
     execute: async (query: unknown) => {
       if (query) {
@@ -222,13 +252,13 @@ function buildMockTx(params: {
           return makeSelectChain(allSuppliers, table)
         }
         if (table === schema.vendorSyncItems) {
-          return makeSelectChain(syncItems, table)
+          return makeSelectChain(normalizedSyncItems, table)
         }
-        if (table === schema.groupPackages) {
+        if (table === schema.umrahPackageOptions) {
           return makeSelectChain(groupPackages, table)
         }
-        if (table === schema.groupDepartures) {
-          return makeSelectChain(groupDepartures, table)
+        if (table === schema.umrahFlightGroups) {
+          return makeSelectChain(normalizedFlightGroups, table)
         }
         if (table === schema.groupTickets) {
           return makeSelectChain(groupTickets, table)
@@ -275,7 +305,7 @@ function buildMockTx(params: {
         ) as Array<Record<string, unknown>>
         if (table === schema.vendorSyncItems) {
           syncUpserts.push(...rows)
-        } else if (table === schema.groupPackages) {
+        } else if (table === schema.umrahPackageOptions) {
           insertedPackages.push(...rows)
         } else if (table === schema.groupTickets) {
           insertedTickets.push(...rows)
@@ -303,9 +333,9 @@ function buildMockTx(params: {
           const whereParams = extractWhereParams(expr)
           if (table === schema.vendorSyncItems) {
             syncStatusUpdates.push({ patch, whereParams })
-          } else if (table === schema.groupPackages) {
+          } else if (table === schema.umrahPackageOptions) {
             packageUpdates.push({ patch, whereParams })
-          } else if (table === schema.groupDepartures) {
+          } else if (table === schema.umrahFlightGroups) {
             departureUpdates.push({ patch, whereParams })
           } else if (table === schema.groupTickets) {
             ticketUpdates.push({ patch, whereParams })
@@ -316,6 +346,9 @@ function buildMockTx(params: {
           }
         },
       }),
+    }),
+    delete: () => ({
+      where: async () => [],
     }),
   }
 
@@ -751,8 +784,8 @@ describe("Option A Ingest & Reconciliation Fixes (Audit #315 MAJOR-1 & MAJOR-3)"
       supplierId: kptSupplier.id,
       itemKind: "umrah_package",
       status: "quarantined",
-      publishedPackageId: null,
-      publishedDepartureId: null,
+      publishedFlightGroupId: null,
+      publishedOptionId: null,
       publishedTicketId: null,
     })
     const pkgPayload = pkgRow?.payloadJson as Record<string, unknown>

@@ -117,6 +117,15 @@ export async function instrumentBrowserContext(
         return
       }
 
+      if (resourceType === "document") {
+        await route.fulfill({
+          status: 200,
+          contentType: "text/html; charset=utf-8",
+          body: '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Embedded Map</title></head><body></body></html>',
+        })
+        return
+      }
+
       await route.fulfill({
         status: 200,
         contentType: "image/png",

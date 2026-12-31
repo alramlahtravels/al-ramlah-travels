@@ -174,18 +174,10 @@ export function buildSanitizedCsv(
   return lines.join("\n")
 }
 
-export interface ExpiringSocialTokenItem {
-  provider: string
-  name: string
-  status: string
-  tokenExpiresAt: Date | string | null
-}
-
 export interface SmartInsightsInput {
   overdueSlaCount: number
   slaOverdueHours: number
   sarToPkrRate: number
-  expiringSocialIntegrations?: readonly ExpiringSocialTokenItem[]
   nearFullBatch?: {
     batchCode: string
     packageTitle: string
@@ -224,40 +216,6 @@ export function buildExecutiveSmartInsights(
     })
   }
 
-  const nowMs = (input.now ?? new Date()).getTime()
-  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000
-  const expiringTokens = (input.expiringSocialIntegrations ?? []).filter(
-    (item) => {
-      if (item.status === "EXPIRED") return true
-      if (!item.tokenExpiresAt) return false
-      const expMs = new Date(item.tokenExpiresAt).getTime()
-      return Number.isFinite(expMs) && expMs - nowMs <= sevenDaysMs
-    }
-  )
-
-  if (expiringTokens.length > 0) {
-    const expiredCount = expiringTokens.filter(
-      (t) =>
-        t.status === "EXPIRED" ||
-        (t.tokenExpiresAt && new Date(t.tokenExpiresAt).getTime() <= nowMs)
-    ).length
-    const channelsLabel = expiringTokens
-      .slice(0, 2)
-      .map((t) => `${t.provider.toUpperCase()} (${t.name})`)
-      .join(", ")
-
-    insights.push({
-      type: "warning",
-      title:
-        expiredCount > 0
-          ? `${expiredCount} Social Channel OAuth Token${expiredCount === 1 ? "" : "s"} Expired`
-          : `${expiringTokens.length} Social OAuth Token${expiringTokens.length === 1 ? "" : "s"} Expiring Soon`,
-      description: `Reconnect ${channelsLabel}${expiringTokens.length > 2 ? ` +${expiringTokens.length - 2} more` : ""} so scheduled Core 5 posts continue publishing cleanly.`,
-      actionLabel: "Manage Social OAuth",
-      actionHref: "/admin/settings?tab=social",
-    })
-  }
-
   if (input.nearFullBatch && input.nearFullBatch.totalSeats > 0) {
     const pct = computeSafeOccupancyPercent(
       input.nearFullBatch.bookedSeats,
@@ -274,8 +232,8 @@ export function buildExecutiveSmartInsights(
       description: `${input.nearFullBatch.packageTitle} has ${remaining} seat${remaining === 1 ? "" : "s"} remaining before departure on ${input.nearFullBatch.departureDate}.`,
       actionLabel: isTicket ? "Manage Group Tickets" : "Manage Group Batches",
       actionHref: isTicket
-        ? "/admin/studio?tab=tickets"
-        : "/admin/studio?tab=packages",
+        ? "/admin/inventory?tab=tickets"
+        : "/admin/inventory",
     })
   }
 

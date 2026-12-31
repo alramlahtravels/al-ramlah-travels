@@ -74,7 +74,6 @@ import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { DEFAULT_COMPANY_INFO } from "@/lib/company-info"
-import { MIN_HOTEL_BEDS_BY_ROOM_TYPE } from "@/lib/domain/vendor-sync"
 import { readStoredAttribution } from "@/lib/seo/utm"
 import type {
   PublicFlightGroupCardDto,
@@ -89,6 +88,7 @@ import {
   maskPublicVendorCode,
 } from "@/lib/umrah/display-formatters"
 import {
+  MIN_HOTEL_BEDS_BY_ROOM_TYPE,
   resolveWholeRoomMultipleValidation,
   type PublicFlightHotelStayLegDto,
 } from "@/lib/umrah/vendor-winner-comparator"

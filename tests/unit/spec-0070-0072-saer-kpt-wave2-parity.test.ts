@@ -546,14 +546,14 @@ describe("Specs 0070 & 0072 Wave 2: Pure HTTP SAER, Structured 502/Deferred Guar
     const homeDir = makeTempDir("alramlah-saer-http-")
     const cfgs = resolveVendorMcpConfigs({ homeDir })
 
-    // Only upsky and tfc remain CDP-backed; SAER is pure HTTP!
+    // Spec 0081 (D-12): All vendor MCP coordinators run 100% Zero-Chrome Pure-HTTP (usesCdp: false).
     expect(cfgs.saer.usesCdp).toBe(false)
     expect(cfgs.skypass.usesCdp).toBe(false)
     expect(cfgs.kpt.usesCdp).toBe(false)
     expect(cfgs.rahimia.usesCdp).toBe(false)
     expect(cfgs.jinnah.usesCdp).toBe(false)
-    expect(cfgs.upsky.usesCdp).toBe(true)
-    expect(cfgs.tfc.usesCdp).toBe(true)
+    expect(cfgs.upsky.usesCdp).toBe(false)
+    expect(cfgs.tfc.usesCdp).toBe(false)
 
     expect(cfgs.saer.loginHint).toContain("SAER_EMAIL")
     expect(cfgs.kpt.loginHint).toContain("KPT_TOTP_SECRET")
@@ -952,12 +952,19 @@ describe("Specs 0070 & 0072 Wave 2: Pure HTTP SAER, Structured 502/Deferred Guar
       supplierTier: "direct",
       priorityRank: 18,
     })
-    const insertedPackages: Array<Record<string, unknown>> = []
+    const insertedOptions: Array<Record<string, unknown>> = []
+    const insertedStayLegs: Array<Record<string, unknown>> = []
     const insertedTickets: Array<Record<string, unknown>> = []
-    const insertedCatalogRates: Array<Record<string, unknown>> = []
+    const insertedHotelRates: Array<Record<string, unknown>> = []
+    const insertedVisaRates: Array<Record<string, unknown>> = []
+    const insertedTransportRates: Array<Record<string, unknown>> = []
+    let kptIdSeq = 1
 
     const fakeTx = {
       execute: async () => ({ rows: [] }),
+      delete: () => ({
+        where: async () => [],
+      }),
       select: () => ({
         from: (table: unknown) => {
           if (table === schema.suppliers) return makeChainableResult([kptSup])
@@ -987,6 +994,15 @@ describe("Specs 0070 & 0072 Wave 2: Pure HTTP SAER, Structured 502/Deferred Guar
               },
             ])
           }
+          if (table === schema.vehicles) {
+            return makeChainableResult([
+              {
+                id: "veh-staria",
+                name: "Staria",
+                category: "mpv",
+              },
+            ])
+          }
           return makeChainableResult([])
         },
       }),
@@ -995,18 +1011,28 @@ describe("Specs 0070 & 0072 Wave 2: Pure HTTP SAER, Structured 502/Deferred Guar
           const arr = (
             Array.isArray(vals) ? vals : [vals]
           ) as Array<Record<string, unknown>>
-          if (table === schema.groupPackages) insertedPackages.push(...arr)
-          if (table === schema.groupTickets) insertedTickets.push(...arr)
-          if (table === schema.vendorCatalogRates) {
-            insertedCatalogRates.push(...arr)
+          const withIds = arr.map((r) => ({ id: `kpt-row-${kptIdSeq++}`, ...r }))
+          if (table === schema.umrahPackageOptions) {
+            insertedOptions.push(...withIds)
+          }
+          if (table === schema.umrahPackageStayLegs) {
+            insertedStayLegs.push(...withIds)
+          }
+          if (table === schema.groupTickets) insertedTickets.push(...withIds)
+          if (table === schema.hotelRateCards) {
+            insertedHotelRates.push(...withIds)
+          }
+          if (table === schema.visaRateCards) {
+            insertedVisaRates.push(...withIds)
+          }
+          if (table === schema.transportRateCards) {
+            insertedTransportRates.push(...withIds)
           }
           return {
             onConflictDoNothing: async () => [],
             onConflictDoUpdate: async () => [],
             returning: async () =>
-              table === schema.suppliers
-                ? [kptSup]
-                : arr.map((r, i) => ({ id: `kpt-row-${i}`, ...r })),
+              table === schema.suppliers ? [kptSup] : withIds,
             then: (resolve: (v: unknown[]) => void) => resolve([]),
           }
         },
@@ -1037,56 +1063,43 @@ describe("Specs 0070 & 0072 Wave 2: Pure HTTP SAER, Structured 502/Deferred Guar
 
     expect(summary.autoPublishedPackages).toBe(1)
     expect(summary.autoPublishedTickets).toBe(1)
-    expect(insertedPackages).toHaveLength(1)
-    expect(insertedPackages[0]?.roomOccupancyRulesJson).toEqual({
+    expect(insertedOptions).toHaveLength(1)
+    expect(insertedOptions[0]?.roomOccupancyRulesJson).toEqual({
       doubleMultiple: 2,
       tripleMultiple: 3,
       quadMultiple: 4,
       quintMultiple: 1,
     })
-    const persistedStayLegs = insertedPackages[0]?.stayLegsJson as Array<{
-      city: string
-      nights: number
-    }>
-    expect(persistedStayLegs.map((l) => `${l.city}:${l.nights}`)).toEqual([
-      "madinah:4",
-      "makkah:20",
-      "madinah:4",
-    ])
+    expect(
+      insertedStayLegs
+        .sort((a, b) => Number(a.legOrder) - Number(b.legOrder))
+        .map((l) => `${l.city}:${l.nights}`)
+    ).toEqual(["madinah:4", "makkah:20", "madinah:4"])
 
-    // Verify all 3 SAR vendor_catalog_rates rows (hotel_nightly, umrah_visa, transport_route)
-    expect(insertedCatalogRates).toHaveLength(3)
-    const hotelRate = insertedCatalogRates.find(
-      (r) => r.rateKind === "hotel_nightly"
-    )
-    const visaRate = insertedCatalogRates.find((r) => r.rateKind === "umrah_visa")
-    const transportRate = insertedCatalogRates.find(
-      (r) => r.rateKind === "transport_route"
-    )
-    expect(hotelRate).toMatchObject({
-      vendorRef: "kpt-hotel:makkah:149",
+    // Verify all 3 SAR V2 rate cards (hotel_rate_cards includes SAR nightly + PKR convenience rows, all carrying ROE 75)
+    expect(insertedHotelRates.length).toBeGreaterThanOrEqual(1)
+    expect(
+      insertedHotelRates.some(
+        (r) => r.currency === "SAR" && r.vendorRoePkrPerSar === 75
+      )
+    ).toBe(true)
+    expect(
+      insertedHotelRates.every((r) => r.vendorRoePkrPerSar === 75)
+    ).toBe(true)
+    expect(insertedHotelRates[0]?.vendorRateRef).toBe("kpt-hotel:makkah:149")
+    expect(insertedVisaRates).toHaveLength(1)
+    expect(insertedVisaRates[0]).toMatchObject({
+      vendorRateRef: "kpt-visa:with-transport",
       currency: "SAR",
-      roePkrPerSar: 75,
-      primaryNetPkr: 2_625,
-      secondaryNetPkr: 13_125,
+      vendorRoePkrPerSar: 75,
+      adultPayable: 850,
     })
-    expect(hotelRate?.ratesJsonb).toMatchObject({
-      sharing: 35,
-      quad: 175,
+    expect(insertedTransportRates).toHaveLength(1)
+    expect(insertedTransportRates[0]).toMatchObject({
+      vendorRateRef: "kpt-tr:staria:jed-mak",
       currency: "SAR",
-      roePkrPerSar: 75,
-    })
-    expect(visaRate).toMatchObject({
-      vendorRef: "kpt-visa:with-transport",
-      currency: "SAR",
-      roePkrPerSar: 75,
-      primaryNetPkr: 63_750,
-    })
-    expect(transportRate).toMatchObject({
-      vendorRef: "kpt-tr:staria:jed-mak",
-      currency: "SAR",
-      roePkrPerSar: 75,
-      primaryNetPkr: 25_500,
+      vendorRoePkrPerSar: 75,
+      vendorPayableAmount: 340,
     })
 
     // 2. Verify createMcpTransport & orchestrator wire KPT split exportAlramlah flags (NO /api/exportPackages!) + 12h TTL

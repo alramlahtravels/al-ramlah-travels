@@ -1,0 +1,321 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Al Ramlah V2 — 13-Portal Supply Chain, Middleman Bypass & Direct-First Routing",
+    "locale": "en",
+    "output": "docs/redesign-notebook/diagrams/03-vendor-supply-chain.html",
+    "quality_profile": "showcase"
+  },
+  "stages": [
+    { "label": "13 Audited Portals" },
+    { "label": "Routing & Filter" },
+    { "label": "Pure-HTTP & D-17" },
+    { "label": "V2 Web Engine" },
+    { "label": "V2 Surfaces" }
+  ],
+  "nodes": [
+    {
+      "id": "direct_origin",
+      "type": "external",
+      "label": "Direct Wholesalers",
+      "sublabel": "TN · KPT · UPS · RHM · JNH",
+      "tag": "9 Direct",
+      "stage": 0,
+      "detail": "Direct upstream originators: Jinnah (3,443 pkgs, -20k, 4 Ziyarats), Travel Network (233 tix + 443 pkgs, -30k/-3k/-2k), KPT (594 MUX combos, 66k inf, -25k), Rahimia (305 JSON pkgs, -25k), UpSky (299 combos + 46 tix, -22k), SkyPass (236 direct tix), Al-Saboor (43 SV blocks), Amaar Shoaib (27 SV blocks w/ Child/Inf), plus optional MCT (20 MUX + 2,625 Tenant-C JSON) and Al-Haider (22 OW)."
+    },
+    {
+      "id": "resale_overlap",
+      "type": "external",
+      "label": "Resale Overlaps",
+      "sublabel": "SAER 88% · TFC 100%",
+      "tag": "Middlemen",
+      "stage": 0,
+      "detail": "Proven reseller overlap: SAER resells 606/689 (88.0%) tickets and 337/404 (83.4%) board flights from 5 direct portals (TN, SkyPass, UpSky, Al-Saboor, Al-Haider); TFC resells 604/604 Umrah packages (Rahimia + UpSky at -7k to -10k worse comm) and 404/404 tickets (+1k to +5k stacked markup); MCT resells 200/220 GMS tickets (+1k)."
+    },
+    {
+      "id": "ksa_rates",
+      "type": "external",
+      "label": "KSA Land & Rates",
+      "sublabel": "SAER 40 · KPT 37 · TFC 62",
+      "tag": "D-10 Feeds",
+      "stage": 0,
+      "detail": "Direct KSA hotel, visa, transport, and Land-Only feeds: SAER (40 contracted SAR hotels x 75.50 + 207 unique Land-Only Umrah pkgs), KPT (37 SAR hotels x 75 + 6 transport + 3 visas), TFC Basma Emaar (62 transport & paid Ziyarat routes + 24 Haramain hotels + 2 Umrah visas), and Amaar Shoaib (500 SAR visa + 85 SAR bus)."
+    },
+    {
+      "id": "live_gds",
+      "type": "external",
+      "label": "Zero-2FA Live GDS",
+      "sublabel": "TWN · ASB · TFC IATI",
+      "tag": "3+1 GDS",
+      "stage": 0,
+      "detail": "Admin-only live GDS/NDC flight engines: TravelsNetwork.pk (6-provider Travelport+NDC, -3% SV/PK comm, 10m SITO hold), Al-Saboor (ONLY clean zero-2FA Sabre GDS+NDC + 31d calendar + Live Fare Rules), TFC Tours (IATI 8 PCCs: Sabre, Galileo, EK NDC, PIA, AirBlue), plus KPT Travelport backup (TOTP). Amaar Shoaib NDC skipped due to broken partial-tax bug."
+    },
+    {
+      "id": "direct_policy",
+      "type": "backend",
+      "label": "Direct-First Lane",
+      "sublabel": "Max Comm · Seat Holds",
+      "icon": "sync",
+      "stage": 1,
+      "detail": "Bypasses all middlemen for flight-bundled packages and group tickets so Al Ramlah keeps full wholesale commissions (-20k to -30k pkgs; -2k to -3k tickets), instant seat holds, and complete CWB/Infant/baggage/Ziyarat metadata."
+    },
+    {
+      "id": "drop_filter",
+      "type": "security",
+      "label": "Resale Quarantine",
+      "sublabel": "TFC Off · GMS Blocked",
+      "icon": "filter",
+      "stage": 1,
+      "detail": "Turns TFC package and group-ticket scheduled sync completely OFF (0 calls), strips MCT GMS resales via strict gms_id === null whitelist, stops SAER bulk ?flight= expansion of 337 resold flights, and retains only SAER's 2 unsolved gap-filler portals (#3 69 tix + #7 14 tix) plus E-111 hot failover."
+    },
+    {
+      "id": "rate_sync",
+      "type": "backend",
+      "label": "Low-Freq Rate Sync",
+      "sublabel": "3-5/Cyc · TFC 3/Day",
+      "icon": "clock",
+      "stage": 1,
+      "detail": "Ultra-light rate-card and Land-Only polling: SAER runs 3-5 calm HTTP calls/cycle for 40 SAR hotels + 207 Land-Only + #3/#7 gap tickets; TFC runs 3 GETs once/twice daily for 62 transport/Ziyarat + 24 hotels + 2 visas; KPT refreshes 37 SAR hotels alongside MUX packages."
+    },
+    {
+      "id": "gds_policy",
+      "type": "security",
+      "label": "Admin GDS Gate",
+      "sublabel": "D-03 · Never Public",
+      "icon": "lock",
+      "stage": 1,
+      "detail": "Enforces D-03: Live GDS/NDC flight search is strictly on-demand inside Admin Desk (never cron-synced, never public) so vendor GDS quotas remain untouched except when a consultant prices Business/First, open-jaw, or non-group dates."
+    },
+    {
+      "id": "http_mcps",
+      "type": "cloud",
+      "label": "Thin Pure-HTTP MCPs",
+      "sublabel": ":8788-:8799 · Zero Chrome",
+      "icon": "server",
+      "stage": 2,
+      "detail": "Per D-11 and D-12, all kept and newly built vendor daemons run as thin Pure-HTTP raw fetchers on 127.0.0.1 loopback (~25MB RAM each, ~150-300MB total, zero Chromium/Playwright) under separate systemd units with MemoryMax caps and optional HTTPS_PROXY fallback."
+    },
+    {
+      "id": "d17_ledger",
+      "type": "security",
+      "label": "D-17 Rate Ledger",
+      "sublabel": "1x · 8-15s · <=25/hr",
+      "icon": "lock",
+      "stage": 2,
+      "detail": "Global anti-ban ledger shared across background sync, Admin Live GDS, and local MCP calls: concurrency = 1 per vendor, 8-15s randomized delay, <= 15-25 req/hr steady-state cap (<=30 max), 09:00-23:00 PKT window, delta-hash skip, and 0 retries + 60m+ (or Retry-After + 120s) cooldown on any 403/429/5xx/CF."
+    },
+    {
+      "id": "gds_bridge",
+      "type": "cloud",
+      "label": "Loopback GDS Bridge",
+      "sublabel": "127.0.0.1 · <1ms Hop",
+      "icon": "gateway",
+      "stage": 2,
+      "detail": "Direct loopback bridge from Next.js Admin Server Actions to TravelsNetwork, Al-Saboor, TFC IATI, and KPT GDS adapters. Shares the D-17 ledger so background sync yields instantly during live consultant searches."
+    },
+    {
+      "id": "pricing_dedup",
+      "type": "backend",
+      "label": "Pricing & Dedup",
+      "sublabel": "Comm · E-111 · P-01..39",
+      "icon": "brain",
+      "stage": 3,
+      "detail": "Centralized business engine inside web/ (D-11): owns 100% of vendor commission math, per-vertical Direct > Consolidator > Reseller ranking (P-35), Single-Tenant-C governance (P-26), RAM BOLA PII stripping (P-24), and all 39 empirical quarantine invariants (P-01..P-39)."
+    },
+    {
+      "id": "d10_store",
+      "type": "database",
+      "label": "PG16 + D-10 Cards",
+      "sublabel": "9-Law Rates · CRM · Payables",
+      "icon": "database",
+      "stage": 3,
+      "detail": "Unified PostgreSQL 16 + Drizzle V2 schema storing canonical packages, group tickets, 9-law multi-vendor rate cards (hotel_rate_cards, visa_rate_cards, transport_rate_cards + Direct/Ad-Hoc fallback), customers CRM, multi-option quote snapshots, and split Customer Receivables vs Supplier Payables (D-05)."
+    },
+    {
+      "id": "quote_studio",
+      "type": "backend",
+      "label": "Quote & Poster Core",
+      "sublabel": "3 Templates · Compare",
+      "icon": "doc",
+      "stage": 3,
+      "detail": "Shared comparison and document rendering core powering both Public Umrah-Native 2-3 Finalist Family Comparison (D-16) and Admin Multi-Option Customer Quotations + Native 3-Template Branded Poster/PDF Studio (D-06/D-09, with T-061 staff cost redaction)."
+    },
+    {
+      "id": "public_site",
+      "type": "frontend",
+      "label": "Public Storefront",
+      "sublabel": "Umrah · Land · Tix · Compare",
+      "icon": "frontend",
+      "stage": 4,
+      "detail": "English-only (D-15) Hub-and-Spoke storefront on alramlahtravels.com: With-Flight Umrah, SAER-powered Land-Only Umrah, Group Tickets, On-Request Custom Builder (D-04), Hajj 2027 (D-08), and 2-3 Finalist Family Compare with 1-tap WhatsApp share (D-16). Zero wholesale costs serialized."
+    },
+    {
+      "id": "admin_os",
+      "type": "frontend",
+      "label": "5-Hub Admin OS",
+      "sublabel": "GDS · CRM · Studio · Sync",
+      "icon": "briefcase",
+      "stage": 4,
+      "detail": "Focused 5-Workspace V2 Admin OS (D-13): (1) Command, (2) Customers & Quotes + Live GDS Desk + Multi-Vendor Bookings, (3) Inventory & 3-Template Poster/PDF Studio, (4) Suppliers & Sync Health (super_admin), (5) Website & Settings (Social Scheduler completely removed per D-07)."
+    },
+    {
+      "id": "local_agent",
+      "type": "frontend",
+      "label": "Local AI Agent",
+      "sublabel": "Ad-Hoc MCP Lookups",
+      "icon": "bot",
+      "stage": 4,
+      "detail": "Owner's local AI agent connects directly to the exact same thin Pure-HTTP MCP tools (D-11) for instant ad-hoc vendor checks, spot-quotes, and live GDS fare comparisons under the shared D-17 rate-limit ledger."
+    }
+  ],
+  "flows": [
+    {
+      "from": "direct_origin",
+      "to": "direct_policy",
+      "label": "Direct Catalogs",
+      "variant": "emphasis",
+      "detail": "Direct fixed-departure Umrah packages and group-ticket seat blocks pulled straight from originators."
+    },
+    {
+      "from": "resale_overlap",
+      "to": "drop_filter",
+      "label": "Resold Feeds",
+      "variant": "security",
+      "detail": "Resold flights and packages intercepted before sync so duplicates and markup penalties are eliminated."
+    },
+    {
+      "from": "ksa_rates",
+      "to": "rate_sync",
+      "label": "SAR & Land Data",
+      "variant": "emphasis",
+      "detail": "Contracted Haramain hotels, 207 Land-Only packages, 62 transport/Ziyarat routes, and Umrah visas."
+    },
+    {
+      "from": "live_gds",
+      "to": "gds_policy",
+      "label": "Live GDS APIs",
+      "variant": "default",
+      "detail": "Zero-2FA live GDS/NDC flight search endpoints (TravelsNetwork, Al-Saboor, TFC IATI) plus KPT backup."
+    },
+    {
+      "from": "direct_policy",
+      "to": "http_mcps",
+      "label": "1-15 Calls/Hr",
+      "variant": "emphasis",
+      "detail": "Direct-first scheduled Pure-HTTP pulls across kept and newly built thin vendor daemons."
+    },
+    {
+      "from": "drop_filter",
+      "to": "d17_ledger",
+      "label": "83 Gaps + Failover",
+      "variant": "dashed",
+      "detail": "Only unsolved SAER portals (#3 and #7) and E-111 hot failover pass through; TFC resale sync stays OFF."
+    },
+    {
+      "from": "rate_sync",
+      "to": "http_mcps",
+      "label": "3-5 Calls/Cyc",
+      "variant": "default",
+      "detail": "Calm low-frequency fetches for SAER 40 hotels + Land-Only and TFC 3-GET daily Basma Emaar rates."
+    },
+    {
+      "from": "gds_policy",
+      "to": "gds_bridge",
+      "label": "On-Demand Query",
+      "variant": "security",
+      "detail": "Consultant-initiated live GDS/NDC searches only — zero background cron polling."
+    },
+    {
+      "from": "http_mcps",
+      "to": "pricing_dedup",
+      "label": "Raw Normalized",
+      "variant": "emphasis",
+      "detail": "Thin MCPs return clean raw DTOs; web/ performs all pricing, commission math, hotel matching, and dedup."
+    },
+    {
+      "from": "d17_ledger",
+      "to": "pricing_dedup",
+      "label": "Paced & Safe",
+      "variant": "security",
+      "detail": "Enforces 1x concurrency, 8-15s delay, <=25 req/hr cap, PKT window, and 0-retry circuit breakers."
+    },
+    {
+      "from": "gds_bridge",
+      "to": "quote_studio",
+      "label": "Live Fares",
+      "variant": "default",
+      "detail": "Streams multi-GDS Economy/Business/First fares and fare rules straight into Admin Live GDS & Quote Builder."
+    },
+    {
+      "from": "pricing_dedup",
+      "to": "d10_store",
+      "label": "Delta Upsert",
+      "variant": "emphasis",
+      "detail": "SHA-256 delta writes into PostgreSQL 16 canonical packages, tickets, hotels, and 9-law D-10 rate cards."
+    },
+    {
+      "from": "d10_store",
+      "to": "public_site",
+      "label": "Retail DTOs",
+      "variant": "emphasis",
+      "detail": "Wholesale-stripped retail packages, Land-Only Umrah, group tickets, and hotel spokes for pilgrims."
+    },
+    {
+      "from": "quote_studio",
+      "to": "public_site",
+      "label": "Family Compare",
+      "variant": "default",
+      "detail": "Umrah-Native 2-3 Finalist Family Comparison with total family cost, +PKR delta, and WhatsApp share (D-16)."
+    },
+    {
+      "from": "quote_studio",
+      "to": "admin_os",
+      "label": "Quotes & 4K PDF",
+      "variant": "emphasis",
+      "detail": "Multi-Option Customer Quotations, Live GDS quotes, and 3-template branded 4K Posters & A4 PDFs (D-06/D-09)."
+    },
+    {
+      "from": "d10_store",
+      "to": "admin_os",
+      "label": "CRM & Payables",
+      "variant": "default",
+      "detail": "Customer profiles, best-price D-10 rates, split supplier payables (D-05), and live D-17 sync health."
+    },
+    {
+      "from": "http_mcps",
+      "to": "local_agent",
+      "label": "MCP Tools",
+      "variant": "dashed",
+      "detail": "Local AI agent invokes the exact same thin Pure-HTTP MCP tools on demand without duplicating logic."
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Middleman Elimination Proof",
+      "items": [
+        "SAER: 5/7 portals solved (88.0% tickets, 83.4% board) — keep only 40 SAR hotels, 207 Land-Only & 2 unsolved gaps",
+        "TFC: 4/4 ticket feeds & 100% packages solved — turn package/ticket sync OFF; keep IATI 8-PCC GDS & 3-GET/day rates",
+        "MCT: 200/220 GMS tickets blocked (+1k); optional clean JSON Tenant-C (2,625 pkgs) + 20 direct MUX blocks"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "D-17 Global Anti-Ban Budget",
+      "items": [
+        "concurrency = 1 per vendor · 8-15s randomized delay · <= 15-25 req/hr steady-state (<= 30 absolute max)",
+        "09:00-23:00 PKT window · delta-hash skip · 0 retries + 60m+ (or Retry-After + 120s) cooldown on 403/429/5xx/CF",
+        "Shared quota ledger: background sync yields immediately whenever Admin Live GDS or Local AI Agent queries"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Zero-Chrome Droplet (D-12)",
+      "items": [
+        "Convert UpSky (:8788) & TFC (:8790) off Chrome CDP and drop SAER export.ts -> 100% Pure-HTTP (~150-300 MB RAM)",
+        "Loopback 127.0.0.1 only (zero public exposure), systemd MemoryMax isolation, optional per-vendor HTTPS_PROXY"
+      ]
+    }
+  ]
+}

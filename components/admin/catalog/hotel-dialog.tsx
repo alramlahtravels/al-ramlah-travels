@@ -3,6 +3,7 @@
 import * as React from "react"
 import { useEffect, useRef, useState } from "react"
 import Image from "next/image"
+import Link from "next/link"
 import { useRouter } from "next/navigation"
 import {
   Dialog,
@@ -31,7 +32,6 @@ import {
 } from "@/lib/domain/hotel-canonical"
 import {
   Building2,
-  Calendar,
   ChevronDown,
   ChevronUp,
   Coins,
@@ -224,18 +224,7 @@ export interface HotelData {
   allowsSharedRooms: boolean
   allowsPrivateRooms: boolean
   availableRoomTypes: ("double" | "triple" | "quad")[]
-  sharingPriceSar?: number
-  roomPriceSar?: number
-  quadPriceSar?: number
-  triplePriceSar?: number
-  doublePriceSar?: number
   offersDining?: boolean
-  breakfastPriceSarPerPax?: number
-  lunchPriceSarPerPax?: number
-  dinnerPriceSarPerPax?: number
-  fullBoardPriceSarPerPax?: number
-  validFrom?: string | null
-  validUntil?: string | null
   locationNotes?: string | null
   isFeatured: boolean
   isActive: boolean
@@ -333,36 +322,9 @@ function HotelFormBody({
   const [isActive, setIsActive] = useState(hotel?.isActive ?? true)
   const [sortOrder, setSortOrder] = useState(hotel?.sortOrder ?? 0)
 
-  const [sharingPriceSar, setSharingPriceSar] = useState<number>(
-    hotel?.sharingPriceSar ?? 120
-  )
-  const [roomPriceSar, setRoomPriceSar] = useState<number>(
-    hotel?.roomPriceSar ?? 450
-  )
-  const [quadPriceSar, setQuadPriceSar] = useState<number>(
-    hotel?.quadPriceSar ?? 480
-  )
-  const [triplePriceSar, setTriplePriceSar] = useState<number>(
-    hotel?.triplePriceSar ?? 420
-  )
-  const [doublePriceSar, setDoublePriceSar] = useState<number>(
-    hotel?.doublePriceSar ?? 360
-  )
   const [offersDining, setOffersDining] = useState<boolean>(
     hotel?.offersDining ?? true
   )
-  const [breakfastPriceSarPerPax, setBreakfastPriceSarPerPax] =
-    useState<number>(hotel?.breakfastPriceSarPerPax ?? 35)
-  const [lunchPriceSarPerPax, setLunchPriceSarPerPax] = useState<number>(
-    hotel?.lunchPriceSarPerPax ?? 45
-  )
-  const [dinnerPriceSarPerPax, setDinnerPriceSarPerPax] = useState<number>(
-    hotel?.dinnerPriceSarPerPax ?? 50
-  )
-  const [fullBoardPriceSarPerPax, setFullBoardPriceSarPerPax] =
-    useState<number>(hotel?.fullBoardPriceSarPerPax ?? 110)
-  const [validFrom, setValidFrom] = useState<string>(hotel?.validFrom ?? "")
-  const [validUntil, setValidUntil] = useState<string>(hotel?.validUntil ?? "")
   const [locationNotes, setLocationNotes] = useState<string>(
     hotel?.locationNotes ?? ""
   )
@@ -746,21 +708,10 @@ function HotelFormBody({
         allowsPrivateRooms,
         availableRoomTypes:
           roomTypes.length > 0 ? roomTypes : ["double", "triple", "quad"],
-        sharingPriceSar,
-        roomPriceSar,
-        quadPriceSar,
-        triplePriceSar,
-        doublePriceSar,
         offersDining,
         availableMealPlans: offersDining
           ? ["room_only", "breakfast", "half_board", "full_board"]
           : ["room_only"],
-        breakfastPriceSarPerPax,
-        lunchPriceSarPerPax,
-        dinnerPriceSarPerPax,
-        fullBoardPriceSarPerPax,
-        validFrom: validFrom || undefined,
-        validUntil: validUntil || undefined,
         locationNotes: locationNotes || undefined,
         isFeatured,
         isActive,
@@ -804,7 +755,7 @@ function HotelFormBody({
         </DialogTitle>
         <DialogDescription>
           Configure hotel rating, courtyard proximity, Cloudflare R2 cover and
-          gallery photos, room options, and seasonal SAR rate matrices.
+          gallery photos, room options, and dining capabilities.
         </DialogDescription>
       </DialogHeader>
 
@@ -1428,208 +1379,46 @@ function HotelFormBody({
           />
         </div>
 
-        {/* Seasonal SAR Rate Matrix */}
-        <div className="flex flex-col gap-3.5 rounded-xl bg-secondary/55 p-4">
-          <div className="flex items-center gap-2 border-b border-border/80 pb-2">
-            <Coins className="size-4 text-gold-text" aria-hidden="true" />
-            <span className="text-xs font-semibold text-foreground">
-              Seasonal Rate Matrix (SAR / Night)
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <div className="flex flex-col gap-1">
-              <Label htmlFor="sar-sharing" className="text-xs font-medium">
-                Sharing Bed (SAR)
-              </Label>
-              <Input
-                id="sar-sharing"
-                type="number"
-                min="0"
-                value={sharingPriceSar}
-                onChange={(e) => setSharingPriceSar(Number(e.target.value))}
-                className="font-mono tabular-nums"
-                required
-              />
-            </div>
-
-            <div className="flex flex-col gap-1">
-              <Label htmlFor="sar-quad" className="text-xs font-medium">
-                Quad Room (SAR)
-              </Label>
-              <Input
-                id="sar-quad"
-                type="number"
-                min="0"
-                value={quadPriceSar}
-                onChange={(e) => setQuadPriceSar(Number(e.target.value))}
-                className="font-mono tabular-nums"
-                required
-              />
-            </div>
-
-            <div className="flex flex-col gap-1">
-              <Label htmlFor="sar-triple" className="text-xs font-medium">
-                Triple Room (SAR)
-              </Label>
-              <Input
-                id="sar-triple"
-                type="number"
-                min="0"
-                value={triplePriceSar}
-                onChange={(e) => setTriplePriceSar(Number(e.target.value))}
-                className="font-mono tabular-nums"
-                required
-              />
-            </div>
-
-            <div className="flex flex-col gap-1">
-              <Label htmlFor="sar-double" className="text-xs font-medium">
-                Double Room (SAR)
-              </Label>
-              <Input
-                id="sar-double"
-                type="number"
-                min="0"
-                value={doublePriceSar}
-                onChange={(e) => setDoublePriceSar(Number(e.target.value))}
-                className="font-mono tabular-nums"
-                required
-              />
-            </div>
-
-            <div className="flex flex-col gap-1">
-              <Label htmlFor="sar-room" className="text-xs font-medium">
-                Full Room / Night (SAR)
-              </Label>
-              <Input
-                id="sar-room"
-                type="number"
-                min="0"
-                value={roomPriceSar}
-                onChange={(e) => setRoomPriceSar(Number(e.target.value))}
-                className="font-mono tabular-nums"
-                required
-              />
-            </div>
-          </div>
-
-          {/* Dining & Meal Plans Rate Matrix */}
-          <div className="flex flex-col gap-2.5 border-t border-border/60 pt-2">
-            <div className="flex items-center justify-between gap-2">
+        {/* D-10 Rate Cards Notice & Dining Capability */}
+        <div className="flex flex-col gap-3 rounded-xl border border-gold-border/70 bg-secondary/55 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Coins className="size-4 text-gold-text" aria-hidden="true" />
               <span className="text-xs font-semibold text-foreground">
-                Hotel Dining &amp; Meal Supplements (SAR / Pax / Night)
+                Multi-Vendor Seasonal &amp; Peak Tariffs
               </span>
-              <Label
-                htmlFor="hotel-offers-dining"
-                className="flex cursor-pointer items-center gap-1.5 text-xs font-medium"
-              >
-                <Checkbox
-                  id="hotel-offers-dining"
-                  checked={offersDining}
-                  onCheckedChange={(checked) =>
-                    setOffersDining(checked === true)
-                  }
-                />
-                <span>Offers Dining Plans</span>
-              </Label>
             </div>
-            {offersDining && (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div className="flex flex-col gap-1">
-                  <Label htmlFor="sar-bf" className="text-xs">
-                    Breakfast (SAR)
-                  </Label>
-                  <Input
-                    id="sar-bf"
-                    type="number"
-                    min="0"
-                    value={breakfastPriceSarPerPax}
-                    onChange={(e) =>
-                      setBreakfastPriceSarPerPax(Number(e.target.value))
-                    }
-                    className="font-mono tabular-nums"
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <Label htmlFor="sar-lunch" className="text-xs">
-                    Lunch (SAR)
-                  </Label>
-                  <Input
-                    id="sar-lunch"
-                    type="number"
-                    min="0"
-                    value={lunchPriceSarPerPax}
-                    onChange={(e) =>
-                      setLunchPriceSarPerPax(Number(e.target.value))
-                    }
-                    className="font-mono tabular-nums"
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <Label htmlFor="sar-dinner" className="text-xs">
-                    Dinner (SAR)
-                  </Label>
-                  <Input
-                    id="sar-dinner"
-                    type="number"
-                    min="0"
-                    value={dinnerPriceSarPerPax}
-                    onChange={(e) =>
-                      setDinnerPriceSarPerPax(Number(e.target.value))
-                    }
-                    className="font-mono tabular-nums"
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <Label htmlFor="sar-fb" className="text-xs">
-                    Full Board (SAR)
-                  </Label>
-                  <Input
-                    id="sar-fb"
-                    type="number"
-                    min="0"
-                    value={fullBoardPriceSarPerPax}
-                    onChange={(e) =>
-                      setFullBoardPriceSarPerPax(Number(e.target.value))
-                    }
-                    className="font-mono tabular-nums"
-                  />
-                </div>
-              </div>
-            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              nativeButton={false}
+              render={<Link href="/admin/inventory?tab=rates" />}
+              className="cursor-pointer bg-background"
+            >
+              <span>Manage D-10 Rate Cards</span>
+              <ExternalLink data-icon="inline-end" aria-hidden="true" />
+            </Button>
           </div>
-
-          {/* Validity Dates */}
-          <div className="grid grid-cols-2 gap-3 border-t border-border/60 pt-2">
-            <div className="flex flex-col gap-1">
-              <Label
-                htmlFor="valid-from"
-                className="flex items-center gap-1 text-xs text-muted-foreground"
-              >
-                <Calendar className="size-3" aria-hidden="true" /> Valid From
-              </Label>
-              <Input
-                id="valid-from"
-                type="date"
-                value={validFrom}
-                onChange={(e) => setValidFrom(e.target.value)}
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            Hotels store canonical property identity and media. Seasonal,
+            weekday, peak, meal-plan, and multi-supplier nightly SAR/PKR rates
+            are managed under Inventory &rarr; D-10 Rate Cards.
+          </p>
+          <div className="border-t border-border/60 pt-2.5">
+            <Label
+              htmlFor="hotel-offers-dining"
+              className="flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground"
+            >
+              <Checkbox
+                id="hotel-offers-dining"
+                checked={offersDining}
+                onCheckedChange={(checked) => setOffersDining(checked === true)}
               />
-            </div>
-            <div className="flex flex-col gap-1">
-              <Label
-                htmlFor="valid-until"
-                className="flex items-center gap-1 text-xs text-muted-foreground"
-              >
-                <Calendar className="size-3" aria-hidden="true" /> Valid Until
-              </Label>
-              <Input
-                id="valid-until"
-                type="date"
-                value={validUntil}
-                onChange={(e) => setValidUntil(e.target.value)}
-              />
-            </div>
+              <span>
+                Offers Dining Plans (Breakfast, Half Board, Full Board)
+              </span>
+            </Label>
           </div>
         </div>
 

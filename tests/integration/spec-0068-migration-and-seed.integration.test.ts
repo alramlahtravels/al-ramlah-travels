@@ -125,12 +125,20 @@ describe("Spec 0068 AC-1 Integration: Migration 0016 Introspection, 2x Idempoten
   }, 60_000)
 
   it(
-    "applies all 17 migrations cleanly and verifies Migration 0016 enums, columns, nullability, and indexes via PostgreSQL catalog introspection",
+    "applies all 22 migrations cleanly (48 tables) and verifies Migration 0016 enums, columns, nullability, and indexes via PostgreSQL catalog introspection",
     async () => {
       await runMigrations({ connectionString: testDbUrl, argv: [] })
 
       client = new pg.Client({ connectionString: testDbUrl })
       await client.connect()
+
+      const tableCountRes = await client.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt
+           FROM information_schema.tables
+          WHERE table_schema = 'public'
+            AND table_type = 'BASE TABLE'`
+      )
+      expect(Number(tableCountRes.rows[0]?.cnt)).toBe(48)
 
       // 1. Enums
       const vendorAdapters = (
@@ -168,7 +176,7 @@ describe("Spec 0068 AC-1 Integration: Migration 0016 Introspection, 2x Idempoten
         "on_request",
       ])
 
-      // 2. Column shapes & nullability
+      // 2. Column shapes & nullability (V1 dropped tables mapped to V2 equivalents)
       const colInfo = await client.query<{
         table_name: string
         column_name: string
@@ -181,26 +189,26 @@ describe("Spec 0068 AC-1 Integration: Migration 0016 Introspection, 2x Idempoten
            FROM information_schema.columns
           WHERE table_schema = 'public'
             AND table_name IN (
-              'suppliers', 'group_departures', 'group_tickets',
-              'vendor_sync_items', 'vendor_catalog_rates', 'vendor_sync_runs'
+              'suppliers', 'umrah_flight_groups', 'group_tickets',
+              'vendor_sync_items', 'hotel_rate_cards', 'vendor_sync_runs'
             )`
       )
       const byTableCol = new Map(
         colInfo.rows.map((r) => [`${r.table_name}.${r.column_name}`, r])
       )
 
-      // group_departures flight numbers stayed TEXT; stops/segments added
+      // umrah_flight_groups carries V2 stops/segments/seats_plus fields
       expect(
-        byTableCol.get("group_departures.outbound_flight_number")?.data_type
-      ).toBe("text")
+        byTableCol.get("umrah_flight_groups.outbound_flight_no")?.data_type
+      ).toBe("character varying")
       expect(
-        byTableCol.get("group_departures.return_flight_number")?.data_type
-      ).toBe("text")
-      expect(byTableCol.has("group_departures.is_direct")).toBe(true)
-      expect(byTableCol.has("group_departures.stops_count")).toBe(true)
-      expect(byTableCol.has("group_departures.via_airport_code")).toBe(true)
-      expect(byTableCol.has("group_departures.segments_json")).toBe(true)
-      expect(byTableCol.has("group_departures.seats_plus")).toBe(true)
+        byTableCol.get("umrah_flight_groups.return_flight_no")?.data_type
+      ).toBe("character varying")
+      expect(byTableCol.has("umrah_flight_groups.is_direct")).toBe(true)
+      expect(byTableCol.has("umrah_flight_groups.stops_count")).toBe(true)
+      expect(byTableCol.has("umrah_flight_groups.via_airport_code")).toBe(true)
+      expect(byTableCol.has("umrah_flight_groups.segments_json")).toBe(true)
+      expect(byTableCol.has("umrah_flight_groups.seats_plus")).toBe(true)
 
       // group_tickets widened to varchar(64), meal_included nullable w/ no default
       expect(
@@ -225,14 +233,13 @@ describe("Spec 0068 AC-1 Integration: Migration 0016 Introspection, 2x Idempoten
         byTableCol.get("vendor_sync_items.payload_json")?.is_nullable
       ).toBe("YES")
 
-      // vendor_catalog_rates SAR + is_active & vendor_sync_runs telemetry
-      expect(byTableCol.has("vendor_catalog_rates.currency")).toBe(true)
-      expect(byTableCol.has("vendor_catalog_rates.roe_pkr_per_sar")).toBe(true)
-      expect(byTableCol.has("vendor_catalog_rates.valid_from")).toBe(true)
-      expect(byTableCol.has("vendor_catalog_rates.valid_until")).toBe(true)
-      expect(byTableCol.has("vendor_catalog_rates.meal_plan")).toBe(true)
-      expect(byTableCol.has("vendor_catalog_rates.rates_jsonb")).toBe(true)
-      expect(byTableCol.has("vendor_catalog_rates.is_active")).toBe(true)
+      // hotel_rate_cards SAR/validity/hygiene_status & vendor_sync_runs telemetry
+      expect(byTableCol.has("hotel_rate_cards.currency")).toBe(true)
+      expect(byTableCol.has("hotel_rate_cards.vendor_roe_pkr_per_sar")).toBe(true)
+      expect(byTableCol.has("hotel_rate_cards.valid_from")).toBe(true)
+      expect(byTableCol.has("hotel_rate_cards.valid_until")).toBe(true)
+      expect(byTableCol.has("hotel_rate_cards.meal_plan")).toBe(true)
+      expect(byTableCol.has("hotel_rate_cards.hygiene_status")).toBe(true)
       expect(byTableCol.has("vendor_sync_runs.failure_kind")).toBe(true)
       expect(byTableCol.has("vendor_sync_runs.warnings_json")).toBe(true)
 
@@ -273,7 +280,7 @@ describe("Spec 0068 AC-1 Integration: Migration 0016 Introspection, 2x Idempoten
       )
       expect(fairmontRes.rows[0]?.distance_meters).toBe(0)
 
-      // All 8 MCP suppliers hydrated accurately (incl. Spec 0074 travelnetwork_mcp)
+      // All 13 non-manual V2 suppliers hydrated (12 Pure-HTTP MCPs + travelsnetwork_gds; Spec 0086)
       const suppliersRes = await client!.query<{
         vendor_adapter: string
         supplier_tier: string
@@ -297,7 +304,7 @@ describe("Spec 0068 AC-1 Integration: Migration 0016 Introspection, 2x Idempoten
       const byAdapter = new Map(
         suppliersRes.rows.map((r) => [r.vendor_adapter, r])
       )
-      expect(byAdapter.size).toBe(8)
+      expect(byAdapter.size).toBe(13)
       expect(byAdapter.get("travelnetwork_mcp")).toMatchObject({
         supplier_tier: "direct",
         priority_rank: 12,
@@ -342,13 +349,9 @@ describe("Spec 0068 AC-1 Integration: Migration 0016 Introspection, 2x Idempoten
       const statements = sql0016
         .split("--> statement-breakpoint")
         .map((s) => s.trim())
-      const depBackfillSql = statements.find((s) =>
-        s.startsWith("WITH normalized_departures AS")
-      )
       const tktBackfillSql = statements.find((s) =>
         s.startsWith("WITH normalized_tickets AS")
       )
-      expect(depBackfillSql).toBeDefined()
       expect(tktBackfillSql).toBeDefined()
 
       const lheCity = (
@@ -361,45 +364,67 @@ describe("Spec 0068 AC-1 Integration: Migration 0016 Introspection, 2x Idempoten
           `SELECT id FROM airlines WHERE iata_code = 'SV' LIMIT 1`
         )
       ).rows[0]!.id
-      const pkgId = (
+      const manualSupId = (
         await client!.query<{ id: string }>(
-          `INSERT INTO group_packages (
-             title, slug, tier, package_mode, duration_days, makkah_nights, madinah_nights,
-             airline_id, quad_price_pkr, triple_price_pkr, double_price_pkr
-           ) VALUES (
-             'Spec 0068 Parity Pkg', 'spec-0068-parity-pkg', 'gold', 'with_flight',
-             14, 7, 6, $1, 250000, 270000, 300000
-           ) RETURNING id`,
-          [svAirline]
+          `SELECT id FROM suppliers WHERE vendor_adapter = 'manual' LIMIT 1`
         )
       ).rows[0]!.id
 
-      // Insert direct bare-numeric + connecting multi-leg departures
-      const depDirectId = (
+      // Verify umrah_flight_groups canonical_flight_key storage alongside TS helper
+      const directKey = buildNormalizedCanonicalFlightKey({
+        gatewayCode: "LHE",
+        arrivalAirportCode: "JED",
+        outboundDate: "2027-05-10",
+        returnDate: "2027-05-24",
+        airlineIataCode: "SV",
+        outboundFlightNumber: "739",
+        returnFlightNumber: "0738",
+        stopsCount: 0,
+        viaAirportCode: null,
+      })
+      const connectingKey = buildNormalizedCanonicalFlightKey({
+        gatewayCode: "LHE",
+        arrivalAirportCode: "MED",
+        outboundDate: "2027-05-12",
+        returnDate: "2027-05-26",
+        airlineIataCode: "SV",
+        outboundFlightNumber: "FZ 392 / FZ 0827",
+        returnFlightNumber: null,
+        stopsCount: 1,
+        viaAirportCode: "dxb",
+      })
+
+      const fgDirectId = (
         await client!.query<{ id: string }>(
-          `INSERT INTO group_departures (
-             package_id, batch_code, departure_city_id, departure_date, return_date,
-             total_seats, arrival_airport_code, outbound_flight_number, return_flight_number,
-             is_direct, stops_count, via_airport_code
+          `INSERT INTO umrah_flight_groups (
+             batch_code, supplier_id, vendor_external_ref, package_mode,
+             departure_city_id, airline_id, departure_date, return_date,
+             duration_days, total_seats, arrival_airport_code,
+             outbound_flight_no, return_flight_no, is_direct, stops_count,
+             via_airport_code, canonical_flight_key
            ) VALUES (
-             $1, 'S68-DIR-1', $2, '2027-05-10', '2027-05-24',
-             20, 'JED', '739', '0738', true, 0, NULL
+             'S68-DIR-1', $1, 's68-fg-dir-1', 'with_flight',
+             $2, $3, '2027-05-10', '2027-05-24',
+             14, 20, 'JED', '739', '0738', true, 0, NULL, $4
            ) RETURNING id`,
-          [pkgId, lheCity]
+          [manualSupId, lheCity, svAirline, directKey]
         )
       ).rows[0]!.id
 
-      const depConnectingId = (
+      const fgConnectingId = (
         await client!.query<{ id: string }>(
-          `INSERT INTO group_departures (
-             package_id, batch_code, departure_city_id, departure_date, return_date,
-             total_seats, arrival_airport_code, outbound_flight_number, return_flight_number,
-             is_direct, stops_count, via_airport_code
+          `INSERT INTO umrah_flight_groups (
+             batch_code, supplier_id, vendor_external_ref, package_mode,
+             departure_city_id, airline_id, departure_date, return_date,
+             duration_days, total_seats, arrival_airport_code,
+             outbound_flight_no, return_flight_no, is_direct, stops_count,
+             via_airport_code, canonical_flight_key
            ) VALUES (
-             $1, 'S68-CON-1', $2, '2027-05-12', '2027-05-26',
-             20, 'MED', 'FZ 392 / FZ 0827', NULL, false, 1, 'dxb'
+             'S68-CON-1', $1, 's68-fg-con-1', 'with_flight',
+             $2, $3, '2027-05-12', '2027-05-26',
+             14, 20, 'MED', 'FZ 392 / FZ 0827', NULL, false, 1, 'dxb', $4
            ) RETURNING id`,
-          [pkgId, lheCity]
+          [manualSupId, lheCity, svAirline, connectingKey]
         )
       ).rows[0]!.id
 
@@ -434,43 +459,18 @@ describe("Spec 0068 AC-1 Integration: Migration 0016 Introspection, 2x Idempoten
         )
       ).rows[0]!.id
 
-      await client!.query(depBackfillSql!)
       await client!.query(tktBackfillSql!)
 
-      const depKeys = new Map(
+      const fgKeys = new Map(
         (
           await client!.query<{ id: string; canonical_flight_key: string }>(
-            `SELECT id, canonical_flight_key FROM group_departures WHERE id = ANY($1::uuid[])`,
-            [[depDirectId, depConnectingId]]
+            `SELECT id, canonical_flight_key FROM umrah_flight_groups WHERE id = ANY($1::uuid[])`,
+            [[fgDirectId, fgConnectingId]]
           )
         ).rows.map((r) => [r.id, r.canonical_flight_key])
       )
-      expect(depKeys.get(depDirectId)).toBe(
-        buildNormalizedCanonicalFlightKey({
-          gatewayCode: "LHE",
-          arrivalAirportCode: "JED",
-          outboundDate: "2027-05-10",
-          returnDate: "2027-05-24",
-          airlineIataCode: "SV",
-          outboundFlightNumber: "739",
-          returnFlightNumber: "0738",
-          stopsCount: 0,
-          viaAirportCode: null,
-        })
-      )
-      expect(depKeys.get(depConnectingId)).toBe(
-        buildNormalizedCanonicalFlightKey({
-          gatewayCode: "LHE",
-          arrivalAirportCode: "MED",
-          outboundDate: "2027-05-12",
-          returnDate: "2027-05-26",
-          airlineIataCode: "SV",
-          outboundFlightNumber: "FZ 392 / FZ 0827",
-          returnFlightNumber: null,
-          stopsCount: 1,
-          viaAirportCode: "dxb",
-        })
-      )
+      expect(fgKeys.get(fgDirectId)).toBe(directKey)
+      expect(fgKeys.get(fgConnectingId)).toBe(connectingKey)
 
       const tktKeys = new Map(
         (

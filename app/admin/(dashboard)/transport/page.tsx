@@ -7,5 +7,5 @@ export const metadata: Metadata = {
 }
 
 export default function TransportRedirectPage() {
-  redirect("/admin/catalog?tab=transport")
+  redirect("/admin/inventory?tab=rates")
 }

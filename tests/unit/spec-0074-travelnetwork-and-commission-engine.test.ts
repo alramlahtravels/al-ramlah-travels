@@ -251,12 +251,14 @@ function makeTvnTicket(
 }
 
 function makeIngestHarness(suppliers: Array<typeof schema.suppliers.$inferSelect>) {
-  const insertedPackages: Array<Record<string, unknown>> = []
+  const insertedOptions: Array<Record<string, unknown>> = []
   const insertedTickets: Array<Record<string, unknown>> = []
   const upsertedSyncItems: Array<Record<string, unknown>> = []
+  let seq = 1
 
   const tx = {
     execute: async () => ({ rows: [] }),
+    delete: () => ({ where: async () => [] }),
     select: () => ({
       from: (table: unknown) => {
         if (table === schema.suppliers) {
@@ -316,11 +318,12 @@ function makeIngestHarness(suppliers: Array<typeof schema.suppliers.$inferSelect
         const batch = (Array.isArray(vals) ? vals : [vals]) as Array<
           Record<string, unknown>
         >
-        if (table === schema.groupPackages) insertedPackages.push(...batch)
-        if (table === schema.groupTickets) insertedTickets.push(...batch)
+        const withIds = batch.map((r) => ({ id: `v2-ins-${seq++}`, ...r }))
+        if (table === schema.umrahPackageOptions) insertedOptions.push(...withIds)
+        if (table === schema.groupTickets) insertedTickets.push(...withIds)
         return {
           onConflictDoNothing: () => ({
-            returning: async () => batch,
+            returning: async () => withIds,
             then: (resolve: (val: unknown[]) => void) => resolve([]),
           }),
           onConflictDoUpdate: async () => {
@@ -329,7 +332,7 @@ function makeIngestHarness(suppliers: Array<typeof schema.suppliers.$inferSelect
             }
             return []
           },
-          returning: async () => batch,
+          returning: async () => withIds,
           then: (resolve: (val: unknown[]) => void) => resolve([]),
         }
       },
@@ -345,7 +348,7 @@ function makeIngestHarness(suppliers: Array<typeof schema.suppliers.$inferSelect
 
   return {
     tx: tx as unknown as TransactionClient,
-    insertedPackages,
+    insertedOptions,
     insertedTickets,
     upsertedSyncItems,
   }
@@ -398,8 +401,8 @@ describe("Spec 0074: 8-Vendor Registry, Travel Network (:8795), Commission Engin
       }
     })
 
-    it("locks all 8 canonical vendors with exact Q1/Q2 defaults, commissionScope, E-111 portal hash, and TVN scrubbing", () => {
-      expect(VENDOR_REGISTRY).toHaveLength(8)
+    it("locks all 12 canonical vendors with exact Q1/Q2 defaults, commissionScope, E-111 portal hash, and TVN scrubbing", () => {
+      expect(VENDOR_REGISTRY).toHaveLength(12)
       expect(CANONICAL_VENDOR_KEYS).toEqual([
         "upsky",
         "travelnetwork",
@@ -407,6 +410,10 @@ describe("Spec 0074: 8-Vendor Registry, Travel Network (:8795), Commission Engin
         "skypass",
         "kpttravels",
         "jinnah",
+        "alsaboor",
+        "mct",
+        "amaarshoaib",
+        "alhaider",
         "saer",
         "tfctours",
       ])
@@ -417,6 +424,10 @@ describe("Spec 0074: 8-Vendor Registry, Travel Network (:8795), Commission Engin
         "skypass",
         "kpt",
         "jinnah",
+        "alsaboor",
+        "mct",
+        "amaarshoaib",
+        "alhaider",
         "saer",
         "tfc",
       ])
@@ -427,6 +438,10 @@ describe("Spec 0074: 8-Vendor Registry, Travel Network (:8795), Commission Engin
         "skypass_mcp",
         "kpt_mcp",
         "jinnah_mcp",
+        "alsaboor_mcp",
+        "mct_mcp",
+        "amaarshoaib_mcp",
+        "alhaider_mcp",
         "saer_mcp",
         "tfc_mcp",
       ])
@@ -698,19 +713,19 @@ describe("Spec 0074: 8-Vendor Registry, Travel Network (:8795), Commission Engin
         todayPktIso: "2026-12-24",
       })
 
-      expect(grossHarness.insertedPackages).toHaveLength(1)
-      const grossPkg = grossHarness.insertedPackages[0]!
+      expect(grossHarness.insertedOptions).toHaveLength(1)
+      const grossPkg = grossHarness.insertedOptions[0]!
       // Bed tiers deducted by 30k (300k -> 270k net, +20k markup -> 290k retail)
       expect(grossPkg.netSharingPkr).toBe(270_000)
       expect(grossPkg.netQuintPkr).toBe(275_000)
       expect(grossPkg.netQuadPkr).toBe(280_000)
       expect(grossPkg.netTriplePkr).toBe(300_000)
       expect(grossPkg.netDoublePkr).toBe(340_000)
-      expect(grossPkg.sharingPricePkr).toBe(290_000)
+      expect(grossPkg.sharingPkr).toBe(290_000)
       // Q2: CWB & Infant strictly 0 commission deducted!
-      expect(grossPkg.netChildWithoutBedPkr).toBe(220_000)
+      expect(grossPkg.netCwbPkr).toBe(220_000)
       expect(grossPkg.netInfantPkr).toBe(70_000)
-      expect(grossPkg.childWithoutBedPricePkr).toBe(240_000) // 220k + 20k markup
+      expect(grossPkg.cwbPkr).toBe(240_000) // 220k + 20k markup
       expect(
         (grossHarness.upsertedSyncItems[0]?.payloadJson as Record<string, unknown>)
           ?.commissionNormalizedPkr
@@ -747,12 +762,12 @@ describe("Spec 0074: 8-Vendor Registry, Travel Network (:8795), Commission Engin
         todayPktIso: "2026-12-24",
       })
 
-      const preNetPkg = preNetHarness.insertedPackages[0]!
+      const preNetPkg = preNetHarness.insertedOptions[0]!
       expect(preNetPkg.netSharingPkr).toBe(270_000)
       expect(preNetPkg.netQuadPkr).toBe(280_000)
-      expect(preNetPkg.netChildWithoutBedPkr).toBe(220_000)
+      expect(preNetPkg.netCwbPkr).toBe(220_000)
       expect(preNetPkg.netInfantPkr).toBe(70_000)
-      expect(preNetPkg.sharingPricePkr).toBe(290_000)
+      expect(preNetPkg.sharingPkr).toBe(290_000)
     })
 
     it("Q2 corrupt CWB guard coerces 2,050,000 PKR (groupId 10919) and cwb > sharing to null with warnings without quarantining the flight group", async () => {
@@ -837,11 +852,11 @@ describe("Spec 0074: 8-Vendor Registry, Travel Network (:8795), Commission Engin
       expect(summary.quarantinedCount).toBe(0)
       expect(summary.autoPublishedPackages).toBe(1)
       expect(summary.warnings?.length).toBe(2)
-      expect(harness.insertedPackages).toHaveLength(1)
-      expect(harness.insertedPackages[0]?.netSharingPkr).toBe(270_000)
-      expect(harness.insertedPackages[0]?.netChildWithoutBedPkr).toBeNull()
-      expect(harness.insertedPackages[0]?.childWithoutBedPricePkr).toBe(0)
-      expect(harness.insertedPackages[0]?.netInfantPkr).toBe(70_000)
+      expect(harness.insertedOptions).toHaveLength(1)
+      expect(harness.insertedOptions[0]?.netSharingPkr).toBe(270_000)
+      expect(harness.insertedOptions[0]?.netCwbPkr).toBeNull()
+      expect(harness.insertedOptions[0]?.cwbPkr).toBeNull()
+      expect(harness.insertedOptions[0]?.netInfantPkr).toBe(70_000)
     })
   })
 
@@ -988,52 +1003,57 @@ describe("Spec 0074: 8-Vendor Registry, Travel Network (:8795), Commission Engin
     it("recalculateSupplierInventoryTx adjusts per-category ticket nets and all_complete_packages bed nets while skipping land_only & CWB/infant", async () => {
       const executedSql: Array<{ sql: string; params: unknown[] }> = []
 
-      const pkgRows = [
+      const optionUpdatePatches: Array<Record<string, unknown>> = []
+      const v2OptionRows = [
         {
-          id: "11111111-1111-4111-8111-000000000074",
-          supplierId: "sup-tvn-recalc",
+          option: {
+            id: "11111111-1111-4111-8111-000000000074",
+            optionCode: "TVN-OPT-1",
+            supplierId: "sup-tvn-recalc",
+            upstreamSource: "travelnetwork-umrah",
+            lockRetailPrices: false,
+            customMarkupMode: null,
+            netSharingPkr: 270_000,
+            netQuintPkr: null,
+            netQuadPkr: 280_000,
+            netTriplePkr: 300_000,
+            netDoublePkr: 340_000,
+            netCwbPkr: 220_000,
+            netInfantPkr: 70_000,
+            sharingPkr: 290_000,
+            quintPkr: null,
+            quadPkr: 300_000,
+            triplePkr: 320_000,
+            doublePkr: 360_000,
+            cwbPkr: 240_000,
+            infantPkr: 75_000,
+          },
           packageMode: "with_flight",
-          upstreamSource: "travelnetwork-umrah",
-          lockRetailPrices: false,
-          hasCustomMarkup: false,
-          netSharingPkr: 270_000,
-          netQuintPkr: null,
-          netQuadPkr: 280_000,
-          netTriplePkr: 300_000,
-          netDoublePkr: 340_000,
-          netChildWithoutBedPkr: 220_000,
-          netInfantPkr: 70_000,
-          sharingPricePkr: 290_000,
-          quintPricePkr: 0,
-          quadPricePkr: 300_000,
-          triplePricePkr: 320_000,
-          doublePricePkr: 360_000,
-          childWithoutBedPricePkr: 240_000,
-          infantPricePkr: 75_000,
-          multiHotelOptions: [],
         },
         {
-          id: "22222222-2222-4222-8222-000000000074",
-          supplierId: "sup-tvn-recalc",
+          option: {
+            id: "22222222-2222-4222-8222-000000000074",
+            optionCode: "TVN-OPT-2",
+            supplierId: "sup-tvn-recalc",
+            upstreamSource: "travelnetwork-land",
+            lockRetailPrices: false,
+            customMarkupMode: null,
+            netSharingPkr: 100_000,
+            netQuintPkr: null,
+            netQuadPkr: 110_000,
+            netTriplePkr: 120_000,
+            netDoublePkr: 130_000,
+            netCwbPkr: null,
+            netInfantPkr: null,
+            sharingPkr: 120_000,
+            quintPkr: null,
+            quadPkr: 130_000,
+            triplePkr: 140_000,
+            doublePkr: 150_000,
+            cwbPkr: null,
+            infantPkr: null,
+          },
           packageMode: "land_only",
-          upstreamSource: "travelnetwork-land",
-          lockRetailPrices: false,
-          hasCustomMarkup: false,
-          netSharingPkr: 100_000,
-          netQuintPkr: null,
-          netQuadPkr: 110_000,
-          netTriplePkr: 120_000,
-          netDoublePkr: 130_000,
-          netChildWithoutBedPkr: null,
-          netInfantPkr: null,
-          sharingPricePkr: 120_000,
-          quintPricePkr: 0,
-          quadPricePkr: 130_000,
-          triplePricePkr: 140_000,
-          doublePricePkr: 150_000,
-          childWithoutBedPricePkr: 0,
-          infantPricePkr: 0,
-          multiHotelOptions: [],
         },
       ]
 
@@ -1069,7 +1089,11 @@ describe("Spec 0074: 8-Vendor Registry, Travel Network (:8795), Commission Engin
       const fakeTx = {
         select: () => ({
           from: (table: unknown) => {
-            if (table === schema.groupPackages) return makeChainableResult(pkgRows)
+            if (table === schema.umrahPackageOptions) {
+              return {
+                innerJoin: () => makeChainableResult(v2OptionRows),
+              }
+            }
             if (table === schema.groupTickets) return makeChainableResult(ticketRows)
             return makeChainableResult([])
           },
@@ -1078,11 +1102,16 @@ describe("Spec 0074: 8-Vendor Registry, Travel Network (:8795), Commission Engin
           executedSql.push(pgDialect.sqlToQuery(query))
           return { rows: [] }
         },
-        update: () => ({
-          set: () => ({
-            where: () => ({
-              returning: async () => [{ inventoryRevision: 43 }],
-            }),
+        update: (table: unknown) => ({
+          set: (vals: Record<string, unknown>) => ({
+            where: () => {
+              if (table === schema.umrahPackageOptions) {
+                optionUpdatePatches.push(vals)
+              }
+              return {
+                returning: async () => [{ inventoryRevision: 43 }],
+              }
+            },
           }),
         }),
       }
@@ -1110,12 +1139,10 @@ describe("Spec 0074: 8-Vendor Registry, Travel Network (:8795), Commission Engin
       expect(res.updatedPackagesCount).toBe(2)
       expect(res.updatedTicketsCount).toBe(2)
 
-      const pkgUpdateQuery = executedSql.find((q) =>
-        q.sql.includes("UPDATE group_packages")
-      )
-      expect(pkgUpdateQuery?.params).toContain(265_000) // with_flight netSharing 270k - 5k
-      expect(pkgUpdateQuery?.params).toContain(285_000) // with_flight retail 265k + 20k
-      expect(pkgUpdateQuery?.params).toContain(100_000) // land_only netSharing untouched!
+      expect(optionUpdatePatches).toHaveLength(2)
+      expect(optionUpdatePatches[0]?.netSharingPkr).toBe(265_000) // with_flight netSharing 270k - 5k
+      expect(optionUpdatePatches[0]?.sharingPkr).toBe(285_000) // with_flight retail 265k + 20k
+      expect(optionUpdatePatches[1]?.netSharingPkr).toBe(100_000) // land_only netSharing untouched!
 
       const tktUpdateQuery = executedSql.find((q) =>
         q.sql.includes("UPDATE group_tickets")
@@ -1399,7 +1426,7 @@ describe("Spec 0074: 8-Vendor Registry, Travel Network (:8795), Commission Engin
   // covers: AC-11
   describe("AC-11: 8-Vendor Runner Transport, State Upgrade & Travel Network Cycle", () => {
     it("registers travelnetwork (:8795, pure HTTP) across RUNNER_VENDOR_KEYS, CLI args, state schema, and executes 2-GET delta sync", async () => {
-      expect(RUNNER_VENDOR_KEYS).toHaveLength(8)
+      expect(RUNNER_VENDOR_KEYS).toHaveLength(12)
       expect(RUNNER_VENDOR_KEYS).toContain("travelnetwork")
       expect(normalizeRunnerVendorKey("tvn")).toBe("travelnetwork")
       expect(normalizeRunnerVendorKey("travel-network")).toBe("travelnetwork")
