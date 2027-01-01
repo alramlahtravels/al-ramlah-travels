@@ -1590,6 +1590,16 @@ export async function saveDirectBookingPricingAction(rawInput: unknown) {
           { now }
         )
         if (approvedDrift.requiresConfirmation) {
+          const seatShortfall = approvedDrift.issues.find(
+            (issue) => issue.code === "SEATS_INSUFFICIENT"
+          )
+          if (seatShortfall) {
+            return {
+              success: false as const,
+              code: "INSUFFICIENT_SEATS" as const,
+              error: seatShortfall.message,
+            }
+          }
           if (!isSuperAdmin) {
             return {
               success: false as const,
@@ -2003,6 +2013,16 @@ export async function updateApplicationStatus(rawInput: unknown) {
           { now }
         )
         if (approvedDrift.requiresConfirmation) {
+          const seatShortfall = approvedDrift.issues.find(
+            (issue) => issue.code === "SEATS_INSUFFICIENT"
+          )
+          if (seatShortfall) {
+            return {
+              success: false as const,
+              code: "INSUFFICIENT_SEATS" as const,
+              error: seatShortfall.message,
+            }
+          }
           if (!isSuperAdmin) {
             return {
               success: false as const,

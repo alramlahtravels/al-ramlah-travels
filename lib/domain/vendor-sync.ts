@@ -24,6 +24,7 @@ import {
   getVendorPrefixRegex,
   getVendorSuffixRegex,
   hasResoldStagingScope,
+  isDirtyVendorBatchCode,
   RESOLD_UPSTREAM_DIRECT_ADAPTER_MAP,
   supportsSupplierCommission as registrySupportsSupplierCommission,
   supportsSupplierTicketCommission as registrySupportsSupplierTicketCommission,
@@ -6048,7 +6049,7 @@ export async function autoPublishStagedSyncItemsTx(
     }
 
     for (const fg of fgIndexRows) {
-      if (VENDOR_PREFIX_SLUG_OR_CODE_RE.test(fg.batchCode)) {
+      if (isDirtyVendorBatchCode(fg.batchCode)) {
         const hash8 = buildNeutralIdentityHash(
           fg.supplierId,
           fg.vendorExternalRef || fg.id

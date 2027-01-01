@@ -997,4 +997,134 @@ describe("Spec 0069 (Slice 90): SEO Truthfulness, Public Storefront, Booking & V
     expect(trackerSrc).toContain("buildPublicPassengerManifestSummary")
     expect(trackerSrc).not.toContain("app.bedAndSeatCount")
   })
+
+  it("increments (+1) overnight arrival calendar dates, masks legacy ART-SAER batch codes at render, and avoids mismatched duration back-pill labels", () => {
+    const overnightFlight: PublicFlightGroupCardDto = {
+      packageId: "pkg-overnight-01",
+      departureId: "dep-overnight-01",
+      slug: "14-day-umrah-lahore-pf-716-2027-01-01",
+      batchCode: "ART-SAER-FLIGHT-PORTAL-6A47F-98EA52EA",
+      title: "14 Days Umrah Package Economy from Lahore",
+      tier: "economy",
+      packageMode: "with_flight",
+      durationDays: 14,
+      makkahNights: 7,
+      madinahNights: 7,
+      gatewayCode: "LHE",
+      gatewayCityName: "Lahore",
+      arrivalAirportCode: "JED",
+      returnAirportCode: "JED",
+      sectorSummary: "LHE-JED-LHE",
+      airlineName: "AirSial",
+      airlineIataCode: "PF",
+      airlineLogoUrl: null,
+      outboundFlightNumber: "PF716",
+      outboundDate: "2027-01-01",
+      outboundDepartureTime: "21:20",
+      outboundArrivalTime: "01:35",
+      outboundArrivesNextDay: true,
+      outboundTimeWindow: "evening",
+      returnFlightNumber: "PF717",
+      returnDate: "2027-01-15",
+      returnDepartureTime: "02:50",
+      returnArrivalTime: "09:55",
+      returnArrivesNextDay: false,
+      baggageAllowance: "Out: 20 KG · Ret: 30 KG",
+      mealIncluded: true,
+      isDirect: true,
+      stopsCount: 0,
+      seatsRemaining: 1,
+      totalSeats: 10,
+      departureStatus: "filling_fast",
+      includesVisa: true,
+      includesTransport: true,
+      includesZiyarat: false,
+      giftedInclusions: [],
+      totalOptionsCount: 1,
+      matchingOptionsCount: 1,
+      lowestMatchingPkr: 302233,
+      lowestMatchingRoomType: "sharing",
+      previewOption: {
+        optionCode: "OPT-OVERNIGHT-01",
+        title: "Qaseed Al Khair & Rou Khair",
+        makkahNights: 7,
+        madinahNights: 7,
+        makkahHotelName: "Qaseed Al Khair",
+        makkahStars: 3,
+        makkahDistanceMeters: 650,
+        makkahDistanceLabel: "650m Shuttle",
+        makkahDistanceBand: "shuttle",
+        makkahRoad: null,
+        makkahIsShuttle: true,
+        makkahHotelId: "h-mak-1",
+        makkahHotelImageUrl: null,
+        makkahGoogleMapsUrl: null,
+        madinahHotelName: "Rou Khair",
+        madinahStars: 3,
+        madinahDistanceMeters: 400,
+        madinahDistanceLabel: "400m Haram",
+        madinahDistanceBand: "300_to_600m",
+        madinahRoad: null,
+        madinahIsShuttle: false,
+        madinahHotelId: "h-mad-1",
+        madinahHotelImageUrl: null,
+        madinahGoogleMapsUrl: null,
+        seatsRemaining: 1,
+        includesVisa: true,
+        includesTransport: true,
+        includesZiyarat: false,
+        giftedInclusions: [],
+        mealIncluded: true,
+        baggageAllowance: "Out: 20 KG · Ret: 30 KG",
+        sourcePackageId: "pkg-overnight-01",
+        sourceDepartureId: "dep-overnight-01",
+        sharingPricePkr: 302233,
+        quintPricePkr: 0,
+        quadPricePkr: 315181,
+        triplePricePkr: 335708,
+        doublePricePkr: 377808,
+        childWithoutBedPricePkr: 252025,
+        infantPricePkr: 72230,
+        lowestPositivePricePkr: 302233,
+        lowestPositiveRoomType: "sharing",
+      },
+      closestMakkahMeters: 650,
+      infantPricePkr: 72230,
+      isFeatured: false,
+    }
+
+    const html = renderToStaticMarkup(
+      React.createElement(UmrahPackageDetailShowcase, {
+        pkgTitle: "14 Days Umrah Package Economy From lahore (Jeddah)",
+        tierLabel: "Value Saver Economy",
+        initialFlight: overnightFlight,
+        options: [overnightFlight.previewOption!],
+        dynamicServiceInclusions: ["Saudi E-Visa", "Ground Transfers"],
+        giftedInclusions: [],
+        includesVisa: true,
+        includesTransport: true,
+        includesZiyarat: false,
+        agencyWhatsapp: DEFAULT_COMPANY_INFO.primaryWhatsapp,
+        agencyPhone: DEFAULT_COMPANY_INFO.primaryWhatsapp,
+        backHubHref: "/umrah-packages/from-lahore",
+        backHubLabel: "All Packages from Lahore",
+      })
+    )
+
+    // Lowercase vendor city name normalized to Title Case in H1
+    expect(html).toContain("14 Days Umrah Package Economy From Lahore (Jeddah)")
+    expect(html).not.toContain("From lahore")
+    // Departure shows 1 Jan 2027, (+1) Arrival increments cleanly to 2 Jan 2027
+    expect(html).toContain("Fri, 1 Jan 2027")
+    expect(html).toContain("Sat, 2 Jan 2027")
+    // Legacy vendor batch code is neutralized on render with zero SAER/PORTAL leak
+    expect(html).toContain("ART-UF-98EA52EA")
+    expect(html).not.toContain("SAER")
+    expect(html).not.toContain("PORTAL")
+
+    // Detail page guards back-pill label against bucket mismatch (e.g. 14d vs 15d facet)
+    const slugPageSrc = readWebFile("app/(public)/umrah-packages/[slug]/page.tsx")
+    expect(slugPageSrc).toContain("hasExactDurationFacetMatch")
+    expect(slugPageSrc).toContain("All Packages from ${primaryGatewayInfo.cityName}")
+  })
 })

@@ -9,7 +9,10 @@ import {
   extractPgErrorCode,
   inspectPgErrorCodeForDiagnostics,
 } from "@/lib/domain/pg-error-diagnostics"
+import { isDirtyVendorBatchCode } from "@/lib/domain/vendor-registry"
 import { maskPublicVendorCode } from "@/lib/umrah/display-formatters"
+import { buildMaskedBatchCode } from "@/lib/v2-engine/v2-sync-bridge"
+import { maskVendorCodePrefix } from "@/lib/v2-engine/vendor-policy"
 
 const UNIT_DIR = path.dirname(fileURLToPath(import.meta.url))
 const WEB_ROOT = path.resolve(UNIT_DIR, "../..")
@@ -190,5 +193,39 @@ describe("Spec 0062 (AC-5, AC-6): Public Visa SAR Redaction, Server Action Secur
     expect(maskPublicVendorCode("ART-999")).toBe("ART-999")
     expect(maskPublicVendorCode("")).toBe("")
     expect(maskPublicVendorCode(null)).toBe("")
+  })
+
+  // covers: AC-6
+  it("prevents and neutralizes embedded ART-<VENDOR>-PORTAL batch code leaks across writer and reader guards", () => {
+    const generated = buildMaskedBatchCode(
+      "sup-saer-01",
+      "saer-flight-portal_6a47f3cfcb7e30814815e0c8_12345"
+    )
+    expect(generated).toMatch(/^ART-UF-[A-F0-9]{8}$/)
+    expect(generated).not.toMatch(/SAER|PORTAL|JINNAH|SKYPASS|UPSKY|TFC|KPT/i)
+
+    expect(
+      maskPublicVendorCode("ART-SAER-FLIGHT-PORTAL-6A47F-98EA52EA")
+    ).toBe("ART-UF-98EA52EA")
+    expect(
+      maskVendorCodePrefix("ART-SAER-FLIGHT-PORTAL-6A47F-98EA52EA")
+    ).toBe("ART-UF-98EA52EA")
+    expect(
+      maskPublicVendorCode("SAER-FLIGHT-PORTAL-6A47F-98EA52EA")
+    ).toBe("ART-UF-98EA52EA")
+    expect(
+      maskPublicVendorCode("ART-JINNAH-PKG-99-ABCD1234")
+    ).toBe("ART-UF-ABCD1234")
+    expect(maskPublicVendorCode("ART-UF-SKY1")).toBe("ART-UF-SKY1")
+    expect(maskPublicVendorCode("ART-UF-98EA52EA")).toBe("ART-UF-98EA52EA")
+    expect(maskPublicVendorCode("ART-TK-EEC0C1CD")).toBe("ART-TK-EEC0C1CD")
+
+    expect(
+      isDirtyVendorBatchCode("ART-SAER-FLIGHT-PORTAL-6A47F-98EA52EA")
+    ).toBe(true)
+    expect(isDirtyVendorBatchCode("SAER-1234")).toBe(true)
+    expect(isDirtyVendorBatchCode("ART-UF-98EA52EA")).toBe(false)
+    expect(isDirtyVendorBatchCode("ART-UF-SKY1")).toBe(false)
+    expect(isDirtyVendorBatchCode("ART-TK-EEC0C1CD")).toBe(false)
   })
 })

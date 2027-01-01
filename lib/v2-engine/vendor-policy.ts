@@ -1,4 +1,7 @@
-import { getVendorPrefixRegex } from "@/lib/domain/vendor-registry"
+import {
+  getEmbeddedArtVendorCodeRegex,
+  getVendorPrefixRegex,
+} from "@/lib/domain/vendor-registry"
 import type {
   D17Policy,
   V2CommissionSchedule,
@@ -655,19 +658,40 @@ export function isUnsolvedSaerPortalSource(
   )
 }
 
+const TRAILING_CODE_HASH_RE = /-([A-F0-9]{6,12})$/i
+const PORTAL_CODE_SEGMENT_RE = /(?:^|-)PORTAL(?:-|$)/i
+
 /**
  * Masks any V1 or V2 vendor batch/ticket code prefix to `"ART-"` by reusing
- * `getVendorPrefixRegex()` from `vendor-registry.ts`.
+ * `getVendorPrefixRegex()` and `getEmbeddedArtVendorCodeRegex()` from `vendor-registry.ts`.
  */
 export function maskVendorCodePrefix(rawCode: string): string {
   const trimmed = rawCode.trim()
   if (!trimmed) return ""
   const v1Re = getVendorPrefixRegex()
-  if (v1Re.test(trimmed)) {
-    return trimmed.replace(v1Re, "ART-")
+  let masked = trimmed
+  if (v1Re.test(masked)) {
+    masked = masked.replace(v1Re, "ART-")
+  } else if (V2_EXTRA_BATCH_PREFIX_RE.test(masked)) {
+    masked = masked.replace(V2_EXTRA_BATCH_PREFIX_RE, "ART-")
   }
-  if (V2_EXTRA_BATCH_PREFIX_RE.test(trimmed)) {
-    return trimmed.replace(V2_EXTRA_BATCH_PREFIX_RE, "ART-")
+  const embeddedRe = getEmbeddedArtVendorCodeRegex()
+  const hasEmbeddedVendor = embeddedRe.test(masked)
+  const hasPortalSegment = PORTAL_CODE_SEGMENT_RE.test(masked)
+  if (hasEmbeddedVendor || hasPortalSegment) {
+    const trailingHash = TRAILING_CODE_HASH_RE.exec(masked)?.[1]
+    if (trailingHash) {
+      return `ART-UF-${trailingHash.toUpperCase()}`
+    }
+    if (hasEmbeddedVendor) {
+      masked = masked.replace(embeddedRe, "ART-")
+    }
+    if (PORTAL_CODE_SEGMENT_RE.test(masked)) {
+      masked = masked
+        .replace(/-?PORTAL-?/gi, "-")
+        .replace(/-{2,}/g, "-")
+        .replace(/-+$/g, "")
+    }
   }
-  return trimmed
+  return masked
 }

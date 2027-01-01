@@ -899,6 +899,47 @@ export function getVendorBatchPrefixRegex(): RegExp {
   return new RegExp(`^(?:${ALL_PREFIX_TOKENS.join("|")})-`, "i")
 }
 
+const EXTRA_EMBEDDED_VENDOR_CODE_TOKENS: readonly string[] = Object.freeze([
+  "mct",
+  "alh",
+  "alhaider",
+  "asb",
+  "alsaboor",
+  "ams",
+  "amaar",
+  "tng",
+  "dir",
+  "portal",
+  "vendor",
+])
+
+/**
+ * Generates a fresh case-insensitive RegExp matching malformed `"ART-<VENDOR>-..."`
+ * or `"ART-PORTAL-..."` codes where raw vendor refs were interpolated after `"ART-"`.
+ * Intentionally does NOT match neutral codes like `"ART-UF-9901"`, `"ART-UF-SKY1"`,
+ * `"ART-TK-EEC0C1CD"`, or `"ART-999"`.
+ */
+export function getEmbeddedArtVendorCodeRegex(): RegExp {
+  const uniqueTokens = Array.from(
+    new Set([...ALL_PREFIX_TOKENS, ...EXTRA_EMBEDDED_VENDOR_CODE_TOKENS])
+  )
+  return new RegExp(`^ART-(?:${uniqueTokens.join("|")})-`, "i")
+}
+
+/**
+ * Returns true when a stored batch/ticket code exposes a leading vendor prefix,
+ * an embedded `"ART-<VENDOR>-..."` prefix, or an upstream `"-PORTAL-"` token.
+ */
+export function isDirtyVendorBatchCode(code: string | null | undefined): boolean {
+  const trimmed = (code ?? "").trim()
+  if (!trimmed) return false
+  return (
+    getVendorPrefixRegex().test(trimmed) ||
+    getEmbeddedArtVendorCodeRegex().test(trimmed) ||
+    /(?:^|-)PORTAL(?:-|$)/i.test(trimmed)
+  )
+}
+
 /**
  * Generates the PostgreSQL `REGEXP_REPLACE` pattern string for masking vendor
  * prefixes in staff SQL search predicates.

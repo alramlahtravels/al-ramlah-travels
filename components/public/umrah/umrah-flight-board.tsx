@@ -50,6 +50,7 @@ import {
   MadinahDomeIcon,
   SanctuaryHotelThumb,
 } from "@/components/public/umrah/haramain-sanctuary-icons"
+import { addDays } from "@/lib/domain/date-chaining"
 import { sanitizeGoogleMapsUrl } from "@/lib/domain/hotel-canonical"
 import { trackPublicEvent } from "@/lib/observability/analytics-events"
 import {
@@ -2979,7 +2980,14 @@ export function UmrahFlightBoardCard({
                     {formatAirportLabel(flight.arrivalAirportCode)}
                   </span>
                   <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                    {formatDisplayDate(flight.outboundDate, "Flexible")}
+                    {formatDisplayDate(
+                      outboundArrival.isNextDay &&
+                        flight.outboundDate &&
+                        /^\d{4}-\d{2}-\d{2}$/.test(flight.outboundDate.trim())
+                        ? addDays(flight.outboundDate.trim(), 1)
+                        : flight.outboundDate,
+                      "Flexible"
+                    )}
                   </span>
                 </div>
               </div>
@@ -3041,7 +3049,14 @@ export function UmrahFlightBoardCard({
                       <span className="font-mono">{flight.gatewayCode}</span>)
                     </span>
                     <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                      {formatDisplayDate(flight.returnDate, "Flexible")}
+                      {formatDisplayDate(
+                        returnArrival.isNextDay &&
+                          flight.returnDate &&
+                          /^\d{4}-\d{2}-\d{2}$/.test(flight.returnDate.trim())
+                          ? addDays(flight.returnDate.trim(), 1)
+                          : flight.returnDate,
+                        "Flexible"
+                      )}
                     </span>
                   </div>
                 </div>
@@ -6571,7 +6586,8 @@ export function UmrahFlightOptionsMatrix({
               variant="outline"
               className="border-gold-border bg-secondary font-mono text-xs font-semibold text-primary tabular-nums"
             >
-              {activeFlight.batchCode ?? activeFlight.gatewayCode}
+              {maskPublicVendorCode(activeFlight.batchCode) ||
+                activeFlight.gatewayCode}
               {activeFlight.outboundDate
                 ? ` (${formatDisplayDate(activeFlight.outboundDate)})`
                 : ""}

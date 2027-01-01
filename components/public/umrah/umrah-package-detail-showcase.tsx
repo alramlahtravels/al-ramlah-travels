@@ -49,12 +49,14 @@ import {
 import { Button } from "@/components/ui/button"
 import { formatPkPhoneDisplay, toTelHref } from "@/lib/company-info"
 import { BRAND_ARABIC_NAME } from "@/lib/constants/brand"
+import { addDays } from "@/lib/domain/date-chaining"
 import { sanitizeGoogleMapsUrl } from "@/lib/domain/hotel-canonical"
 import {
   formatAirlineShortName,
   formatHotelDisplayName,
   formatPublicHotelDistanceLabel,
   maskPublicVendorCode,
+  normalizePublicCityCasing,
 } from "@/lib/umrah/display-formatters"
 import type {
   PublicFlightGroupCardDto,
@@ -209,6 +211,16 @@ function formatDateShort(iso: string | null | undefined): string {
     year: "numeric",
     timeZone: "UTC",
   }).format(dt)
+}
+
+function resolveArrivalDateIso(
+  departureIso: string | null | undefined,
+  isNextDay: boolean
+): string | null | undefined {
+  if (!departureIso || !isNextDay) return departureIso
+  const trimmed = departureIso.trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return departureIso
+  return addDays(trimmed, 1)
 }
 
 function formatArrivalTimeDisplay(
@@ -971,7 +983,7 @@ export function UmrahPackageDetailShowcase({
         </div>
 
         <h1 className="font-heading text-2xl font-bold tracking-[-0.02em] text-balance text-primary sm:text-3xl lg:text-4xl">
-          {pkgTitle}
+          {normalizePublicCityCasing(pkgTitle)}
         </h1>
 
         {/* Signature Boarding-Pass Card */}
@@ -999,7 +1011,12 @@ export function UmrahPackageDetailShowcase({
                       </span>
                     ) : null}
                     <span className="font-mono tabular-nums">
-                      {formatDateShort(activeFlight.outboundDate)}
+                      {formatDateShort(
+                        resolveArrivalDateIso(
+                          activeFlight.outboundDate,
+                          outboundArrival.isNextDay
+                        )
+                      )}
                     </span>
                   </div>
                 </div>
@@ -1082,7 +1099,12 @@ export function UmrahPackageDetailShowcase({
                       </span>
                     ) : null}
                     <span className="font-mono tabular-nums">
-                      {formatDateShort(activeFlight.outboundDate)}
+                      {formatDateShort(
+                        resolveArrivalDateIso(
+                          activeFlight.outboundDate,
+                          outboundArrival.isNextDay
+                        )
+                      )}
                     </span>
                   </div>
                 </div>
@@ -1286,7 +1308,8 @@ export function UmrahPackageDetailShowcase({
                   <span className="rounded-full bg-secondary px-3 py-1 text-xs font-semibold text-primary">
                     Batch{" "}
                     <span className="font-mono tabular-nums">
-                      {activeFlight.batchCode}
+                      {maskPublicVendorCode(activeFlight.batchCode) ||
+                        activeFlight.batchCode}
                     </span>
                   </span>
                 ) : null}

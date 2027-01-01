@@ -1,5 +1,6 @@
 import type { FlightSegmentsJson } from "@/db/schema/jsonb-parsers"
 import {
+  getEmbeddedArtVendorCodeRegex,
   getVendorBatchPrefixRegex,
   normalizeCanonicalFlightCodeToken,
 } from "@/lib/domain/vendor-registry"
@@ -161,6 +162,42 @@ export function formatPublicHotelDistanceLabel(
   return trimmed
 }
 
+const PUBLIC_CITY_TITLE_CASING_MAP: Readonly<Record<string, string>> = {
+  lahore: "Lahore",
+  karachi: "Karachi",
+  islamabad: "Islamabad",
+  rawalpindi: "Rawalpindi",
+  multan: "Multan",
+  sialkot: "Sialkot",
+  peshawar: "Peshawar",
+  faisalabad: "Faisalabad",
+  quetta: "Quetta",
+  makkah: "Makkah",
+  madinah: "Madinah",
+  medina: "Madinah",
+  jeddah: "Jeddah",
+  riyadh: "Riyadh",
+  dammam: "Dammam",
+  taif: "Taif",
+}
+
+const PUBLIC_CITY_LOWER_RE =
+  /\b(lahore|karachi|islamabad|rawalpindi|multan|sialkot|peshawar|faisalabad|quetta|makkah|madinah|medina|jeddah|riyadh|dammam|taif)\b/gi
+
+/**
+ * Normalizes lowercase vendor city names inside public package headlines
+ * (e.g., `"14 Days Umrah Package Economy From lahore"` -> `"14 Days Umrah Package Economy From Lahore"`).
+ */
+export function normalizePublicCityCasing(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ""
+  return trimmed.replace(PUBLIC_CITY_LOWER_RE, (match) => {
+    // Preserve deliberate ALL-CAPS tokens only if whole title is not lowercase;
+    // for mixed/lowercase vendor tokens like "lahore" or "karachi", always title-case.
+    return PUBLIC_CITY_TITLE_CASING_MAP[match.toLowerCase()] ?? match
+  })
+}
+
 /**
  * Cleans verbose vendor-generated package titles like
  * `"21 Days Umrah Package from Lahore (Pakistan International Airlines PK 759)"`
@@ -172,7 +209,9 @@ export function formatPublicUmrahTitle(options: {
   gatewayCityName?: string | null
   packageMode?: string | null
 }): string {
-  const raw = options.title.replace(/\s+/g, " ").trim()
+  const raw = normalizePublicCityCasing(
+    options.title.replace(/\s+/g, " ").trim()
+  )
   // Strip verbose parenthetical airline + flight number suffixes since the card displays the real airline logo + flight code directly
   const stripped = raw
     .replace(
@@ -190,20 +229,42 @@ export function formatPublicUmrahTitle(options: {
     return `${options.durationDays} Days Land-Only Umrah`
   }
   return city
-    ? `${options.durationDays} Days Umrah from ${city}`
+    ? `${options.durationDays} Days Umrah from ${normalizePublicCityCasing(city)}`
     : `${options.durationDays} Days Umrah Package`
 }
 
 const VENDOR_BATCH_PREFIX_RE = getVendorBatchPrefixRegex()
+const EMBEDDED_ART_VENDOR_CODE_RE = getEmbeddedArtVendorCodeRegex()
+const TRAILING_HEX_HASH_RE = /-([A-F0-9]{6,12})$/i
+const PORTAL_SEGMENT_RE = /(?:^|-)PORTAL(?:-|$)/i
 
 /**
  * Replaces leading vendor batch/reference prefixes generated from `VENDOR_REGISTRY`
- * with the agency-neutral `"ART-"` prefix for public DTOs.
+ * with the agency-neutral `"ART-"` prefix for public DTOs, and collapses legacy
+ * `"ART-<VENDOR>-..."` or `"-PORTAL-"` leaks into neutral `"ART-UF-<HASH>"` codes.
  */
 export function maskPublicVendorCode(code: string | null | undefined): string {
   const trimmed = (code ?? "").trim()
   if (!trimmed) return ""
-  return trimmed.replace(VENDOR_BATCH_PREFIX_RE, "ART-")
+  let masked = trimmed.replace(VENDOR_BATCH_PREFIX_RE, "ART-")
+  const hasEmbeddedVendor = EMBEDDED_ART_VENDOR_CODE_RE.test(masked)
+  const hasPortalSegment = PORTAL_SEGMENT_RE.test(masked)
+  if (hasEmbeddedVendor || hasPortalSegment) {
+    const trailingHash = TRAILING_HEX_HASH_RE.exec(masked)?.[1]
+    if (trailingHash) {
+      return `ART-UF-${trailingHash.toUpperCase()}`
+    }
+    if (hasEmbeddedVendor) {
+      masked = masked.replace(EMBEDDED_ART_VENDOR_CODE_RE, "ART-")
+    }
+    if (PORTAL_SEGMENT_RE.test(masked)) {
+      masked = masked
+        .replace(/-?PORTAL-?/gi, "-")
+        .replace(/-{2,}/g, "-")
+        .replace(/-+$/g, "")
+    }
+  }
+  return masked
 }
 
 /**

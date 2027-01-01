@@ -14,9 +14,9 @@ describe("P0 PostgreSQL 53300, pg Concurrency, RSC Prefetch & Rage-Click UX Hard
     expect(src).not.toMatch(/Promise\.all\s*\(/)
   })
 
-  it("caps flight-matrix vendor sync fetch concurrency to 1 and wires Sentry + 53300 failure backoff", () => {
+  it("chunks V2 stay-leg reads safely and wires Sentry + 53300 failure backoff", () => {
     const src = readWebFile("lib/umrah/flight-matrix-engine.ts")
-    expect(src).toMatch(/SYNC_FETCH_CONCURRENCY\s*=\s*1\b/)
+    expect(src).toContain("fetchMatrixStayLegsChunked")
     expect(src).toContain('import * as Sentry from "@sentry/nextjs"')
     expect(src).toContain("Sentry.captureException")
     expect(src).toContain("export function isDbConnectionExhaustionError")

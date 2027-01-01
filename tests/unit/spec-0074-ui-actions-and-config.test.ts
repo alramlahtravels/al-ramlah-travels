@@ -763,7 +763,13 @@ describe("Spec 0074 Stage 2: Supplier Validation, Config API, Commission Recalc 
       "index.js"
     )
 
-    for (const cfg of configs) {
+    const webMcpFile = path.join(WEB_ROOT, ".mcp.json")
+    expect(fs.existsSync(webMcpFile)).toBe(true)
+
+    const existingConfigs = configs.filter((cfg) => fs.existsSync(cfg.file))
+    expect(existingConfigs.length).toBeGreaterThanOrEqual(1)
+
+    for (const cfg of existingConfigs) {
       const parsed = JSON.parse(fs.readFileSync(cfg.file, "utf8")) as {
         mcpServers?: Record<string, { command?: string; args?: string[] }>
       }

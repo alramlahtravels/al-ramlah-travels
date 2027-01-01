@@ -4311,7 +4311,7 @@ async function runSingleVendorCycle(params: {
       }
     }
 
-    // Spec 0068 BUG-12 + independent per-vertical health: proceed if EITHER packages or tickets are non-empty, explicitly empty-scoped, or force-reconciled
+    // Spec 0068 BUG-12 + independent per-vertical health: proceed if packages, tickets, or rate-card catalog are non-empty, explicitly empty-scoped, or force-reconciled
     const packageScanHealthy =
       summaryPackages.length > 0 ||
       explicitEmptyPackageScope ||
@@ -4320,7 +4320,11 @@ async function runSingleVendorCycle(params: {
       summaryTickets.length > 0 ||
       explicitEmptyTicketScope ||
       args.forceReconcile
-    if (!packageScanHealthy && !ticketScanHealthy) {
+    const catalogScanHealthy =
+      (summaryCatalog?.hotels?.length ?? 0) > 0 ||
+      (summaryCatalog?.visas?.length ?? 0) > 0 ||
+      (summaryCatalog?.transports?.length ?? 0) > 0
+    if (!packageScanHealthy && !ticketScanHealthy && !catalogScanHealthy) {
       logger.log(
         "warn",
         `${vendor}.summary_empty`,

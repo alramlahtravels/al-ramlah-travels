@@ -1165,17 +1165,25 @@ export default async function UmrahPackageDetailPage({
     { label: pkg.title, href: `/umrah-packages/${pkg.slug}` },
   ]
 
+  const hasExactDurationFacetMatch =
+    Boolean(durationFacetDays) &&
+    Number(durationFacetDays) === Math.round(pkg.durationDays)
+
   const backHubHref =
-    primaryGatewayInfo && resolvedEvergreenHubPath && durationFacetDays
+    primaryGatewayInfo &&
+    resolvedEvergreenHubPath &&
+    hasExactDurationFacetMatch
       ? resolvedEvergreenHubPath
       : primaryGatewayInfo
         ? `/umrah-packages/${primaryGatewayInfo.routeSegment}`
         : "/umrah-packages"
   const backHubLabel =
-    primaryGatewayInfo && resolvedEvergreenHubPath && durationFacetDays
+    primaryGatewayInfo &&
+    resolvedEvergreenHubPath &&
+    hasExactDurationFacetMatch
       ? `${durationFacetDays} Days from ${primaryGatewayInfo.cityName}`
       : primaryGatewayInfo
-        ? `From ${primaryGatewayInfo.cityName}`
+        ? `All Packages from ${primaryGatewayInfo.cityName}`
         : "All Umrah Packages"
   const initialSeatsCount =
     leadOptionForLd?.seatsRemaining ?? flight.seatsRemaining

@@ -13,13 +13,13 @@ import {
   type VendorSyncSchemaVersion,
 } from "./types"
 
-const MAX_PACKAGES_PER_CHUNK = 20
+const MAX_PACKAGES_PER_CHUNK = 10
 const MAX_TICKETS_PER_CHUNK = 250
 export const MAX_PACKAGE_CHUNK_BYTES = 2_000_000
 export const MAX_VENDOR_SYNC_CHUNK_BYTES = 3_500_000
 export const DEFAULT_DROP_BREAKER_RATIO = 0.5
 export const DEFAULT_DROP_BREAKER_CONFIRMATIONS = 2
-export const CHUNK_POST_TIMEOUT_MS = 65_000
+export const CHUNK_POST_TIMEOUT_MS = 120_000
 const MIN_CHUNK_DELAY_MS = 2_500
 const DEFAULT_CHUNK_DELAY_MS = 2_600
 

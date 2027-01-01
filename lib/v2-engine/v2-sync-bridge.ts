@@ -25,10 +25,12 @@ import { suppliers, vendorRateLimitState } from "@/db/schema/suppliers"
 import { canonicalizeHotelName } from "@/lib/domain/hotel-canonical"
 import {
   getCanonicalVendorNameScrubRegex,
+  isDirtyVendorBatchCode,
   normalizeCanonicalFlightCodeToken,
   resolveVendorAdapter,
 } from "@/lib/domain/vendor-registry"
 import { normalizeRouteSlug } from "@/lib/seo/slugs"
+import { normalizePublicCityCasing } from "@/lib/umrah/display-formatters"
 import { buildNormalizedCanonicalFlightKey } from "@/lib/umrah/vendor-winner-comparator"
 import type {
   AlRamlahVendorSyncCalculatorCatalogV2,
@@ -117,6 +119,8 @@ export interface ExistingFlightGroupRef {
 
 export interface ExistingPackageOptionRef {
   readonly id: string
+  readonly slug?: string
+  readonly optionCode?: string
   readonly title?: string
   readonly tier?: UmrahOptionTier
   readonly giftedInclusions?: string[]
@@ -367,19 +371,12 @@ function shortStableHash(input: string, len = 10): string {
   return createHash("sha256").update(input, "utf8").digest("hex").slice(0, len)
 }
 
-function buildMaskedBatchCode(
+export function buildMaskedBatchCode(
   supplierId: string,
   vendorExternalRef: string
 ): string {
-  const cleanCore = vendorExternalRef
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 24)
   const hash = shortStableHash(`${supplierId}:${vendorExternalRef}`, 8).toUpperCase()
-  const code = cleanCore ? `ART-${cleanCore}-${hash}` : `ART-${hash}`
-  return code.slice(0, 48)
+  return `ART-UF-${hash}`
 }
 
 function buildOptionCode(supplierId: string, optionExternalRef: string): string {
@@ -1039,9 +1036,10 @@ export function mapSyncPackageToV2FlightGroupAndOptions(
       doublePkr,
     ])
 
-    const cleanTitle =
+    const cleanTitle = normalizePublicCityCasing(
       src.title.replace(scrubRe, " ").replace(/\s{2,}/g, " ").trim() ||
-      src.title.trim()
+        src.title.trim()
+    )
 
     const totalMakkahNights = Math.max(0, Math.round(src.makkahNights))
     const totalMadinahNights = Math.max(0, Math.round(src.madinahNights))
@@ -1669,39 +1667,100 @@ export async function mirrorVendorSyncPayloadToV2Tx(
     }
   }
 
-  // ---- Mirror packages -> umrah_flight_groups + umrah_package_options + umrah_package_stay_legs
-  for (const pkg of params.payload.packages) {
-    const [existingFg] = await tx
-      .select({
-        id: umrahFlightGroups.id,
-        bookedSeats: umrahFlightGroups.bookedSeats,
-        localUnconfirmedHolds: umrahFlightGroups.localUnconfirmedHolds,
-        departureDate: umrahFlightGroups.departureDate,
-        returnDate: umrahFlightGroups.returnDate,
-        outboundFlightNo: umrahFlightGroups.outboundFlightNo,
-        outboundDepTime: umrahFlightGroups.outboundDepTime,
-        outboundArrTime: umrahFlightGroups.outboundArrTime,
-        outboundArrivesNextDay: umrahFlightGroups.outboundArrivesNextDay,
-        returnFlightNo: umrahFlightGroups.returnFlightNo,
-        returnDepTime: umrahFlightGroups.returnDepTime,
-        returnArrTime: umrahFlightGroups.returnArrTime,
-        returnArrivesNextDay: umrahFlightGroups.returnArrivesNextDay,
-        viaAirportCode: umrahFlightGroups.viaAirportCode,
-      })
-      .from(umrahFlightGroups)
-      .where(
-        and(
-          eq(umrahFlightGroups.supplierId, params.supplierId),
-          eq(umrahFlightGroups.vendorExternalRef, pkg.vendorExternalRef.trim())
-        )
-      )
-      .limit(1)
+  const OPTION_UPSERT_BATCH_SIZE = 100
+  const STAY_LEG_UPSERT_BATCH_SIZE = 200
+  const RATE_CARD_INSERT_BATCH_SIZE = 100
 
-    const existingOptionsByRef = new Map<string, ExistingPackageOptionRef>()
-    if (existingFg) {
+  // ---- Pre-load all existing flight groups & options for this chunk in 2 batched SELECTs
+  const chunkPkgRefs = Array.from(
+    new Set(
+      params.payload.packages
+        .map((pkg) => pkg.vendorExternalRef.trim())
+        .filter((ref) => ref.length > 0)
+    )
+  )
+
+  type ExistingFgRow = {
+    id: string
+    batchCode: string
+    vendorExternalRef?: string
+    bookedSeats: number
+    localUnconfirmedHolds: number
+    departureDate: string | null
+    returnDate: string | null
+    outboundFlightNo: string | null
+    outboundDepTime: string | null
+    outboundArrTime: string | null
+    outboundArrivesNextDay: boolean
+    returnFlightNo: string | null
+    returnDepTime: string | null
+    returnArrTime: string | null
+    returnArrivesNextDay: boolean
+    viaAirportCode: string | null
+  }
+
+  const existingFgByRef = new Map<string, ExistingFgRow>()
+  if (chunkPkgRefs.length > 0) {
+    for (let i = 0; i < chunkPkgRefs.length; i += 200) {
+      const refBatch = chunkPkgRefs.slice(i, i + 200)
+      const fgRows = (await tx
+        .select({
+          id: umrahFlightGroups.id,
+          batchCode: umrahFlightGroups.batchCode,
+          vendorExternalRef: umrahFlightGroups.vendorExternalRef,
+          bookedSeats: umrahFlightGroups.bookedSeats,
+          localUnconfirmedHolds: umrahFlightGroups.localUnconfirmedHolds,
+          departureDate: umrahFlightGroups.departureDate,
+          returnDate: umrahFlightGroups.returnDate,
+          outboundFlightNo: umrahFlightGroups.outboundFlightNo,
+          outboundDepTime: umrahFlightGroups.outboundDepTime,
+          outboundArrTime: umrahFlightGroups.outboundArrTime,
+          outboundArrivesNextDay: umrahFlightGroups.outboundArrivesNextDay,
+          returnFlightNo: umrahFlightGroups.returnFlightNo,
+          returnDepTime: umrahFlightGroups.returnDepTime,
+          returnArrTime: umrahFlightGroups.returnArrTime,
+          returnArrivesNextDay: umrahFlightGroups.returnArrivesNextDay,
+          viaAirportCode: umrahFlightGroups.viaAirportCode,
+        })
+        .from(umrahFlightGroups)
+        .where(
+          and(
+            eq(umrahFlightGroups.supplierId, params.supplierId),
+            inArray(umrahFlightGroups.vendorExternalRef, refBatch)
+          )
+        )) as ExistingFgRow[]
+
+      for (const row of fgRows) {
+        const key =
+          typeof row.vendorExternalRef === "string" &&
+          row.vendorExternalRef.trim().length > 0
+            ? row.vendorExternalRef.trim()
+            : fgRows.length === 1 && refBatch.length === 1
+              ? refBatch[0]!
+              : null
+        if (key) {
+          existingFgByRef.set(key, row)
+        }
+      }
+    }
+  }
+
+  const existingOptionsByFgId = new Map<
+    string,
+    Map<string, ExistingPackageOptionRef>
+  >()
+  const existingFgIds = Array.from(
+    new Set(Array.from(existingFgByRef.values()).map((fg) => fg.id))
+  )
+  if (existingFgIds.length > 0) {
+    for (let i = 0; i < existingFgIds.length; i += 200) {
+      const idBatch = existingFgIds.slice(i, i + 200)
       const optRows = await tx
         .select({
           id: umrahPackageOptions.id,
+          flightGroupId: umrahPackageOptions.flightGroupId,
+          slug: umrahPackageOptions.slug,
+          optionCode: umrahPackageOptions.optionCode,
           vendorExternalRef: umrahPackageOptions.vendorExternalRef,
           title: umrahPackageOptions.title,
           tier: umrahPackageOptions.tier,
@@ -1724,11 +1783,26 @@ export async function mirrorVendorSyncPayloadToV2Tx(
           infantPkr: umrahPackageOptions.infantPkr,
         })
         .from(umrahPackageOptions)
-        .where(eq(umrahPackageOptions.flightGroupId, existingFg.id))
+        .where(inArray(umrahPackageOptions.flightGroupId, idBatch))
+
       for (const row of optRows) {
-        existingOptionsByRef.set(row.vendorExternalRef, row)
+        let fgOptMap = existingOptionsByFgId.get(row.flightGroupId)
+        if (!fgOptMap) {
+          fgOptMap = new Map<string, ExistingPackageOptionRef>()
+          existingOptionsByFgId.set(row.flightGroupId, fgOptMap)
+        }
+        fgOptMap.set(row.vendorExternalRef, row)
       }
     }
+  }
+
+  // ---- Mirror packages -> umrah_flight_groups + batched umrah_package_options + batched umrah_package_stay_legs
+  for (const pkg of params.payload.packages) {
+    const trimmedPkgRef = pkg.vendorExternalRef.trim()
+    const existingFg = existingFgByRef.get(trimmedPkgRef) ?? null
+    const existingOptionsByRef =
+      (existingFg ? existingOptionsByFgId.get(existingFg.id) : undefined) ??
+      new Map<string, ExistingPackageOptionRef>()
 
     const payloadCommissionAppliedRaw =
       params.payload.pricingModel?.commissionAppliedPkr ??
@@ -1812,9 +1886,14 @@ export async function mirrorVendorSyncPayloadToV2Tx(
         }
       }
 
+      const shouldNormalizeBatchCode = isDirtyVendorBatchCode(
+        existingFg.batchCode
+      )
+
       await tx
         .update(umrahFlightGroups)
         .set({
+          ...(shouldNormalizeBatchCode ? { batchCode: fg.batchCode } : {}),
           upstreamSource: fg.upstreamSource,
           canonicalFlightKey: fg.canonicalFlightKey,
           packageMode: fg.packageMode,
@@ -1899,65 +1978,155 @@ export async function mirrorVendorSyncPayloadToV2Tx(
     flightGroupsUpserted += 1
     flightGroupIdByRef[fg.vendorExternalRef] = flightGroupId
 
+    // Deduplicate mapped options by vendorExternalRef (last wins) to prevent PG 21000 in batched ON CONFLICT
+    const dedupedMappedOptionsMap = new Map<string, MappedPackageOptionRow>()
     for (const opt of mapped.options) {
-      const existingOpt = existingOptionsByRef.get(opt.vendorExternalRef)
-      let packageOptionId: string
+      dedupedMappedOptionsMap.set(opt.vendorExternalRef, opt)
+    }
+    const dedupedMappedOptions = Array.from(dedupedMappedOptionsMap.values())
 
+    const newOptionItems: MappedPackageOptionRow[] = []
+    const existingOptionItems: Array<{
+      opt: MappedPackageOptionRow
+      existing: ExistingPackageOptionRef
+    }> = []
+    for (const opt of dedupedMappedOptions) {
+      const existingOpt = existingOptionsByRef.get(opt.vendorExternalRef)
       if (existingOpt) {
-        const preserveCurated = existingOpt.lockCuratedHotels === true
-        await tx
-          .update(umrahPackageOptions)
-          .set({
-            title:
-              preserveCurated && existingOpt.title !== undefined
-                ? existingOpt.title
-                : opt.title,
-            tier:
-              preserveCurated && existingOpt.tier !== undefined
-                ? existingOpt.tier
-                : opt.tier,
-            rawOptionRef: opt.rawOptionRef,
-            upstreamSource: opt.upstreamSource,
-            priceBasis: opt.priceBasis,
-            comTypeFlag: opt.comTypeFlag,
-            commissionDeductionPkr: opt.commissionDeductionPkr,
-            totalMakkahNights: opt.totalMakkahNights,
-            totalMadinahNights: opt.totalMadinahNights,
-            hotelMealPlan: opt.hotelMealPlan,
-            includesVisa: opt.includesVisa,
-            includesTransport: opt.includesTransport,
-            includesZiyarat: opt.includesZiyarat,
-            giftedInclusions:
-              preserveCurated && existingOpt.giftedInclusions !== undefined
-                ? existingOpt.giftedInclusions
-                : opt.giftedInclusions,
-            roomOccupancyRulesJson: opt.roomOccupancyRulesJson,
-            isLeadOption: opt.isLeadOption,
-            isPublished: existingOpt.isPublished ?? opt.isPublished,
-            netSharingPkr: opt.netSharingPkr,
-            netQuintPkr: opt.netQuintPkr,
-            netQuadPkr: opt.netQuadPkr,
-            netTriplePkr: opt.netTriplePkr,
-            netDoublePkr: opt.netDoublePkr,
-            netCwbPkr: opt.netCwbPkr,
-            netInfantPkr: opt.netInfantPkr,
-            sharingPkr: opt.sharingPkr,
-            quintPkr: opt.quintPkr,
-            quadPkr: opt.quadPkr,
-            triplePkr: opt.triplePkr,
-            doublePkr: opt.doublePkr,
-            cwbPkr: opt.cwbPkr,
-            infantPkr: opt.infantPkr,
-            leadPricePkr: opt.leadPricePkr,
+        existingOptionItems.push({ opt, existing: existingOpt })
+      } else {
+        newOptionItems.push(opt)
+      }
+    }
+
+    const resolvedOptionIdByRef = new Map<string, string>()
+
+    // 1. Batched UPDATE (via ON CONFLICT DO UPDATE) for existing options
+    for (
+      let i = 0;
+      i < existingOptionItems.length;
+      i += OPTION_UPSERT_BATCH_SIZE
+    ) {
+      const batch = existingOptionItems.slice(i, i + OPTION_UPSERT_BATCH_SIZE)
+      const valuesBatch = batch.map(({ opt, existing }) => {
+        const preserveCurated = existing.lockCuratedHotels === true
+        return {
+          flightGroupId,
+          slug: existing.slug ?? opt.slug,
+          optionCode: existing.optionCode ?? opt.optionCode,
+          title:
+            preserveCurated && existing.title !== undefined
+              ? existing.title
+              : opt.title,
+          tier:
+            preserveCurated && existing.tier !== undefined
+              ? existing.tier
+              : opt.tier,
+          supplierId: opt.supplierId,
+          vendorExternalRef: opt.vendorExternalRef,
+          rawOptionRef: opt.rawOptionRef,
+          upstreamSource: opt.upstreamSource,
+          priceBasis: opt.priceBasis,
+          comTypeFlag: opt.comTypeFlag,
+          commissionDeductionPkr: opt.commissionDeductionPkr,
+          totalMakkahNights: opt.totalMakkahNights,
+          totalMadinahNights: opt.totalMadinahNights,
+          hotelMealPlan: opt.hotelMealPlan,
+          includesVisa: opt.includesVisa,
+          includesTransport: opt.includesTransport,
+          includesZiyarat: opt.includesZiyarat,
+          giftedInclusions:
+            preserveCurated && existing.giftedInclusions !== undefined
+              ? existing.giftedInclusions
+              : opt.giftedInclusions,
+          roomOccupancyRulesJson: opt.roomOccupancyRulesJson,
+          isLeadOption: opt.isLeadOption,
+          isFeatured: existing.isFeatured,
+          isPublished: existing.isPublished ?? opt.isPublished,
+          seoIndexable: existing.seoIndexable,
+          netSharingPkr: opt.netSharingPkr,
+          netQuintPkr: opt.netQuintPkr,
+          netQuadPkr: opt.netQuadPkr,
+          netTriplePkr: opt.netTriplePkr,
+          netDoublePkr: opt.netDoublePkr,
+          netCwbPkr: opt.netCwbPkr,
+          netInfantPkr: opt.netInfantPkr,
+          sharingPkr: opt.sharingPkr,
+          quintPkr: opt.quintPkr,
+          quadPkr: opt.quadPkr,
+          triplePkr: opt.triplePkr,
+          doublePkr: opt.doublePkr,
+          cwbPkr: opt.cwbPkr,
+          infantPkr: opt.infantPkr,
+          leadPricePkr: opt.leadPricePkr,
+          lastSyncedAt: now,
+          updatedAt: now,
+        }
+      })
+
+      await tx
+        .insert(umrahPackageOptions)
+        .values(valuesBatch)
+        .onConflictDoUpdate({
+          target: [
+            umrahPackageOptions.supplierId,
+            umrahPackageOptions.vendorExternalRef,
+          ],
+          set: {
+            title: sql`excluded.title`,
+            tier: sql`excluded.tier`,
+            rawOptionRef: sql`excluded.raw_option_ref`,
+            upstreamSource: sql`excluded.upstream_source`,
+            priceBasis: sql`excluded.price_basis`,
+            comTypeFlag: sql`excluded.com_type_flag`,
+            commissionDeductionPkr: sql`excluded.commission_deduction_pkr`,
+            totalMakkahNights: sql`excluded.total_makkah_nights`,
+            totalMadinahNights: sql`excluded.total_madinah_nights`,
+            hotelMealPlan: sql`excluded.hotel_meal_plan`,
+            includesVisa: sql`excluded.includes_visa`,
+            includesTransport: sql`excluded.includes_transport`,
+            includesZiyarat: sql`excluded.includes_ziyarat`,
+            giftedInclusions: sql`excluded.gifted_inclusions`,
+            roomOccupancyRulesJson: sql`excluded.room_occupancy_rules_json`,
+            isLeadOption: sql`excluded.is_lead_option`,
+            isPublished: sql`excluded.is_published`,
+            netSharingPkr: sql`excluded.net_sharing_pkr`,
+            netQuintPkr: sql`excluded.net_quint_pkr`,
+            netQuadPkr: sql`excluded.net_quad_pkr`,
+            netTriplePkr: sql`excluded.net_triple_pkr`,
+            netDoublePkr: sql`excluded.net_double_pkr`,
+            netCwbPkr: sql`excluded.net_cwb_pkr`,
+            netInfantPkr: sql`excluded.net_infant_pkr`,
+            sharingPkr: sql`excluded.sharing_pkr`,
+            quintPkr: sql`excluded.quint_pkr`,
+            quadPkr: sql`excluded.quad_pkr`,
+            triplePkr: sql`excluded.triple_pkr`,
+            doublePkr: sql`excluded.double_pkr`,
+            cwbPkr: sql`excluded.cwb_pkr`,
+            infantPkr: sql`excluded.infant_pkr`,
+            leadPricePkr: sql`excluded.lead_price_pkr`,
             lastSyncedAt: now,
             updatedAt: now,
-          })
-          .where(eq(umrahPackageOptions.id, existingOpt.id))
-        packageOptionId = existingOpt.id
-      } else {
-        const [insertedOpt] = await tx
-          .insert(umrahPackageOptions)
-          .values({
+          },
+        })
+
+      for (const { opt, existing } of batch) {
+        resolvedOptionIdByRef.set(opt.vendorExternalRef, existing.id)
+        packageOptionsUpserted += 1
+        packageOptionIdByRef[opt.vendorExternalRef] = existing.id
+        if (opt.isLeadOption) {
+          packageOptionIdByRef[fg.vendorExternalRef] = existing.id
+        }
+      }
+    }
+
+    // 2. Batched INSERT for new options
+    for (let i = 0; i < newOptionItems.length; i += OPTION_UPSERT_BATCH_SIZE) {
+      const batch = newOptionItems.slice(i, i + OPTION_UPSERT_BATCH_SIZE)
+      const insertedRows = (await tx
+        .insert(umrahPackageOptions)
+        .values(
+          batch.map((opt) => ({
             flightGroupId,
             slug: opt.slug,
             optionCode: opt.optionCode,
@@ -1998,67 +2167,115 @@ export async function mirrorVendorSyncPayloadToV2Tx(
             infantPkr: opt.infantPkr,
             leadPricePkr: opt.leadPricePkr,
             lastSyncedAt: now,
-          })
-          .returning({ id: umrahPackageOptions.id })
-        packageOptionId = insertedOpt!.id
-      }
-      packageOptionsUpserted += 1
-      packageOptionIdByRef[opt.vendorExternalRef] = packageOptionId
-      if (opt.isLeadOption) {
-        packageOptionIdByRef[fg.vendorExternalRef] = packageOptionId
+          }))
+        )
+        .returning({
+          id: umrahPackageOptions.id,
+          vendorExternalRef: umrahPackageOptions.vendorExternalRef,
+        })) as Array<{ id: string; vendorExternalRef?: string }>
+
+      const insertedIdByRef = new Map<string, string>()
+      for (let idx = 0; idx < insertedRows.length; idx++) {
+        const row = insertedRows[idx]!
+        const ref = row.vendorExternalRef ?? batch[idx]?.vendorExternalRef
+        if (ref) {
+          insertedIdByRef.set(ref, row.id)
+        }
       }
 
+      for (const opt of batch) {
+        const packageOptionId = insertedIdByRef.get(opt.vendorExternalRef)
+        if (!packageOptionId) continue
+        resolvedOptionIdByRef.set(opt.vendorExternalRef, packageOptionId)
+        packageOptionsUpserted += 1
+        packageOptionIdByRef[opt.vendorExternalRef] = packageOptionId
+        if (opt.isLeadOption) {
+          packageOptionIdByRef[fg.vendorExternalRef] = packageOptionId
+        }
+      }
+    }
+
+    // 3. Batched UPSERT + grouped excess-leg DELETE for stay legs across all non-locked options
+    const stayLegRowsByKey = new Map<
+      string,
+      typeof umrahPackageStayLegs.$inferInsert
+    >()
+    const trimIdsByLegCount = new Map<number, string[]>()
+
+    for (const opt of dedupedMappedOptions) {
+      const existingOpt = existingOptionsByRef.get(opt.vendorExternalRef)
       if (existingOpt?.lockCuratedHotels) {
         continue
       }
+      const packageOptionId = resolvedOptionIdByRef.get(opt.vendorExternalRef)
+      if (!packageOptionId) continue
 
       for (const leg of opt.stayLegs) {
         const matchedHotelId =
           hotelIdByCityKey.get(`${leg.city}:${leg.canonicalHotelKey}`) ?? null
-        await tx
-          .insert(umrahPackageStayLegs)
-          .values({
-            packageOptionId,
-            legOrder: leg.legOrder,
-            city: leg.city,
-            hotelId: matchedHotelId,
-            hotelNameSnapshot: leg.hotelNameSnapshot,
-            starsSnapshot: leg.starsSnapshot,
-            distanceMetersSnapshot: leg.distanceMetersSnapshot,
-            isShuttle: leg.isShuttle,
-            propertyGuarantee: leg.propertyGuarantee,
-            nights: leg.nights,
-            checkInDate: leg.checkInDate,
-            checkOutDate: leg.checkOutDate,
-          })
-          .onConflictDoUpdate({
-            target: [
-              umrahPackageStayLegs.packageOptionId,
-              umrahPackageStayLegs.legOrder,
-            ],
-            set: {
-              city: leg.city,
-              hotelId: matchedHotelId,
-              hotelNameSnapshot: leg.hotelNameSnapshot,
-              starsSnapshot: leg.starsSnapshot,
-              distanceMetersSnapshot: leg.distanceMetersSnapshot,
-              isShuttle: leg.isShuttle,
-              propertyGuarantee: leg.propertyGuarantee,
-              nights: leg.nights,
-              checkInDate: leg.checkInDate,
-              checkOutDate: leg.checkOutDate,
-            },
-          })
-        stayLegsUpserted += 1
+        stayLegRowsByKey.set(`${packageOptionId}:${leg.legOrder}`, {
+          packageOptionId,
+          legOrder: leg.legOrder,
+          city: leg.city,
+          hotelId: matchedHotelId,
+          hotelNameSnapshot: leg.hotelNameSnapshot,
+          starsSnapshot: leg.starsSnapshot,
+          distanceMetersSnapshot: leg.distanceMetersSnapshot,
+          isShuttle: leg.isShuttle,
+          propertyGuarantee: leg.propertyGuarantee,
+          nights: leg.nights,
+          checkInDate: leg.checkInDate,
+          checkOutDate: leg.checkOutDate,
+        })
       }
 
       if (opt.stayLegs.length > 0) {
+        const list = trimIdsByLegCount.get(opt.stayLegs.length) ?? []
+        list.push(packageOptionId)
+        trimIdsByLegCount.set(opt.stayLegs.length, list)
+      }
+    }
+
+    const stayLegsToUpsert = Array.from(stayLegRowsByKey.values())
+    for (
+      let i = 0;
+      i < stayLegsToUpsert.length;
+      i += STAY_LEG_UPSERT_BATCH_SIZE
+    ) {
+      const batch = stayLegsToUpsert.slice(i, i + STAY_LEG_UPSERT_BATCH_SIZE)
+      await tx
+        .insert(umrahPackageStayLegs)
+        .values(batch)
+        .onConflictDoUpdate({
+          target: [
+            umrahPackageStayLegs.packageOptionId,
+            umrahPackageStayLegs.legOrder,
+          ],
+          set: {
+            city: sql`excluded.city`,
+            hotelId: sql`excluded.hotel_id`,
+            hotelNameSnapshot: sql`excluded.hotel_name_snapshot`,
+            starsSnapshot: sql`excluded.stars_snapshot`,
+            distanceMetersSnapshot: sql`excluded.distance_meters_snapshot`,
+            isShuttle: sql`excluded.is_shuttle`,
+            propertyGuarantee: sql`excluded.property_guarantee`,
+            nights: sql`excluded.nights`,
+            checkInDate: sql`excluded.check_in_date`,
+            checkOutDate: sql`excluded.check_out_date`,
+          },
+        })
+      stayLegsUpserted += batch.length
+    }
+
+    for (const [legCount, optionIdsForCount] of trimIdsByLegCount.entries()) {
+      for (let i = 0; i < optionIdsForCount.length; i += 200) {
+        const idBatch = optionIdsForCount.slice(i, i + 200)
         await tx
           .delete(umrahPackageStayLegs)
           .where(
             and(
-              eq(umrahPackageStayLegs.packageOptionId, packageOptionId),
-              gt(umrahPackageStayLegs.legOrder, opt.stayLegs.length)
+              inArray(umrahPackageStayLegs.packageOptionId, idBatch),
+              gt(umrahPackageStayLegs.legOrder, legCount)
             )
           )
       }
@@ -2079,164 +2296,292 @@ export async function mirrorVendorSyncPayloadToV2Tx(
   warnings.push(...catalogMapped.warnings)
   visaRateCardsQuarantined += catalogMapped.visaQuarantinedCount
 
-  // NOTE: `hotel_rate_cards`, `visa_rate_cards`, and `transport_rate_cards` unique
-  // indexes use `COALESCE(...)` expressions, so select-then-update-or-insert avoids
-  // PostgreSQL `42P10` errors from `ON CONFLICT` column inference.
-  for (const hrc of catalogMapped.hotelRateCards) {
-    const [existing] = await tx
-      .select({ id: hotelRateCards.id })
+  // Pre-load existing supplier rate cards in 1 query per non-empty table, then batch-insert new rows
+  // (avoids both PostgreSQL `42P10` COALESCE index inference errors and N+1 SELECT round-trips).
+  if (catalogMapped.hotelRateCards.length > 0) {
+    const existingHotelCards = await tx
+      .select({
+        id: hotelRateCards.id,
+        city: hotelRateCards.city,
+        hotelId: hotelRateCards.hotelId,
+        poolLabel: hotelRateCards.poolLabel,
+        vendorRateRef: hotelRateCards.vendorRateRef,
+        roomKind: hotelRateCards.roomKind,
+        minOccupancy: hotelRateCards.minOccupancy,
+        maxOccupancy: hotelRateCards.maxOccupancy,
+        mealPlan: hotelRateCards.mealPlan,
+        dateScope: hotelRateCards.dateScope,
+        validFrom: hotelRateCards.validFrom,
+        validUntil: hotelRateCards.validUntil,
+        weekdayMask: hotelRateCards.weekdayMask,
+      })
       .from(hotelRateCards)
-      .where(
-        and(
-          eq(hotelRateCards.supplierId, hrc.supplierId),
-          eq(hotelRateCards.city, hrc.city),
-          sql`COALESCE(${hotelRateCards.hotelId}::text, '') = ${hrc.hotelId ?? ""}`,
-          sql`COALESCE(${hotelRateCards.poolLabel}, '') = ${hrc.poolLabel ?? ""}`,
-          eq(hotelRateCards.vendorRateRef, hrc.vendorRateRef),
-          eq(hotelRateCards.roomKind, hrc.roomKind),
-          eq(hotelRateCards.minOccupancy, hrc.minOccupancy),
-          eq(hotelRateCards.maxOccupancy, hrc.maxOccupancy),
-          eq(hotelRateCards.mealPlan, hrc.mealPlan),
-          eq(hotelRateCards.dateScope, hrc.dateScope),
-          sql`COALESCE(${hotelRateCards.validFrom}, DATE '1970-01-01') = COALESCE(${hrc.validFrom}::date, DATE '1970-01-01')`,
-          sql`COALESCE(${hotelRateCards.validUntil}, DATE '2099-12-31') = COALESCE(${hrc.validUntil}::date, DATE '2099-12-31')`,
-          eq(hotelRateCards.weekdayMask, hrc.weekdayMask)
-        )
-      )
-      .limit(1)
+      .where(eq(hotelRateCards.supplierId, params.supplierId))
 
-    if (existing) {
-      await tx
-        .update(hotelRateCards)
-        .set({
+    const existingHotelCardIdByKey = new Map<string, string>()
+    for (const row of existingHotelCards) {
+      const k = [
+        row.city,
+        row.hotelId ?? "",
+        row.poolLabel ?? "",
+        row.vendorRateRef,
+        row.roomKind,
+        row.minOccupancy,
+        row.maxOccupancy,
+        row.mealPlan,
+        row.dateScope,
+        row.validFrom ?? "1970-01-01",
+        row.validUntil ?? "2099-12-31",
+        row.weekdayMask,
+      ].join("|")
+      existingHotelCardIdByKey.set(k, row.id)
+    }
+
+    const newHotelCardRows: Array<typeof hotelRateCards.$inferInsert> = []
+    for (const hrc of catalogMapped.hotelRateCards) {
+      const k = [
+        hrc.city,
+        hrc.hotelId ?? "",
+        hrc.poolLabel ?? "",
+        hrc.vendorRateRef,
+        hrc.roomKind,
+        hrc.minOccupancy,
+        hrc.maxOccupancy,
+        hrc.mealPlan,
+        hrc.dateScope,
+        hrc.validFrom ?? "1970-01-01",
+        hrc.validUntil ?? "2099-12-31",
+        hrc.weekdayMask,
+      ].join("|")
+      const existingId = existingHotelCardIdByKey.get(k)
+      if (existingId === "__pending__") {
+        continue
+      }
+      if (existingId) {
+        await tx
+          .update(hotelRateCards)
+          .set({
+            zoneDistanceMaxMeters: hrc.zoneDistanceMaxMeters,
+            vendorRoomLabel: hrc.vendorRoomLabel,
+            pricingBasis: hrc.pricingBasis,
+            propertyGuarantee: hrc.propertyGuarantee,
+            currency: hrc.currency,
+            vendorPayableAmount: hrc.vendorPayableAmount,
+            taxMode: hrc.taxMode,
+            taxMultiplier: hrc.taxMultiplier,
+            vendorRoePkrPerSar: hrc.vendorRoePkrPerSar,
+            isPeakOverride: hrc.isPeakOverride,
+            hygieneStatus: hrc.hygieneStatus,
+            quarantineReason: hrc.quarantineReason,
+            lastSyncedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(hotelRateCards.id, existingId))
+      } else {
+        existingHotelCardIdByKey.set(k, "__pending__")
+        newHotelCardRows.push({
+          supplierId: hrc.supplierId,
+          hotelId: hrc.hotelId,
+          city: hrc.city,
+          poolLabel: hrc.poolLabel,
           zoneDistanceMaxMeters: hrc.zoneDistanceMaxMeters,
+          vendorRateRef: hrc.vendorRateRef,
           vendorRoomLabel: hrc.vendorRoomLabel,
+          roomKind: hrc.roomKind,
+          minOccupancy: hrc.minOccupancy,
+          maxOccupancy: hrc.maxOccupancy,
           pricingBasis: hrc.pricingBasis,
+          mealPlan: hrc.mealPlan,
           propertyGuarantee: hrc.propertyGuarantee,
           currency: hrc.currency,
           vendorPayableAmount: hrc.vendorPayableAmount,
           taxMode: hrc.taxMode,
           taxMultiplier: hrc.taxMultiplier,
           vendorRoePkrPerSar: hrc.vendorRoePkrPerSar,
+          dateScope: hrc.dateScope,
+          validFrom: hrc.validFrom,
+          validUntil: hrc.validUntil,
+          weekdayMask: hrc.weekdayMask,
           isPeakOverride: hrc.isPeakOverride,
           hygieneStatus: hrc.hygieneStatus,
           quarantineReason: hrc.quarantineReason,
           lastSyncedAt: now,
-          updatedAt: now,
         })
-        .where(eq(hotelRateCards.id, existing.id))
-    } else {
-      await tx.insert(hotelRateCards).values({
-        supplierId: hrc.supplierId,
-        hotelId: hrc.hotelId,
-        city: hrc.city,
-        poolLabel: hrc.poolLabel,
-        zoneDistanceMaxMeters: hrc.zoneDistanceMaxMeters,
-        vendorRateRef: hrc.vendorRateRef,
-        vendorRoomLabel: hrc.vendorRoomLabel,
-        roomKind: hrc.roomKind,
-        minOccupancy: hrc.minOccupancy,
-        maxOccupancy: hrc.maxOccupancy,
-        pricingBasis: hrc.pricingBasis,
-        mealPlan: hrc.mealPlan,
-        propertyGuarantee: hrc.propertyGuarantee,
-        currency: hrc.currency,
-        vendorPayableAmount: hrc.vendorPayableAmount,
-        taxMode: hrc.taxMode,
-        taxMultiplier: hrc.taxMultiplier,
-        vendorRoePkrPerSar: hrc.vendorRoePkrPerSar,
-        dateScope: hrc.dateScope,
-        validFrom: hrc.validFrom,
-        validUntil: hrc.validUntil,
-        weekdayMask: hrc.weekdayMask,
-        isPeakOverride: hrc.isPeakOverride,
-        hygieneStatus: hrc.hygieneStatus,
-        quarantineReason: hrc.quarantineReason,
-        lastSyncedAt: now,
-      })
+      }
+      hotelRateCardsUpserted += 1
     }
-    hotelRateCardsUpserted += 1
+    for (
+      let i = 0;
+      i < newHotelCardRows.length;
+      i += RATE_CARD_INSERT_BATCH_SIZE
+    ) {
+      await tx
+        .insert(hotelRateCards)
+        .values(newHotelCardRows.slice(i, i + RATE_CARD_INSERT_BATCH_SIZE))
+    }
   }
 
-  for (const vrc of catalogMapped.visaRateCards) {
-    const [existing] = await tx
-      .select({ id: visaRateCards.id })
+  if (catalogMapped.visaRateCards.length > 0) {
+    const existingVisaCards = await tx
+      .select({
+        id: visaRateCards.id,
+        vendorRateRef: visaRateCards.vendorRateRef,
+        visaBundleType: visaRateCards.visaBundleType,
+        durationBand: visaRateCards.durationBand,
+        dateScope: visaRateCards.dateScope,
+        validFrom: visaRateCards.validFrom,
+        validUntil: visaRateCards.validUntil,
+      })
       .from(visaRateCards)
-      .where(
-        and(
-          eq(visaRateCards.supplierId, vrc.supplierId),
-          eq(visaRateCards.vendorRateRef, vrc.vendorRateRef),
-          eq(visaRateCards.visaBundleType, vrc.visaBundleType),
-          eq(visaRateCards.durationBand, vrc.durationBand),
-          eq(visaRateCards.dateScope, vrc.dateScope),
-          sql`COALESCE(${visaRateCards.validFrom}, DATE '1970-01-01') = COALESCE(${vrc.validFrom}::date, DATE '1970-01-01')`,
-          sql`COALESCE(${visaRateCards.validUntil}, DATE '2099-12-31') = COALESCE(${vrc.validUntil}::date, DATE '2099-12-31')`
-        )
-      )
-      .limit(1)
+      .where(eq(visaRateCards.supplierId, params.supplierId))
 
-    if (existing) {
-      await tx
-        .update(visaRateCards)
-        .set({
+    const existingVisaCardIdByKey = new Map<string, string>()
+    for (const row of existingVisaCards) {
+      const k = [
+        row.vendorRateRef,
+        row.visaBundleType,
+        row.durationBand,
+        row.dateScope,
+        row.validFrom ?? "1970-01-01",
+        row.validUntil ?? "2099-12-31",
+      ].join("|")
+      existingVisaCardIdByKey.set(k, row.id)
+    }
+
+    const newVisaCardRows: Array<typeof visaRateCards.$inferInsert> = []
+    for (const vrc of catalogMapped.visaRateCards) {
+      const k = [
+        vrc.vendorRateRef,
+        vrc.visaBundleType,
+        vrc.durationBand,
+        vrc.dateScope,
+        vrc.validFrom ?? "1970-01-01",
+        vrc.validUntil ?? "2099-12-31",
+      ].join("|")
+      const existingId = existingVisaCardIdByKey.get(k)
+      if (existingId === "__pending__") {
+        continue
+      }
+      if (existingId) {
+        await tx
+          .update(visaRateCards)
+          .set({
+            currency: vrc.currency,
+            adultPayable: vrc.adultPayable,
+            childPayable: vrc.childPayable,
+            infantPayable: vrc.infantPayable,
+            vendorRoePkrPerSar: vrc.vendorRoePkrPerSar,
+            retailStandalonePkr: vrc.retailStandalonePkr,
+            isPeakOverride: vrc.isPeakOverride,
+            hygieneStatus: vrc.hygieneStatus,
+            quarantineReason: vrc.quarantineReason,
+            lastSyncedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(visaRateCards.id, existingId))
+      } else {
+        existingVisaCardIdByKey.set(k, "__pending__")
+        newVisaCardRows.push({
+          supplierId: vrc.supplierId,
+          vendorRateRef: vrc.vendorRateRef,
+          visaBundleType: vrc.visaBundleType,
+          durationBand: vrc.durationBand,
           currency: vrc.currency,
           adultPayable: vrc.adultPayable,
           childPayable: vrc.childPayable,
           infantPayable: vrc.infantPayable,
           vendorRoePkrPerSar: vrc.vendorRoePkrPerSar,
           retailStandalonePkr: vrc.retailStandalonePkr,
+          dateScope: vrc.dateScope,
+          validFrom: vrc.validFrom,
+          validUntil: vrc.validUntil,
           isPeakOverride: vrc.isPeakOverride,
           hygieneStatus: vrc.hygieneStatus,
           quarantineReason: vrc.quarantineReason,
           lastSyncedAt: now,
-          updatedAt: now,
         })
-        .where(eq(visaRateCards.id, existing.id))
-    } else {
-      await tx.insert(visaRateCards).values({
-        supplierId: vrc.supplierId,
-        vendorRateRef: vrc.vendorRateRef,
-        visaBundleType: vrc.visaBundleType,
-        durationBand: vrc.durationBand,
-        currency: vrc.currency,
-        adultPayable: vrc.adultPayable,
-        childPayable: vrc.childPayable,
-        infantPayable: vrc.infantPayable,
-        vendorRoePkrPerSar: vrc.vendorRoePkrPerSar,
-        retailStandalonePkr: vrc.retailStandalonePkr,
-        dateScope: vrc.dateScope,
-        validFrom: vrc.validFrom,
-        validUntil: vrc.validUntil,
-        isPeakOverride: vrc.isPeakOverride,
-        hygieneStatus: vrc.hygieneStatus,
-        quarantineReason: vrc.quarantineReason,
-        lastSyncedAt: now,
-      })
+      }
+      visaRateCardsUpserted += 1
     }
-    visaRateCardsUpserted += 1
+    for (
+      let i = 0;
+      i < newVisaCardRows.length;
+      i += RATE_CARD_INSERT_BATCH_SIZE
+    ) {
+      await tx
+        .insert(visaRateCards)
+        .values(newVisaCardRows.slice(i, i + RATE_CARD_INSERT_BATCH_SIZE))
+    }
   }
 
-  for (const trc of catalogMapped.transportRateCards) {
-    const [existing] = await tx
-      .select({ id: transportRateCards.id })
+  if (catalogMapped.transportRateCards.length > 0) {
+    const existingTransportCards = await tx
+      .select({
+        id: transportRateCards.id,
+        vendorRateRef: transportRateCards.vendorRateRef,
+        vehicleId: transportRateCards.vehicleId,
+        bookingMode: transportRateCards.bookingMode,
+        dateScope: transportRateCards.dateScope,
+        validFrom: transportRateCards.validFrom,
+        validUntil: transportRateCards.validUntil,
+      })
       .from(transportRateCards)
-      .where(
-        and(
-          eq(transportRateCards.supplierId, trc.supplierId),
-          eq(transportRateCards.vendorRateRef, trc.vendorRateRef),
-          eq(transportRateCards.vehicleId, trc.vehicleId),
-          eq(transportRateCards.bookingMode, trc.bookingMode),
-          eq(transportRateCards.dateScope, trc.dateScope),
-          sql`COALESCE(${transportRateCards.validFrom}, DATE '1970-01-01') = COALESCE(${trc.validFrom}::date, DATE '1970-01-01')`,
-          sql`COALESCE(${transportRateCards.validUntil}, DATE '2099-12-31') = COALESCE(${trc.validUntil}::date, DATE '2099-12-31')`
-        )
-      )
-      .limit(1)
+      .where(eq(transportRateCards.supplierId, params.supplierId))
 
-    if (existing) {
-      await tx
-        .update(transportRateCards)
-        .set({
+    const existingTransportCardIdByKey = new Map<string, string>()
+    for (const row of existingTransportCards) {
+      const k = [
+        row.vendorRateRef,
+        row.vehicleId,
+        row.bookingMode,
+        row.dateScope,
+        row.validFrom ?? "1970-01-01",
+        row.validUntil ?? "2099-12-31",
+      ].join("|")
+      existingTransportCardIdByKey.set(k, row.id)
+    }
+
+    const newTransportCardRows: Array<typeof transportRateCards.$inferInsert> =
+      []
+    for (const trc of catalogMapped.transportRateCards) {
+      const k = [
+        trc.vendorRateRef,
+        trc.vehicleId,
+        trc.bookingMode,
+        trc.dateScope,
+        trc.validFrom ?? "1970-01-01",
+        trc.validUntil ?? "2099-12-31",
+      ].join("|")
+      const existingId = existingTransportCardIdByKey.get(k)
+      if (existingId === "__pending__") {
+        continue
+      }
+      if (existingId) {
+        await tx
+          .update(transportRateCards)
+          .set({
+            sectorId: trc.sectorId,
+            serviceKind: trc.serviceKind,
+            routeCode: trc.routeCode,
+            routeLabel: trc.routeLabel,
+            originCity: trc.originCity,
+            destinationCity: trc.destinationCity,
+            isDirected: trc.isDirected,
+            currency: trc.currency,
+            vendorPayableAmount: trc.vendorPayableAmount,
+            vendorRoePkrPerSar: trc.vendorRoePkrPerSar,
+            isPeakOverride: trc.isPeakOverride,
+            hygieneStatus: trc.hygieneStatus,
+            quarantineReason: trc.quarantineReason,
+            lastSyncedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(transportRateCards.id, existingId))
+      } else {
+        existingTransportCardIdByKey.set(k, "__pending__")
+        newTransportCardRows.push({
+          supplierId: trc.supplierId,
+          vendorRateRef: trc.vendorRateRef,
           sectorId: trc.sectorId,
           serviceKind: trc.serviceKind,
           routeCode: trc.routeCode,
@@ -2244,42 +2589,31 @@ export async function mirrorVendorSyncPayloadToV2Tx(
           originCity: trc.originCity,
           destinationCity: trc.destinationCity,
           isDirected: trc.isDirected,
+          vehicleId: trc.vehicleId,
+          bookingMode: trc.bookingMode,
           currency: trc.currency,
           vendorPayableAmount: trc.vendorPayableAmount,
           vendorRoePkrPerSar: trc.vendorRoePkrPerSar,
+          dateScope: trc.dateScope,
+          validFrom: trc.validFrom,
+          validUntil: trc.validUntil,
           isPeakOverride: trc.isPeakOverride,
           hygieneStatus: trc.hygieneStatus,
           quarantineReason: trc.quarantineReason,
           lastSyncedAt: now,
-          updatedAt: now,
         })
-        .where(eq(transportRateCards.id, existing.id))
-    } else {
-      await tx.insert(transportRateCards).values({
-        supplierId: trc.supplierId,
-        vendorRateRef: trc.vendorRateRef,
-        sectorId: trc.sectorId,
-        serviceKind: trc.serviceKind,
-        routeCode: trc.routeCode,
-        routeLabel: trc.routeLabel,
-        originCity: trc.originCity,
-        destinationCity: trc.destinationCity,
-        isDirected: trc.isDirected,
-        vehicleId: trc.vehicleId,
-        bookingMode: trc.bookingMode,
-        currency: trc.currency,
-        vendorPayableAmount: trc.vendorPayableAmount,
-        vendorRoePkrPerSar: trc.vendorRoePkrPerSar,
-        dateScope: trc.dateScope,
-        validFrom: trc.validFrom,
-        validUntil: trc.validUntil,
-        isPeakOverride: trc.isPeakOverride,
-        hygieneStatus: trc.hygieneStatus,
-        quarantineReason: trc.quarantineReason,
-        lastSyncedAt: now,
-      })
+      }
+      transportRateCardsUpserted += 1
     }
-    transportRateCardsUpserted += 1
+    for (
+      let i = 0;
+      i < newTransportCardRows.length;
+      i += RATE_CARD_INSERT_BATCH_SIZE
+    ) {
+      await tx
+        .insert(transportRateCards)
+        .values(newTransportCardRows.slice(i, i + RATE_CARD_INSERT_BATCH_SIZE))
+    }
   }
 
   return {
