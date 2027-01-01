@@ -128,6 +128,11 @@ vi.mock("@/lib/cache/safe-unstable-cache", () => ({
   createPublicCachedLoader: <TArgs extends unknown[], TResult>(
     fn: (...args: TArgs) => Promise<TResult>
   ) => fn,
+  createLargePublicCatalogCache: <TResult>(
+    _key: string,
+    fn: () => Promise<TResult>
+  ) => fn,
+  clearLargePublicCatalogCache: () => undefined,
 }))
 
 vi.mock("@/lib/domain/inventory-revision", () => ({
