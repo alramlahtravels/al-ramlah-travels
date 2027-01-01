@@ -1292,7 +1292,7 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
 
-      // A. Multi-chunk batch (25 packages + 1 ticket -> 3 chunks)
+      // A. Multi-chunk batch (25 packages @ 10/chunk = 3 pkg chunks + 1 ticket chunk -> 4 chunks)
       const pkgs25 = Array.from({ length: 25 }, (_, i) =>
         makeSaerPackage(`FLT-MC-${i}`, "2026-12-22", { hotelCount: 1 })
       )
@@ -1310,13 +1310,15 @@ describe("Remediation Regression Suite: Runner & Cache Revalidation (E-033, E-03
         fetchImpl: mockFetch,
         sleepFn: async () => undefined,
       })
-      expect(multiRes.postsSent).toBe(3)
+      expect(multiRes.postsSent).toBe(4)
       expect(captured[0]?.headers["x-skip-revalidate"]).toBe("1")
       expect(captured[0]?.headers["x-force-revalidate"]).toBeUndefined()
       expect(captured[1]?.headers["x-skip-revalidate"]).toBe("1")
       expect(captured[1]?.headers["x-force-revalidate"]).toBeUndefined()
-      expect(captured[2]?.headers["x-skip-revalidate"]).toBeUndefined()
-      expect(captured[2]?.headers["x-force-revalidate"]).toBe("1")
+      expect(captured[2]?.headers["x-skip-revalidate"]).toBe("1")
+      expect(captured[2]?.headers["x-force-revalidate"]).toBeUndefined()
+      expect(captured[3]?.headers["x-skip-revalidate"]).toBeUndefined()
+      expect(captured[3]?.headers["x-force-revalidate"]).toBe("1")
 
       // B. forceRevalidate empty recovery POST (0 changes)
       captured.length = 0

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { and, eq, gt, inArray, sql } from "drizzle-orm"
+import { and, eq, gt, inArray, or, sql } from "drizzle-orm"
 import type { TransactionClient } from "@/db"
 import { applications } from "@/db/schema/applications"
 import {
@@ -1701,8 +1701,17 @@ export async function mirrorVendorSyncPayloadToV2Tx(
 
   const existingFgByRef = new Map<string, ExistingFgRow>()
   if (chunkPkgRefs.length > 0) {
+    const refSet = new Set(chunkPkgRefs)
+    const batchCodeToRef = new Map<string, string>()
+    for (const ref of chunkPkgRefs) {
+      batchCodeToRef.set(buildMaskedBatchCode(params.supplierId, ref), ref)
+    }
+
     for (let i = 0; i < chunkPkgRefs.length; i += 200) {
       const refBatch = chunkPkgRefs.slice(i, i + 200)
+      const batchCodeBatch = refBatch.map((ref) =>
+        buildMaskedBatchCode(params.supplierId, ref)
+      )
       const fgRows = (await tx
         .select({
           id: umrahFlightGroups.id,
@@ -1726,20 +1735,34 @@ export async function mirrorVendorSyncPayloadToV2Tx(
         .where(
           and(
             eq(umrahFlightGroups.supplierId, params.supplierId),
-            inArray(umrahFlightGroups.vendorExternalRef, refBatch)
+            or(
+              inArray(umrahFlightGroups.vendorExternalRef, refBatch),
+              inArray(umrahFlightGroups.batchCode, batchCodeBatch)
+            )
           )
         )) as ExistingFgRow[]
 
+      // First pass: exact vendorExternalRef matches take precedence
       for (const row of fgRows) {
-        const key =
-          typeof row.vendorExternalRef === "string" &&
-          row.vendorExternalRef.trim().length > 0
+        const rawRef =
+          typeof row.vendorExternalRef === "string"
             ? row.vendorExternalRef.trim()
-            : fgRows.length === 1 && refBatch.length === 1
-              ? refBatch[0]!
-              : null
-        if (key) {
-          existingFgByRef.set(key, row)
+            : ""
+        if (rawRef && refSet.has(rawRef)) {
+          existingFgByRef.set(rawRef, row)
+        }
+      }
+      // Second pass: adopt legacy V1-migrated rows matched by canonical batchCode
+      for (const row of fgRows) {
+        const mappedRef =
+          (typeof row.batchCode === "string"
+            ? batchCodeToRef.get(row.batchCode.trim())
+            : undefined) ??
+          (fgRows.length === 1 && refBatch.length === 1
+            ? refBatch[0]!
+            : undefined)
+        if (mappedRef && !existingFgByRef.has(mappedRef)) {
+          existingFgByRef.set(mappedRef, row)
         }
       }
     }
@@ -1889,11 +1912,17 @@ export async function mirrorVendorSyncPayloadToV2Tx(
       const shouldNormalizeBatchCode = isDirtyVendorBatchCode(
         existingFg.batchCode
       )
+      const shouldAdoptVendorRef =
+        typeof existingFg.vendorExternalRef === "string" &&
+        existingFg.vendorExternalRef.trim() !== fg.vendorExternalRef
 
       await tx
         .update(umrahFlightGroups)
         .set({
           ...(shouldNormalizeBatchCode ? { batchCode: fg.batchCode } : {}),
+          ...(shouldAdoptVendorRef
+            ? { vendorExternalRef: fg.vendorExternalRef }
+            : {}),
           upstreamSource: fg.upstreamSource,
           canonicalFlightKey: fg.canonicalFlightKey,
           packageMode: fg.packageMode,
