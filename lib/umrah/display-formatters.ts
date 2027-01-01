@@ -246,8 +246,10 @@ const PORTAL_SEGMENT_RE = /(?:^|-)PORTAL(?:-|$)/i
 export function maskPublicVendorCode(code: string | null | undefined): string {
   const trimmed = (code ?? "").trim()
   if (!trimmed) return ""
+  const alreadyArtPrefixed = /^ART-/i.test(trimmed)
   let masked = trimmed.replace(VENDOR_BATCH_PREFIX_RE, "ART-")
-  const hasEmbeddedVendor = EMBEDDED_ART_VENDOR_CODE_RE.test(masked)
+  const hasEmbeddedVendor =
+    alreadyArtPrefixed && EMBEDDED_ART_VENDOR_CODE_RE.test(masked)
   const hasPortalSegment = PORTAL_SEGMENT_RE.test(masked)
   if (hasEmbeddedVendor || hasPortalSegment) {
     const trailingHash = TRAILING_HEX_HASH_RE.exec(masked)?.[1]

@@ -844,19 +844,23 @@ describe("Spec 0065: 5-Vendor Registry, Rahimia MCP (:8792), Migration 0015 & E-
               const batch = (
                 Array.isArray(vals) ? vals : [vals]
               ) as Array<Record<string, unknown>>
-              if (table === schema.umrahPackageOptions) {
-                insertedOptions.push(...batch)
-              }
               return {
                 onConflictDoNothing: async () => [],
                 onConflictDoUpdate: async () => {
                   if (table === schema.vendorSyncItems) {
                     upsertedSyncItems.push(...batch)
                   }
+                  if (table === schema.umrahPackageOptions) {
+                    updatedTables.push(table)
+                  }
                   return []
                 },
-                returning: async () =>
-                  table === schema.suppliers ? [tfcSupplier] : batch,
+                returning: async () => {
+                  if (table === schema.umrahPackageOptions) {
+                    insertedOptions.push(...batch)
+                  }
+                  return table === schema.suppliers ? [tfcSupplier] : batch
+                },
                 then: (resolve: (val: unknown[]) => void) => resolve([]),
               }
             },

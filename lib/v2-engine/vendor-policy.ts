@@ -668,6 +668,7 @@ const PORTAL_CODE_SEGMENT_RE = /(?:^|-)PORTAL(?:-|$)/i
 export function maskVendorCodePrefix(rawCode: string): string {
   const trimmed = rawCode.trim()
   if (!trimmed) return ""
+  const alreadyArtPrefixed = /^ART-/i.test(trimmed)
   const v1Re = getVendorPrefixRegex()
   let masked = trimmed
   if (v1Re.test(masked)) {
@@ -676,7 +677,7 @@ export function maskVendorCodePrefix(rawCode: string): string {
     masked = masked.replace(V2_EXTRA_BATCH_PREFIX_RE, "ART-")
   }
   const embeddedRe = getEmbeddedArtVendorCodeRegex()
-  const hasEmbeddedVendor = embeddedRe.test(masked)
+  const hasEmbeddedVendor = alreadyArtPrefixed && embeddedRe.test(masked)
   const hasPortalSegment = PORTAL_CODE_SEGMENT_RE.test(masked)
   if (hasEmbeddedVendor || hasPortalSegment) {
     const trailingHash = TRAILING_CODE_HASH_RE.exec(masked)?.[1]

@@ -1273,13 +1273,27 @@ describe("Spec 0068 AC-2: Canonical Keys, Lowest-Net Direct Comparator, Scoped E
           return makeChainableResult([])
         },
       }),
-      insert: () => ({
-        values: () => ({
-          onConflictDoNothing: async () => [],
-          onConflictDoUpdate: async () => [],
-          returning: async () => [sup],
-          then: (resolve: (v: unknown[]) => void) => resolve([]),
-        }),
+      insert: (table: unknown) => ({
+        values: (vals: unknown) => {
+          const arr = (
+            Array.isArray(vals) ? vals : [vals]
+          ) as Array<Record<string, unknown>>
+          return {
+            onConflictDoNothing: async () => [],
+            onConflictDoUpdate: async () => {
+              if (table === schema.umrahPackageOptions) {
+                for (const row of arr) {
+                  if ("giftedInclusions" in row) {
+                    optionUpdates.push(row)
+                  }
+                }
+              }
+              return []
+            },
+            returning: async () => [sup],
+            then: (resolve: (v: unknown[]) => void) => resolve([]),
+          }
+        },
       }),
       update: (table: unknown) => ({
         set: (values: Record<string, unknown>) => ({

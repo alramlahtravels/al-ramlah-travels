@@ -557,8 +557,8 @@ describe("Spec 0068 AC-4 & AC-5: OS-Agnostic Runner Resilience, Structured Alert
     expect(nextState.roundRobinCursor).not.toBe(1)
   })
 
-  it("enforces independent per-vertical health, mode-prefixed pub:/stg: hashes, omitted x-auto-publish*, quarantinedRefs skip, 65s timeout, partial telemetry & /revalidate recovery", async () => {
-    expect(CHUNK_POST_TIMEOUT_MS).toBe(65_000)
+  it("enforces independent per-vertical health, mode-prefixed pub:/stg: hashes, omitted x-auto-publish*, quarantinedRefs skip, 120s timeout, partial telemetry & /revalidate recovery", async () => {
+    expect(CHUNK_POST_TIMEOUT_MS).toBe(120_000)
 
     // 1. Independent per-vertical health refuses 0-item package wipe when only tickets returned
     const deltaEmptyPkg = computeVendorDelta({
