@@ -4276,7 +4276,12 @@ async function runSingleVendorCycle(params: {
           },
         }
       }
-      const p1 = await summaryFetcher(todayPkt, mcpCallOpts)
+      const p1 =
+        vendor === "mct" && transport.fetchMctSummary
+          ? await transport.fetchMctSummary(todayPkt, mcpCallOpts, {
+              includePackages: autoPublishPackages || !autoPublishTickets,
+            })
+          : await summaryFetcher(todayPkt, mcpCallOpts)
       summaryPackages = p1.packages ?? []
       summaryTickets = p1.tickets ?? []
       summaryCatalog = p1.calculatorCatalog
@@ -5703,6 +5708,27 @@ export async function executeVendorSyncCommand(
         outcomes,
       }
       persistState(paths, state, args.dryRun)
+
+      // Best-effort post-sync sitemap cache warm so Googlebot never hits a cold cache after hourly revalidation.
+      const anyPostsSent = Object.values(outcomes).some(
+        (o) => (o?.ingestion?.postsSent ?? 0) > 0
+      )
+      const isLiveRuntime =
+        process.env.NODE_ENV !== "test" &&
+        process.env.VITEST !== "true" &&
+        !deps?.fetchImpl
+      if (anyPostsSent && isLiveRuntime) {
+        try {
+          const origin = new URL(syncUrl).origin
+          await fetch(`${origin}/sitemap.xml`, {
+            method: "GET",
+            headers: { "user-agent": "AlRamlahSyncCacheWarmer/1.0" },
+            signal: AbortSignal.timeout(45_000),
+          }).then((r) => r.text())
+        } catch {
+          // Non-fatal: cache warm failure must never fail a successful vendor sync cycle.
+        }
+      }
     }
 
     const allFailed =

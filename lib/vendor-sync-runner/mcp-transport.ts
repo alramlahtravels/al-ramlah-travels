@@ -1317,7 +1317,8 @@ export interface VendorMcpTransport {
   ) => Promise<AlRamlahVendorSyncPayloadV2>
   fetchMctSummary?: (
     todayPkt?: string,
-    callOpts?: McpCallOptions
+    callOpts?: McpCallOptions,
+    options?: { includePackages?: boolean }
   ) => Promise<AlRamlahVendorSyncPayloadV2>
   fetchAmaarshoaibSummary?: (
     todayPkt?: string,
@@ -1896,12 +1897,13 @@ export function createMcpTransport(
       return filterPayloadDepartureDates(unwrapExportPayload(raw), todayPkt)
     },
 
-    async fetchMctSummary(todayPkt = "", callOpts) {
+    async fetchMctSummary(todayPkt = "", callOpts, mctOpts) {
+      const includePackages = mctOpts?.includePackages ?? true
       const raw = await invokeMcpEndpoint(
         configs.mct,
         configs.mct.exportMethod,
         {
-          includePackages: true,
+          includePackages,
           includeTickets: true,
           groupByFlightMatrix: true,
           ...(todayPkt ? { departureDateFrom: todayPkt } : {}),

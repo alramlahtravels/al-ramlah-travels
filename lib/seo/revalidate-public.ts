@@ -1,5 +1,6 @@
 import { revalidatePath, revalidateTag } from "next/cache"
 import { after } from "next/server"
+import { clearLargePublicCatalogCache } from "@/lib/cache/safe-unstable-cache"
 import { PUBLIC_CACHE_TAGS, type PublicCacheTag } from "./cache-tags"
 import { normalizeIndexNowUrls, notifyIndexNow } from "./indexnow"
 
@@ -194,6 +195,7 @@ export function revalidateInventorySeoPaths(
   options?: RevalidateInventorySeoOptions
 ): void {
   clearGlobalFlightMatrixCache()
+  clearLargePublicCatalogCache()
 
   const explicitExtraPaths = resolveExtraPaths(options?.extraPathsOrSlugs)
   const corridorPaths = resolveCorridorPaths(options?.corridorSlugs)

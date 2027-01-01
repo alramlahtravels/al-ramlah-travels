@@ -18,7 +18,10 @@ import {
   parseRoomOccupancyRulesJsonb,
   type FlightSegmentsJson,
 } from "@/db/schema/jsonb-parsers"
-import { createPublicCachedLoader } from "@/lib/cache/safe-unstable-cache"
+import {
+  createLargePublicCatalogCache,
+  createPublicCachedLoader,
+} from "@/lib/cache/safe-unstable-cache"
 import {
   buildFallbackGoogleMapsUrl,
   CANONICAL_VENDOR_NAME_SCRUB_RE,
@@ -1024,13 +1027,10 @@ export const getPublicGroupPackages = cache(
   }
 )
 
-const loadPublicGroupPackagesSummaryCached = createPublicCachedLoader(
+const loadPublicGroupPackagesSummaryCached = createLargePublicCatalogCache(
+  "public-group-packages-summary-v2",
   async (): Promise<RawGroupPackagesBundle> => fetchGroupPackagesRaw(),
-  ["public-group-packages-summary-v2"],
-  {
-    revalidate: 1800,
-    tags: [PUBLIC_CACHE_TAGS.packages],
-  }
+  { ttlMs: 1_800_000 }
 )
 
 /**
@@ -2565,14 +2565,11 @@ function hydratePublicGroupTickets(
   return deduplicatePublicGroupTickets(mapped)
 }
 
-const loadPublicGroupTicketsCached = createPublicCachedLoader(
+const loadPublicGroupTicketsCached = createLargePublicCatalogCache(
+  "public-group-tickets-v4",
   async (): Promise<PublicGroupTicketDto[]> =>
     hydratePublicGroupTickets(await fetchPublicGroupTicketsRaw()),
-  ["public-group-tickets-v4"],
-  {
-    revalidate: 1800,
-    tags: [PUBLIC_CACHE_TAGS.tickets],
-  }
+  { ttlMs: 1_800_000 }
 )
 
 /**
@@ -3043,13 +3040,10 @@ async function fetchCanonicalIndexSnapshotRaw(): Promise<RawCanonicalIndexSnapsh
   return { packages, departures }
 }
 
-const loadCanonicalIndexSnapshotCached = createPublicCachedLoader(
+const loadCanonicalIndexSnapshotCached = createLargePublicCatalogCache(
+  "public-canonical-indexable-packages-v2",
   fetchCanonicalIndexSnapshotRaw,
-  ["public-canonical-indexable-packages-v2"],
-  {
-    revalidate: 1800,
-    tags: [PUBLIC_CACHE_TAGS.packages],
-  }
+  { ttlMs: 1_800_000 }
 )
 
 const getCanonicalIndexResolutionCached = cache(
