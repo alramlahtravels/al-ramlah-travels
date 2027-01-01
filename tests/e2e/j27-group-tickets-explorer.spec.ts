@@ -366,21 +366,22 @@ test.describe("J27: Group Tickets Emirates-Style Search & Results Redesign (Spec
     await page.getByRole("button", { name: "Increase children" }).click()
     await page.getByRole("button", { name: "Done" }).click()
 
-    // AC-6: Expand inline Flight details and switch across 3 tabs
-    await page
-      .getByRole("button", { name: /Flight details/i })
+    // AC-6: Expand inline Flight details on the SV-735 family card and switch across 3 tabs
+    const sv735Card = page
+      .locator("article")
+      .filter({ hasText: "SV-735" })
       .first()
-      .click()
-    await expect(page.getByRole("tab", { name: "Itinerary" })).toBeVisible()
-    await page.getByRole("tab", { name: "Fare Breakdown" }).click()
+    await sv735Card.getByRole("button", { name: /Flight details/i }).click()
+    await expect(sv735Card.getByRole("tab", { name: "Itinerary" })).toBeVisible()
+    await sv735Card.getByRole("tab", { name: "Fare Breakdown" }).click()
     await expect(
-      page
+      sv735Card
         .getByRole("tabpanel", { name: "Fare Breakdown" })
         .getByText("ART-J27-FAMILY")
     ).toBeVisible()
-    await page.getByRole("tab", { name: "Baggage & Rules" }).click()
+    await sv735Card.getByRole("tab", { name: "Baggage & Rules" }).click()
     await expect(
-      page.getByText(/5L sealed Zamzam water allowance/i)
+      sv735Card.getByText(/5L sealed Zamzam water allowance/i)
     ).toBeVisible()
 
     // AC-8: Unavailable flights disclosure reveals Sold Out PK-759
