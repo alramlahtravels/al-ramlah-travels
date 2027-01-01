@@ -410,12 +410,19 @@ describe("Spec 0062 (AC-2, AC-3): Commission-Safe Pricing Cascade, Retail/Hotel 
           return chain
         },
       }),
-      insert: () => ({
+      insert: (table: unknown) => ({
         values: (vals: unknown) => {
           const arr = Array.isArray(vals) ? vals : [vals]
           return {
             onConflictDoNothing: async () => [],
-            onConflictDoUpdate: async () => [],
+            onConflictDoUpdate: async () => {
+              if (table === schema.umrahPackageOptions) {
+                packageUpdates.push(
+                  ...(arr as Array<Record<string, unknown>>)
+                )
+              }
+              return []
+            },
             returning: async () =>
               arr.map((r, i) => ({
                 id: `ins-locked-${i}`,
@@ -1199,7 +1206,24 @@ describe("Spec 0062 (AC-2, AC-3): Commission-Safe Pricing Cascade, Retail/Hotel 
           }
           return {
             onConflictDoNothing: async () => [],
-            onConflictDoUpdate: async () => [],
+            onConflictDoUpdate: async () => {
+              if (table === schema.umrahPackageOptions) {
+                for (const row of arr as Array<Record<string, unknown>>) {
+                  const ref = String(row.vendorExternalRef ?? "")
+                  const fgId = String(row.flightGroupId ?? "")
+                  const mappedId =
+                    fgId === "fg-curated-1" ||
+                    ref.startsWith("upsky-curated-opt-1")
+                      ? curatedPkgId
+                      : fgId === "fg-auto-2" ||
+                          ref.startsWith("upsky-auto-locked-2")
+                        ? autoPkgId
+                        : ref
+                  packageUpdates.push({ id: mappedId, patch: row })
+                }
+              }
+              return []
+            },
             returning: async () =>
               arr.map((r, i) => ({
                 id: `ins-cur-${i}`,
