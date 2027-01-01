@@ -746,11 +746,21 @@ describe("Spec 0036 AC-1: Migration 0010, Studio multiHotelOptions & Vendor Sync
           return chain
         },
       }),
-      insert: () => ({
+      insert: (table: unknown) => ({
         values: (vals: unknown) => {
           const arr = Array.isArray(vals) ? vals : [vals]
           return {
-            onConflictDoUpdate: async () => [],
+            onConflictDoUpdate: async () => {
+              if (table === schema.umrahPackageOptions) {
+                for (const row of arr as Array<Record<string, unknown>>) {
+                  pkgUpdatesFromSync.push({
+                    id: String(row.vendorExternalRef ?? ""),
+                    set: row,
+                  })
+                }
+              }
+              return []
+            },
             onConflictDoNothing: async () => [],
             returning: async () =>
               (arr as Array<Record<string, unknown>>).map((r, i) => ({
