@@ -7,7 +7,7 @@ x-logging: &default-logging
     max-file: "3"
 
 services:
-  web:
+  alramlah-web:
     image: ${ALRAMLAH_IMAGE:-ghcr.io/alramlahtravels/al-ramlah-travels-web:latest}
     container_name: alramlah-web
     restart: unless-stopped
@@ -49,4 +49,5 @@ networks:
     driver: bridge
   caddy_proxy:
     external: true
+    # Future cutover: switch to `caddy_public_edge` once moja-buss deploys the isolated edge network.
     name: moja-buss_app

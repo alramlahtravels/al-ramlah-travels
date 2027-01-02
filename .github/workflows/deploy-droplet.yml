@@ -121,12 +121,27 @@ jobs:
           fi
 
           if ! cmp -s /opt/alramlah/alramlahtravels.caddy.next /etc/caddy/sites.d/alramlahtravels.caddy 2>/dev/null; then
+            CADDY_BACKUP=""
+            if [ -f /etc/caddy/sites.d/alramlahtravels.caddy ]; then
+              CADDY_BACKUP="/opt/alramlah/alramlahtravels.caddy.bak"
+              cp -p /etc/caddy/sites.d/alramlahtravels.caddy "${CADDY_BACKUP}"
+            fi
             install -m 0644 /opt/alramlah/alramlahtravels.caddy.next /etc/caddy/sites.d/alramlahtravels.caddy
             CADDY_CID="$(docker ps -q --filter 'name=caddy' | head -n 1 || true)"
             if [ -n "${CADDY_CID}" ]; then
-              docker exec "${CADDY_CID}" caddy validate --config /etc/caddy/Caddyfile
+              if ! docker exec "${CADDY_CID}" caddy validate --config /etc/caddy/Caddyfile; then
+                echo "ERROR: Caddy validation failed; rolling back /etc/caddy/sites.d/alramlahtravels.caddy." >&2
+                if [ -n "${CADDY_BACKUP}" ] && [ -f "${CADDY_BACKUP}" ]; then
+                  mv -f "${CADDY_BACKUP}" /etc/caddy/sites.d/alramlahtravels.caddy
+                else
+                  rm -f /etc/caddy/sites.d/alramlahtravels.caddy
+                fi
+                rm -f /opt/alramlah/alramlahtravels.caddy.next
+                exit 1
+              fi
               docker exec "${CADDY_CID}" caddy reload --config /etc/caddy/Caddyfile
             fi
+            rm -f /opt/alramlah/alramlahtravels.caddy.bak
           fi
           rm -f /opt/alramlah/alramlahtravels.caddy.next
 
@@ -157,6 +172,6 @@ jobs:
           done
 
           echo "ERROR: alramlah-web failed healthcheck after 60s." >&2
-          docker compose logs --tail=80 web
+          docker compose logs --tail=80 alramlah-web
           exit 1
           EOF
